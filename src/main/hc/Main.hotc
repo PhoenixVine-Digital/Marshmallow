@@ -1,5 +1,60 @@
 use graphics;
 use math;
+use ecs;
+
+// A real ECS use, on top of `world`/`graphics`/`math` -- a small ring of independently-orbiting,
+// lit+textured cubes, each its own entity (`Transform` + `Renderable`), animated by `Rotate` and
+// drawn by `Render`. `Rotate` writes `&mut Transform`; `@after(Rotate)` on `Render` guarantees
+// every entity's own orbit angle is fully updated before that SAME entity's own draw call reads
+// it, within one `world.run_all()` call.
+//
+// Real, disclosed limitation, found building this: `World` only exposes `spawn`/`run_all`/`add`/
+// `remove`/`shutdown` right now -- there's no way for ordinary caller code to read a component
+// back OUT after `run_all()`, or to push fresh per-frame external state (mouse/keyboard, a live
+// camera) INTO a spawned entity before the next `run_all()` call. That means `Render`'s own
+// camera here is a FIXED, hardcoded viewpoint, not the free-fly mouse-look camera the rest of
+// this file's own galaxy+cube scene uses -- there's no live channel to feed that camera into a
+// system. See ECS_IDEAS.md's own "Explicitly deferred" list, where this is now recorded as a real
+// gap (a resource/singleton-injection mechanism), not something this demo works around.
+component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
+component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
+
+system Rotate {
+    fn run(t: &mut Transform) {
+        t.angle = t.angle + t.speed;
+    }
+}
+
+@after(Rotate)
+system Render {
+    fn run(t: &Transform, r: &Renderable) {
+        let eye = Vec3 { x: 0.0f, y: 2.5f, z: 7.0f };
+        let target = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
+        let up = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
+        let view = Mat4::look_at(&eye, &target, &up);
+        let projection = Mat4::perspective(45.0f * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, 100.0f);
+
+        let orbit_angle = (t.orbit_offset + t.angle) as Double;
+        let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
+        let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
+        let translation = Mat4::translation(orbit_x, 0.0f, orbit_z);
+        let spin = Mat4::rotation_y(t.angle * 2.0f);
+        let model = translation.multiply(&spin);
+        let mvp = projection.multiply(&view).multiply(&model);
+
+        let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
+        let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uLightDir", &light_dir);
+        r.shader.set_vec3("uLightColor", &light_color);
+        r.shader.set_vec3("uViewPos", &eye);
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
 
 extern class GL11Ext = "org.lwjgl.opengl.GL11" {
     static GL_DEPTH_TEST: Int;
@@ -50,50 +105,54 @@ fn main() {
         -1.0f,  1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
     ], 6);
 
-    // --- Cube Setup (textured -- stdlib/graphics.hotc's new Texture/Mesh::from_indexed_textured/
-    // Shader::set_int) ---
-    let vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec2 aUV;\nuniform mat4 uMVP;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vUV = aUV;\n\}\n";
-    let fragment_src = "#version 330 core\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nvoid main() \{\n    FragColor = texture(uTexture, vUV);\n\}\n";
+    // --- Cube Setup (lit + textured -- stdlib/graphics.hotc's Mesh::from_indexed_lit/
+    // Shader::set_vec3, on top of the existing Texture/Shader::set_int from the textures
+    // milestone). Ambient + diffuse + Blinn-Phong specular, one fixed directional light.
+    let vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n    vNormal = mat3(uModel) * aNormal;\n    vUV = aUV;\n\}\n";
+    let fragment_src = "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nvoid main() \{\n    vec3 N = normalize(vNormal);\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = 0.15 * uLightColor;\n    vec3 diffuse = diff * uLightColor;\n    vec3 specular = spec * uLightColor * 0.5;\n    vec4 texColor = texture(uTexture, vUV);\n    vec3 lit = (ambient + diffuse) * texColor.rgb + specular;\n    FragColor = vec4(lit, texColor.a);\n\}\n";
     let cube_shader = Shader::compile(vertex_src, fragment_src);
     cube_shader.use_program();
     cube_shader.set_int("uTexture", 0);
 
     let cube_texture = Texture::load("assets/checker.png");
+    let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
+    let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
 
-    // 24 vertices (4 per face, NOT the 8-shared-corner version) -- a real texture needs each
-    // face's own (0,0)-(1,1) UV unwrap, which a shared corner can't have (the same corner sits
-    // at a different UV on each face it touches).
-    let cube = Mesh::from_indexed_textured([
-        // x,     y,     z,     u,    v
-        -0.5f, -0.5f, -0.5f,  0.0f, 0.0f,  // back
-         0.5f, -0.5f, -0.5f,  1.0f, 0.0f,
-         0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
-        -0.5f,  0.5f, -0.5f,  0.0f, 1.0f,
+    // 24 vertices (4 per face, NOT the 8-shared-corner version) -- a real texture/normal needs
+    // each face's own UV unwrap AND its own face normal, neither of which a shared corner can
+    // have (the same corner sits at a different UV, and a different normal, on each face it
+    // touches).
+    let cube = Mesh::from_indexed_lit([
+        // x,     y,     z,      nx,    ny,    nz,     u,    v
+        -0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 0.0f,  // back
+         0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 0.0f,
+         0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 1.0f,
 
-        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,  // front
-         0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
-         0.5f,  0.5f,  0.5f,  1.0f, 1.0f,
-        -0.5f,  0.5f,  0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 0.0f,  // front
+         0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 0.0f,
+         0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 1.0f,
 
-        -0.5f, -0.5f, -0.5f,  0.0f, 0.0f,  // left
-        -0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
-        -0.5f,  0.5f,  0.5f,  1.0f, 1.0f,
-        -0.5f,  0.5f, -0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 0.0f,  // left
+        -0.5f, -0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+        -0.5f,  0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
 
-         0.5f, -0.5f,  0.5f,  0.0f, 0.0f,  // right
-         0.5f, -0.5f, -0.5f,  1.0f, 0.0f,
-         0.5f,  0.5f, -0.5f,  1.0f, 1.0f,
-         0.5f,  0.5f,  0.5f,  0.0f, 1.0f,
+         0.5f, -0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 0.0f,  // right
+         0.5f, -0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+         0.5f,  0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+         0.5f,  0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
 
-        -0.5f,  0.5f, -0.5f,  0.0f, 0.0f,  // top
-         0.5f,  0.5f, -0.5f,  1.0f, 0.0f,
-         0.5f,  0.5f,  0.5f,  1.0f, 1.0f,
-        -0.5f,  0.5f,  0.5f,  0.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 0.0f,  // top
+         0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 0.0f,
+         0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 1.0f,
 
-        -0.5f, -0.5f,  0.5f,  0.0f, 0.0f,  // bottom
-         0.5f, -0.5f,  0.5f,  1.0f, 0.0f,
-         0.5f, -0.5f, -0.5f,  1.0f, 1.0f,
-        -0.5f, -0.5f, -0.5f,  0.0f, 1.0f,
+        -0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 0.0f,  // bottom
+         0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 0.0f,
+         0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 1.0f,
     ], [
          0,  1,  2,   2,  3,  0,
          4,  5,  6,   6,  7,  4,
@@ -102,6 +161,23 @@ fn main() {
         16, 17, 18,  18, 19, 16,
         20, 21, 22,  22, 23, 20,
     ]);
+
+    // --- ECS ring: 5 entities, same shared mesh/shader/texture GL objects as the hand-coded
+    // cube above (a `Renderable` component holds owned struct VALUES, but `Mesh`/`Shader`/
+    // `Texture` are just thin wrappers around GL integer handles -- copying the struct just
+    // means every entity shares the same underlying VAO/program/texture id, which is exactly
+    // what's wanted here). Each entity gets its own orbit radius/speed/phase offset.
+    var world = World::new();
+    var ring_i = 0;
+    while ring_i < 5 {
+        let offset = (ring_i as Float) * (6.2831853f / 5.0f);
+        let speed = 0.01f + (ring_i as Float) * 0.004f;
+        world.spawn(
+            Transform { angle: 0.0f, speed: speed, orbit_radius: 2.5f, orbit_offset: offset },
+            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+        );
+        ring_i = ring_i + 1;
+    }
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
     let mouse_left = 0; let mouse_right = 1; let mouse_middle = 2;
@@ -196,8 +272,16 @@ fn main() {
 
         cube_shader.use_program();
         cube_shader.set_mat4("uMVP", &mvp);
+        cube_shader.set_mat4("uModel", &model);
+        cube_shader.set_vec3("uLightDir", &light_dir);
+        cube_shader.set_vec3("uLightColor", &light_color);
+        cube_shader.set_vec3("uViewPos", &eye);
         cube_texture.bind();
         cube.draw();
+
+        // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it (fixed
+        // camera -- see this file's own header on why) -- both within this one call.
+        world.run_all();
 
         window.present();
 
@@ -207,6 +291,7 @@ fn main() {
             window.request_close();
         }
     }
+    world.shutdown();
     window.close();
     print("Marshmallow closed cleanly.");
 }
