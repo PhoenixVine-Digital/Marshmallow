@@ -1,6 +1,6 @@
 plugins {
     application
-    id("hc") version "v0.1.15"
+    id("hc") version "v0.1.17"
 }
 
 repositories {
@@ -8,8 +8,26 @@ repositories {
 }
 
 hotChocolate {
-    version = "v0.1.15"
+    version = "v0.1.17"
     sourceDir("src/main/hc")
+}
+
+// LWJGL (GLFW for windowing/input, OpenGL for rendering) -- real Maven Central artifacts, no
+// JitPack involved (unlike the compiler/plugin themselves). Single platform for now (Windows,
+// this machine's own) -- a real, disclosed scope cut, not an oversight: cross-platform natives
+// would mean picking the right classifier at build/run time instead of hardcoding one, worth
+// doing the moment this actually needs to run somewhere else.
+val lwjglVersion = "3.4.3"
+val lwjglNatives = "natives-windows"
+
+dependencies {
+    implementation(platform("org.lwjgl:lwjgl-bom:$lwjglVersion"))
+    implementation("org.lwjgl", "lwjgl")
+    implementation("org.lwjgl", "lwjgl-glfw")
+    implementation("org.lwjgl", "lwjgl-opengl")
+    runtimeOnly("org.lwjgl", "lwjgl", classifier = lwjglNatives)
+    runtimeOnly("org.lwjgl", "lwjgl-glfw", classifier = lwjglNatives)
+    runtimeOnly("org.lwjgl", "lwjgl-opengl", classifier = lwjglNatives)
 }
 
 application {
