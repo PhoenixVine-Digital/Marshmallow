@@ -22,9 +22,64 @@ resource Camera { eye: Vec3, target: Vec3, up: Vec3 }
 // A second resource, on the SAME mechanism as `Camera` -- live keyboard state, set once per
 // frame from `main()`'s own `window.is_key_down(...)` reads (raw GLFW polling still lives there,
 // same "stdlib doesn't need to know about ECS" boundary `Camera` already keeps). Holding Space
-// pauses the ring's own rotation -- the smallest real demonstration that a system can react to
-// live player input through a resource, not just read fixed/camera state.
-resource Input { space_down: Bool }
+// pauses the ring's own rotation. Arrow keys (deliberately NOT WASD -- those already move the
+// free-fly camera in `main()`'s own loop; using the same keys for both would be a real, confusing
+// UX collision) drive `PlayerMove` below -- a second, real demonstration that ECS game logic
+// (not just "pause an animation") can be built entirely on live input reaching a system through
+// a resource.
+resource Input { space_down: Bool, up: Bool, down: Bool, left: Bool, right: Bool }
+
+// A real, input-driven entity -- position only (no orbit angle; this one is NOT part of the
+// ring). `PlayerMove` writes it directly from `Input`'s arrow-key state; `PlayerRender` (its own
+// system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
+// orbit math at all) draws it at wherever it currently is.
+component PlayerPos { x: Float, y: Float, z: Float }
+
+// Real, previously-latent gap found running this: `Render`/`PlayerRender` share only READ-only
+// access to `Renderable`/`Camera` (`&Renderable`/`&Camera`, no `&mut` on either side) -- no
+// WRITE conflict, so the scheduler correctly considers them independent and was happy to run one
+// on a real background thread via Phoenix Flight's own parallel dispatch (Phase B) while the
+// other ran on the main thread. Real OpenGL calls (`glUseProgram`, `glDrawElements`, ...) are
+// NOT thread-safe -- a GL context only works on the thread that created it -- so that produced a
+// real LWJGL fatal abort ("No context is current") the instant BOTH rendering systems' own draw
+// calls landed in the same parallel wave. `@after` only supports one target per system (`ECS_
+// IDEAS.md`'s own "Resolved decisions" #1), so the fix is a single, deliberate, fully sequential
+// chain across all four systems here (Rotate -> Render -> PlayerMove -> PlayerRender, each
+// `@after` the one before it) -- `PlayerMove` doesn't NEED to run after `Render` for
+// correctness, only for this thread-safety reason, a real, disclosed trade against potential
+// parallelism this scene doesn't actually need at this entity count.
+@after(Render)
+system PlayerMove {
+    fn run(pos: &mut PlayerPos, inp: &Input) {
+        let speed = 0.05f;
+        if inp.up { pos.z = pos.z - speed; }
+        if inp.down { pos.z = pos.z + speed; }
+        if inp.left { pos.x = pos.x - speed; }
+        if inp.right { pos.x = pos.x + speed; }
+    }
+}
+
+@after(PlayerMove)
+system PlayerRender {
+    fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera) {
+        let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
+        let projection = Mat4::perspective(45.0f * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, 100.0f);
+        let model = Mat4::translation(pos.x, pos.y, pos.z);
+        let mvp = projection.multiply(&view).multiply(&model);
+
+        let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
+        let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uLightDir", &light_dir);
+        r.shader.set_vec3("uLightColor", &light_color);
+        r.shader.set_vec3("uViewPos", &cam.eye);
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
 
 system Rotate {
     fn run(t: &mut Transform, inp: &Input) {
@@ -188,6 +243,12 @@ fn main() {
         );
         ring_i = ring_i + 1;
     }
+    // The arrow-key-controlled player cube -- starts off to one side so it's visibly distinct
+    // from the ring at spawn (not overlapping any orbiting cube's own starting position).
+    world.spawn(
+        PlayerPos { x: 4.0f, y: 0.0f, z: 0.0f },
+        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+    );
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
     let mouse_left = 0; let mouse_right = 1; let mouse_middle = 2;
@@ -305,7 +366,13 @@ fn main() {
         }
         space_was_down = space_down;
         world.set_resource(Camera { eye: eye, target: target, up: up_world });
-        world.set_resource(Input { space_down: space_down });
+        world.set_resource(Input {
+            space_down: space_down,
+            up: window.is_key_down(GLFW::GLFW_KEY_UP),
+            down: window.is_key_down(GLFW::GLFW_KEY_DOWN),
+            left: window.is_key_down(GLFW::GLFW_KEY_LEFT),
+            right: window.is_key_down(GLFW::GLFW_KEY_RIGHT),
+        });
         world.run_all();
 
         window.present();
