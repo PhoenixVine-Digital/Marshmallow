@@ -8,16 +8,16 @@ use ecs;
 // every entity's own orbit angle is fully updated before that SAME entity's own draw call reads
 // it, within one `world.run_all()` call.
 //
-// Real, disclosed limitation, found building this: `World` only exposes `spawn`/`run_all`/`add`/
-// `remove`/`shutdown` right now -- there's no way for ordinary caller code to read a component
-// back OUT after `run_all()`, or to push fresh per-frame external state (mouse/keyboard, a live
-// camera) INTO a spawned entity before the next `run_all()` call. That means `Render`'s own
-// camera here is a FIXED, hardcoded viewpoint, not the free-fly mouse-look camera the rest of
-// this file's own galaxy+cube scene uses -- there's no live channel to feed that camera into a
-// system. See ECS_IDEAS.md's own "Explicitly deferred" list, where this is now recorded as a real
-// gap (a resource/singleton-injection mechanism), not something this demo works around.
+// `Render` reads the SAME live, moving free-fly camera the rest of this file's own galaxy+cube
+// scene uses, via a real `Camera` resource -- HotChocolate's own ECS resource-injection feature
+// (`resource Name { ... }` + `world.set_resource(...)`), added specifically to close the gap this
+// file's own earlier version of this comment flagged: there was no way to get live external
+// per-frame state (a moving camera, here) into a system at all. `main()`'s own render loop calls
+// `world.set_resource(Camera { ... })` with the CURRENT frame's eye/target/up every tick, right
+// before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
 component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
+resource Camera { eye: Vec3, target: Vec3, up: Vec3 }
 
 system Rotate {
     fn run(t: &mut Transform) {
@@ -27,11 +27,8 @@ system Rotate {
 
 @after(Rotate)
 system Render {
-    fn run(t: &Transform, r: &Renderable) {
-        let eye = Vec3 { x: 0.0f, y: 2.5f, z: 7.0f };
-        let target = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
-        let up = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
-        let view = Mat4::look_at(&eye, &target, &up);
+    fn run(t: &Transform, r: &Renderable, cam: &Camera) {
+        let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
         let projection = Mat4::perspective(45.0f * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, 100.0f);
 
         let orbit_angle = (t.orbit_offset + t.angle) as Double;
@@ -50,7 +47,7 @@ system Render {
         r.shader.set_mat4("uModel", &model);
         r.shader.set_vec3("uLightDir", &light_dir);
         r.shader.set_vec3("uLightColor", &light_color);
-        r.shader.set_vec3("uViewPos", &eye);
+        r.shader.set_vec3("uViewPos", &cam.eye);
         r.texture.bind();
         r.mesh.draw();
     }
@@ -114,7 +111,11 @@ fn main() {
     cube_shader.use_program();
     cube_shader.set_int("uTexture", 0);
 
-    let cube_texture = Texture::load("assets/checker.png");
+    // `TextureCache` isn't strictly needed for this ONE texture (nothing here reloads it), but
+    // is the real, intended way any second/third texture this scene grows would get requested
+    // by path without a second raw `Texture::load` reloading the same file.
+    var textures = TextureCache::new();
+    let cube_texture = textures.get_or_load("assets/checker.png");
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
     let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
 
@@ -188,6 +189,7 @@ fn main() {
     var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
     var last_x = 400.0f; var last_y = 300.0f; var first_mouse = true;
     var time = 0.0f; var angle = 0.0f;
+    var frame_timer = FrameTimer::new();
 
     while !window.should_close() {
         window.clear(0.02f, 0.02f, 0.05f);
@@ -279,11 +281,21 @@ fn main() {
         cube_texture.bind();
         cube.draw();
 
-        // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it (fixed
-        // camera -- see this file's own header on why) -- both within this one call.
+        // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it using
+        // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
+        // this one call.
+        world.set_resource(Camera { eye: eye, target: target, up: up_world });
         world.run_all();
 
         window.present();
+
+        // `frame_count` resets to 0 exactly when `fps` refreshes (once per real second) --
+        // printing only then, instead of every frame, keeps this readable.
+        frame_timer.tick();
+        if frame_timer.frame_count == 0 {
+            print("fps:");
+            print(frame_timer.fps);
+        }
 
         angle = angle + 0.01f;
         time = time + 1.0f;
