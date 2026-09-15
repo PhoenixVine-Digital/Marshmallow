@@ -1,6 +1,7 @@
 use graphics;
 use math;
 use ecs;
+use audio;
 
 // A real ECS use, on top of `world`/`graphics`/`math` -- a small ring of independently-orbiting,
 // lit+textured cubes, each its own entity (`Transform` + `Renderable`), animated by `Rotate` and
@@ -198,6 +199,8 @@ fn main() {
     var last_x = 400.0f; var last_y = 300.0f; var first_mouse = true;
     var time = 0.0f; var angle = 0.0f;
     var frame_timer = FrameTimer::new();
+    let beep = Sound::load("assets/beep.wav");
+    var space_was_down = false;
 
     while !window.should_close() {
         window.clear(0.02f, 0.02f, 0.05f);
@@ -292,8 +295,17 @@ fn main() {
         // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it using
         // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
         // this one call.
+        let space_down = window.is_key_down(GLFW::GLFW_KEY_SPACE);
+        // Rising-edge only -- `is_key_down` is a per-frame level check, so playing on every
+        // frame Space is HELD would retrigger the sound ~60 times a second. `stdlib/audio.hotc`'s
+        // own `Sound::play` already rewinds+restarts on every call, so without this it would
+        // sound like a continuous buzz, not one beep per press.
+        if space_down && !space_was_down {
+            beep.play();
+        }
+        space_was_down = space_down;
         world.set_resource(Camera { eye: eye, target: target, up: up_world });
-        world.set_resource(Input { space_down: window.is_key_down(GLFW::GLFW_KEY_SPACE) });
+        world.set_resource(Input { space_down: space_down });
         world.run_all();
 
         window.present();
