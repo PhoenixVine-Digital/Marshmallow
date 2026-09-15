@@ -18,10 +18,18 @@ use ecs;
 component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 resource Camera { eye: Vec3, target: Vec3, up: Vec3 }
+// A second resource, on the SAME mechanism as `Camera` -- live keyboard state, set once per
+// frame from `main()`'s own `window.is_key_down(...)` reads (raw GLFW polling still lives there,
+// same "stdlib doesn't need to know about ECS" boundary `Camera` already keeps). Holding Space
+// pauses the ring's own rotation -- the smallest real demonstration that a system can react to
+// live player input through a resource, not just read fixed/camera state.
+resource Input { space_down: Bool }
 
 system Rotate {
-    fn run(t: &mut Transform) {
-        t.angle = t.angle + t.speed;
+    fn run(t: &mut Transform, inp: &Input) {
+        if !inp.space_down {
+            t.angle = t.angle + t.speed;
+        }
     }
 }
 
@@ -285,6 +293,7 @@ fn main() {
         // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
         // this one call.
         world.set_resource(Camera { eye: eye, target: target, up: up_world });
+        world.set_resource(Input { space_down: window.is_key_down(GLFW::GLFW_KEY_SPACE) });
         world.run_all();
 
         window.present();
