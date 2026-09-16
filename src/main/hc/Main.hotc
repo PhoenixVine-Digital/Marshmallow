@@ -35,20 +35,6 @@ resource Input { space_down: Bool, up: Bool, down: Bool, left: Bool, right: Bool
 // orbit math at all) draws it at wherever it currently is.
 component PlayerPos { x: Float, y: Float, z: Float }
 
-// Real, previously-latent gap found running this: `Render`/`PlayerRender` share only READ-only
-// access to `Renderable`/`Camera` (`&Renderable`/`&Camera`, no `&mut` on either side) -- no
-// WRITE conflict, so the scheduler correctly considers them independent and was happy to run one
-// on a real background thread via Phoenix Flight's own parallel dispatch (Phase B) while the
-// other ran on the main thread. Real OpenGL calls (`glUseProgram`, `glDrawElements`, ...) are
-// NOT thread-safe -- a GL context only works on the thread that created it -- so that produced a
-// real LWJGL fatal abort ("No context is current") the instant BOTH rendering systems' own draw
-// calls landed in the same parallel wave. `@after` only supports one target per system (`ECS_
-// IDEAS.md`'s own "Resolved decisions" #1), so the fix is a single, deliberate, fully sequential
-// chain across all four systems here (Rotate -> Render -> PlayerMove -> PlayerRender, each
-// `@after` the one before it) -- `PlayerMove` doesn't NEED to run after `Render` for
-// correctness, only for this thread-safety reason, a real, disclosed trade against potential
-// parallelism this scene doesn't actually need at this entity count.
-@after(Render)
 system PlayerMove {
     fn run(pos: &mut PlayerPos, inp: &Input) {
         let speed = 0.05f;
@@ -59,7 +45,19 @@ system PlayerMove {
     }
 }
 
+// `@main_thread` -- HotChocolate's own real fix for the exact hazard this file found: OpenGL
+// calls inside a system's own body are never thread-safe (a GL context only works on the
+// thread that created it), but the ownership-conflict analysis this scheduler is built on has
+// no way to see that on its own (`Render`/`PlayerRender` share only read-only access to
+// `Renderable`/`Camera`, a real "no conflict" call that used to let the scheduler run one of
+// them on a background thread via Phoenix Flight's own parallel dispatch while the other ran on
+// the main thread -- a real LWJGL fatal abort, "No context is current"). Marking every system
+// that calls into `graphics`/`window` this way forces them to conflict with EACH OTHER
+// unconditionally, replacing the earlier, more roundabout fix (a fully sequential `@after`
+// chain across all four systems here) with the real, general mechanism this gap was reported
+// against -- see ECS_IDEAS.md's own "Still open" #7.
 @after(PlayerMove)
+@main_thread
 system PlayerRender {
     fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera) {
         let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
@@ -90,6 +88,7 @@ system Rotate {
 }
 
 @after(Rotate)
+@main_thread
 system Render {
     fn run(t: &Transform, r: &Renderable, cam: &Camera) {
         let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
