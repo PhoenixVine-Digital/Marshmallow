@@ -2,6 +2,7 @@ use graphics;
 use math;
 use ecs;
 use audio;
+use input;
 
 // A real ECS use, on top of `world`/`graphics`/`math` -- a small ring of independently-orbiting,
 // lit+textured cubes, each its own entity (`Transform` + `Renderable`), animated by `Rotate` and
@@ -20,27 +21,30 @@ component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_off
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 resource Camera { eye: Vec3, target: Vec3, up: Vec3 }
 // A second resource, on the SAME mechanism as `Camera` -- live keyboard/mouse state, set once
-// per frame from `main()`'s own `window.is_key_down(...)`/`GLFWMouse` reads (raw GLFW polling
-// still lives there, same "stdlib doesn't need to know about ECS" boundary `Camera` already
-// keeps). Holding Space pauses the ring's own rotation. Arrow keys (deliberately NOT WASD --
-// those already move the free-fly camera in `main()`'s own loop; using the same keys for both
-// would be a real, confusing UX collision) drive `PlayerMove` below; `R` resets the player cube
-// back to its spawn point. `mouse_left`/`mouse_dx`/`mouse_dy` are already computed in `main()`'s
-// own camera-look code every frame -- exposed here too so a FUTURE system could react to them
-// without needing its own separate GLFW polling.
-resource Input {
+// per frame from `main()`'s own `input.just_pressed`/`is_key_down`/`mouse_button_down` reads
+// (raw GLFW polling now goes through `stdlib/input.hotc`'s own `Input` struct rather than
+// hand-rolled boilerplate -- see that file's own header; ECS resource injection is a SEPARATE
+// mechanism from it, which is why this resource is named `InputState`, not `Input`, avoiding a
+// real name collision with the stdlib struct now in scope via `use input;`). Holding Space pauses
+// the ring's own rotation. Arrow keys (deliberately NOT WASD -- those already move the free-fly
+// camera in `main()`'s own loop; using the same keys for both would be a real, confusing UX
+// collision) drive `PlayerMove` below; `R` resets the player cube back to its spawn point.
+// `mouse_left`/`mouse_dx`/`mouse_dy` are already computed in `main()`'s own camera-look code
+// every frame -- exposed here too so a FUTURE system could react to them without needing its own
+// separate GLFW polling.
+resource InputState {
     space_down: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool,
     mouse_left: Bool, mouse_right: Bool, mouse_middle: Bool, mouse_dx: Float, mouse_dy: Float,
 }
 
 // A real, input-driven entity -- position only (no orbit angle; this one is NOT part of the
-// ring). `PlayerMove` writes it directly from `Input`'s arrow-key state; `PlayerRender` (its own
+// ring). `PlayerMove` writes it directly from `InputState`'s arrow-key state; `PlayerRender` (its own
 // system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
 // orbit math at all) draws it at wherever it currently is.
 component PlayerPos { x: Float, y: Float, z: Float }
 
 system PlayerMove {
-    fn run(pos: &mut PlayerPos, inp: &Input) {
+    fn run(pos: &mut PlayerPos, inp: &InputState) {
         if inp.reset_down {
             pos.x = 4.0f; pos.y = 0.0f; pos.z = 0.0f;
             return;
@@ -88,7 +92,7 @@ system PlayerRender {
 }
 
 system Rotate {
-    fn run(t: &mut Transform, inp: &Input) {
+    fn run(t: &mut Transform, inp: &InputState) {
         if !inp.space_down {
             t.angle = t.angle + t.speed;
         }
@@ -135,11 +139,6 @@ extern class GL20Ext = "org.lwjgl.opengl.GL20" {
     static fn glUniform2f(location: Int, v0: Float, v1: Float) -> Unit;
     static fn glUniform3f(location: Int, v0: Float, v1: Float, v2: Float) -> Unit;
     static fn glGetUniformLocation(program: Int, name: JCharSequenceWin) -> Int;
-}
-
-extern class GLFWMouse = "org.lwjgl.glfw.GLFW" {
-    static fn glfwGetCursorPos(window: Long, xpos: [Double], ypos: [Double]) -> Unit;
-    static fn glfwGetMouseButton(window: Long, button: Int) -> Int;
 }
 
 fn main() {
@@ -258,37 +257,27 @@ fn main() {
     );
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
-    let mouse_left = 0; let mouse_right = 1; let mouse_middle = 2;
 
     var eye = Vec3 { x: 0.0f, y: 0.0f, z: 3.5f };
     let up_world = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
 
     var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
-    var last_x = 400.0f; var last_y = 300.0f; var first_mouse = true;
     var time = 0.0f; var angle = 0.0f;
     var frame_timer = FrameTimer::new();
     let beep = Sound::load("assets/beep.wav");
-    var space_was_down = false;
+    var input = Input::new();
 
     while !window.should_close() {
         window.clear(0.02f, 0.02f, 0.05f);
 
-        // --- Mouse Inputs ---
-        var xpos_arr = [0.0]; var ypos_arr = [0.0];
-        GLFWMouse::glfwGetCursorPos(window.handle, xpos_arr, ypos_arr);
-        let current_x = xpos_arr[0] as Float;
-        let current_y = ypos_arr[0] as Float;
-
-        if first_mouse {
-            last_x = current_x; last_y = current_y; first_mouse = false;
-        }
-
-        let dx = (current_x - last_x) * 0.15f;
-        let dy = (last_y - current_y) * 0.15f;
-        last_x = current_x; last_y = current_y;
+        // --- Mouse Inputs -- `stdlib/input.hotc`'s own `Input::update_mouse` replaces the
+        // first_mouse/last_x/last_y boilerplate this loop used to hand-roll itself.
+        input.update_mouse(&window);
+        let dx = input.mouse_dx * 0.15f;
+        let dy = input.mouse_dy * 0.15f;
 
         // 1. Rotate (Left Click)
-        if GLFWMouse::glfwGetMouseButton(window.handle, mouse_left) == 1 {
+        if input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
             yaw = yaw + dx; pitch = pitch + dy;
             if pitch > 89.0f { pitch = 89.0f; }
             if pitch < -89.0f { pitch = -89.0f; }
@@ -306,12 +295,12 @@ fn main() {
         let up_cam = right.cross(&front).normalize();
 
         // 2. Zoom / Dolly (Right Click)
-        if GLFWMouse::glfwGetMouseButton(window.handle, mouse_right) == 1 {
+        if input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
             eye = eye.add(&front.scale(dy * 0.05f));
         }
 
         // 3. Pan (Middle Click)
-        if GLFWMouse::glfwGetMouseButton(window.handle, mouse_middle) == 1 {
+        if input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE) {
             eye = eye.sub(&right.scale(dx * 0.03f));
             eye = eye.add(&up_cam.scale(dy * 0.03f));
         }
@@ -364,25 +353,24 @@ fn main() {
         // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
         // this one call.
         let space_down = window.is_key_down(GLFW::GLFW_KEY_SPACE);
-        // Rising-edge only -- `is_key_down` is a per-frame level check, so playing on every
-        // frame Space is HELD would retrigger the sound ~60 times a second. `stdlib/audio.hotc`'s
-        // own `Sound::play` already rewinds+restarts on every call, so without this it would
-        // sound like a continuous buzz, not one beep per press.
-        if space_down && !space_was_down {
+        // Rising-edge only -- `stdlib/audio.hotc`'s own `Sound::play` already rewinds+restarts
+        // on every call, so without this it would sound like a continuous buzz, not one beep per
+        // press. `input.just_pressed` (from `stdlib/input.hotc`) replaces the hand-rolled
+        // `space_was_down` local this loop used to track itself.
+        if input.just_pressed(&window, GLFW::GLFW_KEY_SPACE) {
             beep.play();
         }
-        space_was_down = space_down;
         world.set_resource(Camera { eye: eye, target: target, up: up_world });
-        world.set_resource(Input {
+        world.set_resource(InputState {
             space_down: space_down,
             up: window.is_key_down(GLFW::GLFW_KEY_UP),
             down: window.is_key_down(GLFW::GLFW_KEY_DOWN),
             left: window.is_key_down(GLFW::GLFW_KEY_LEFT),
             right: window.is_key_down(GLFW::GLFW_KEY_RIGHT),
             reset_down: window.is_key_down(GLFW::GLFW_KEY_R),
-            mouse_left: GLFWMouse::glfwGetMouseButton(window.handle, mouse_left) == 1,
-            mouse_right: GLFWMouse::glfwGetMouseButton(window.handle, mouse_right) == 1,
-            mouse_middle: GLFWMouse::glfwGetMouseButton(window.handle, mouse_middle) == 1,
+            mouse_left: input.mouse_button_down(&window, INPUT_MOUSE_LEFT),
+            mouse_right: input.mouse_button_down(&window, INPUT_MOUSE_RIGHT),
+            mouse_middle: input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE),
             mouse_dx: dx,
             mouse_dy: dy,
         });
