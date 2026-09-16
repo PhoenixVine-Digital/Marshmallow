@@ -1,6 +1,6 @@
 plugins {
     application
-    id("hc") version "v0.1.32"
+    id("hc") version "v0.1.33"
 }
 
 repositories {
@@ -8,7 +8,7 @@ repositories {
 }
 
 hotChocolate {
-    version = "v0.1.32"
+    version = "v0.1.33"
     sourceDir("src/main/hc")
 }
 
