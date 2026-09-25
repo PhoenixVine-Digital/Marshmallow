@@ -149,6 +149,8 @@ fn main() {
     print("Marshmallow booting with Galaxy background...");
     let window = Window::new(800, 600, "Marshmallow");
 
+    run_gpu_smoke_test();
+
     GL11Ext::glEnable(GL11Ext::GL_DEPTH_TEST);
 
     // --- Galaxy Background Setup ---

@@ -1,0 +1,35 @@
+use gpu;
+
+// Real end-to-end test of HotChocolate's new `@gpu` compute-function feature (v0.1.80) --
+// Marshmallow already has a real LWJGL classpath and a real GL context (`Window::new`), which
+// the compiler's own dev environment doesn't have. `run_gpu_smoke_test` is called once from
+// `main()`, right after the window/GL context is created, before the render loop starts.
+@gpu
+fn gpu_add_scaled(pos: &mut Vec<Float>, vel: &mut Vec<Float>, dt: Float) {
+    let i: Int = gpu_thread_id();
+    let p: Float = pos.get(i);
+    let v: Float = vel.get(i);
+    pos.set(i, p + v * dt);
+}
+
+pub fn run_gpu_smoke_test() {
+    print("--- @gpu smoke test ---");
+    var pos = vec_of(0.0f);
+    pos.push(10.0f);
+    pos.push(20.0f);
+
+    var vel = vec_of(1.0f);
+    vel.push(2.0f);
+    vel.push(-1.0f);
+
+    gpu_add_scaled(pos, vel, 2.0f);
+
+    // Expected (CPU-computed by hand): pos[i] + vel[i] * 2.0
+    // pos[0]: 0 + 1*2  = 2
+    // pos[1]: 10 + 2*2 = 14
+    // pos[2]: 20 + -1*2 = 18
+    print(pos.get(0));
+    print(pos.get(1));
+    print(pos.get(2));
+    print("--- @gpu smoke test done ---");
+}
