@@ -1,6 +1,6 @@
 plugins {
     application
-    id("hc") version "v0.1.82"
+    id("hc")
 }
 
 repositories {
@@ -8,7 +8,7 @@ repositories {
 }
 
 hotChocolate {
-    version = "v0.1.82"
+    compilerHome = file("../HotChocolate/build/install/hotchocolate")
     sourceDir("src/main/hc")
 }
 
