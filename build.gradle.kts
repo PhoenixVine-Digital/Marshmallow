@@ -30,6 +30,11 @@ dependencies {
     runtimeOnly("org.lwjgl", "lwjgl-opengl", classifier = lwjglNatives)
 }
 
+// `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` -- extra JVM flags for the game, for profiling runs
+tasks.named<JavaExec>("run") {
+    (project.findProperty("jvmArgsExtra") as String?)?.let { jvmArgs(it.split(" ")) }
+}
+
 application {
     // Directory-mode compiles (`sourceDir`, above) name their entry class after the SOURCE
     // DIRECTORY'S OWN basename ("src/main/hc" -> "hc"), not after any individual file inside it

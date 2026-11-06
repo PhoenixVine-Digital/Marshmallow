@@ -5,6 +5,20 @@ use audio;
 use input;
 use frametime;
 
+extern class JIntegerMm = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+extern class Env = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn currentTimeMillis() -> Long;
+}
+extern class WallClock = "java.time.LocalTime" {
+    static fn now() -> WallTime;
+}
+extern class WallTime = "java.time.LocalTime" {
+    fn toString(&self) -> String;
+}
+
 // A real ECS use, on top of `world`/`graphics`/`math` -- a small ring of independently-orbiting,
 // lit+textured cubes, each its own entity (`Transform` + `Renderable`), animated by `Rotate` and
 // drawn by `Render`. `Rotate` writes `&mut Transform`; `@after(Rotate)` on `Render` guarantees
@@ -269,6 +283,14 @@ fn main() {
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
     // fps number, which hid exactly the dips worth looking at.
     var stats = FrameStats::new(240);
+    // `MARSHMALLOW_AUTOCLOSE=<seconds>` closes the window by itself after that long: for timing runs nobody touches (a window being moved or
+    // clicked stalls frames by itself, which would hide what the game does on its own).
+    var autoclose_ms = 0L;
+    let autoclose_text = Env::getenv("MARSHMALLOW_AUTOCLOSE");
+    if autoclose_text != null {
+        autoclose_ms = 1000L * (JIntegerMm::parseInt(autoclose_text) as Long);
+    }
+    let started_ms = Env::currentTimeMillis();
     let beep = Sound::load("assets/beep.wav");
     var input = Input::new();
 
@@ -394,6 +416,10 @@ fn main() {
         stats.end_frame();
 
         // Every 120 frames: average, slowest 1%, worst, own work vs waiting for the display, hitches, and the per-section times.
+        let hitch = stats.take_hitch();
+        if hitch > 0.0f {
+            print("hitch {hitch} ms at {WallClock::now().toString()}");
+        }
         if stats.frames_since_report() >= 120 {
             print(stats.report());
             stats.mark_reported();
@@ -402,6 +428,9 @@ fn main() {
         angle = angle + 0.01f;
         time = time + 1.0f;
         if window.is_key_down(GLFW::GLFW_KEY_ESCAPE) {
+            window.request_close();
+        }
+        if autoclose_ms > 0L && Env::currentTimeMillis() - started_ms > autoclose_ms {
             window.request_close();
         }
     }
