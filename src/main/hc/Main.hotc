@@ -256,12 +256,22 @@ fn main() {
     // means every entity shares the same underlying VAO/program/texture id, which is exactly
     // what's wanted here). Each entity gets its own orbit radius/speed/phase offset.
     var world = World::new();
+    // `MARSHMALLOW_ENTITIES=<n>` spawns n orbiting cubes instead of 5 -- laid out in rings of 64, each ring a little wider than the last -- to see what
+    // a heavier scene costs (the per-section times in the frame report show where).
+    var ring_count = 5;
+    let entities_text = Env::getenv("MARSHMALLOW_ENTITIES");
+    if entities_text != null {
+        ring_count = JIntegerMm::parseInt(entities_text);
+    }
     var ring_i = 0;
-    while ring_i < 5 {
-        let offset = (ring_i as Float) * (6.2831853f / 5.0f);
-        let speed = 0.01f + (ring_i as Float) * 0.004f;
+    while ring_i < ring_count {
+        var per_ring = 5;
+        if ring_count > 5 { per_ring = 64; }
+        let ring_no = ring_i / per_ring;
+        let offset = ((ring_i % per_ring) as Float) * (6.2831853f / (per_ring as Float));
+        let speed = 0.01f + ((ring_i % 7) as Float) * 0.004f;
         world.spawn(
-            Transform { angle: 0.0f, speed: speed, orbit_radius: 2.5f, orbit_offset: offset },
+            Transform { angle: 0.0f, speed: speed, orbit_radius: 2.5f + (ring_no as Float) * 0.8f, orbit_offset: offset },
             Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
         );
         ring_i = ring_i + 1;
