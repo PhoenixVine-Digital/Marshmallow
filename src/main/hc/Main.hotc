@@ -167,9 +167,7 @@ system Collect {
         let orbit_angle = (t.orbit_offset + t.angle) as Double;
         let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
         let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
-        let translation = Mat4::translation(orbit_x, 0.0f, orbit_z);
-        let spin = Mat4::rotation_y(t.angle * 2.0f);
-        batch.instances.add(&translation.multiply(&spin));
+        batch.instances.add_rotated_y(orbit_x, 0.0f, orbit_z, t.angle * 2.0f);
     }
 }
 
@@ -292,7 +290,7 @@ fn main() {
     // means every entity shares the same underlying VAO/program/texture id, which is exactly
     // what's wanted here). Each entity gets its own orbit radius/speed/phase offset.
     var world = World::new();
-    let instances = InstanceBuffer::new(20000);
+    let instances = InstanceBuffer::new(100000);
     cube.attach_instances(&instances, 3);
     // `MARSHMALLOW_ENTITIES=<n>` spawns n orbiting cubes instead of 5 -- laid out in rings of 64, each ring a little wider than the last -- to see what
     // a heavier scene costs (the per-section times in the frame report show where).
