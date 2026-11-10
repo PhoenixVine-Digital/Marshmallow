@@ -5,6 +5,53 @@ use audio;
 use input;
 use frametime;
 
+// --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
+// screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
+extern class JByteBufferMm = "java.nio.ByteBuffer" {
+    fn get(&self, index: Int) -> Byte;
+}
+extern class BufferUtilsMm = "org.lwjgl.BufferUtils" {
+    static fn createByteBuffer(size: Int) -> JByteBufferMm;
+}
+extern class GL11Read = "org.lwjgl.opengl.GL11" {
+    static GL_RGBA: Int;
+    static GL_UNSIGNED_BYTE: Int;
+    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JByteBufferMm) -> Unit;
+}
+extern class JImageMm = "java.awt.image.BufferedImage" {
+    fn new(width: Int, height: Int, type: Int) -> Self;
+    fn setRGB(&self, x: Int, y: Int, rgb: Int) -> Unit;
+}
+extern class JRenderedMm = "java.awt.image.RenderedImage" {}
+extern class JFileMm = "java.io.File" {
+    fn new(path: String) -> Self;
+}
+extern class ImageIOMm = "javax.imageio.ImageIO" {
+    static fn write(image: JRenderedMm, format: String, output: JFileMm) -> Bool;
+}
+
+fn save_snapshot(path: String, width: Int, height: Int) {
+    let pixels = BufferUtilsMm::createByteBuffer(width * height * 4);
+    GL11Read::glReadPixels(0, 0, width, height, GL11Read::GL_RGBA, GL11Read::GL_UNSIGNED_BYTE, pixels);
+    let image = JImageMm::new(width, height, 1);
+    var y = 0;
+    while y < height {
+        var x = 0;
+        while x < width {
+            // GL's rows run bottom to top
+            let at = ((height - 1 - y) * width + x) * 4;
+            let r = (pixels.get(at) as Int) & 255;
+            let g = (pixels.get(at + 1) as Int) & 255;
+            let b = (pixels.get(at + 2) as Int) & 255;
+            image.setRGB(x, y, (r << 16) | (g << 8) | b);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    ImageIOMm::write(image as JRenderedMm, "png", JFileMm::new(path));
+    print("snapshot written: {path}");
+}
+
 extern class JIntegerMm = "java.lang.Integer" {
     static fn parseInt(s: String) -> Int;
 }
@@ -34,6 +81,10 @@ extern class WallTime = "java.time.LocalTime" {
 // before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
 component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
+// The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
+// it to the GPU and draws every copy at once after `run_all()`.
+resource Batch { instances: InstanceBuffer }
+
 // `view_proj` is projection * view, computed ONCE per frame in `main()` -- the systems used to rebuild both matrices for every single entity.
 resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 // A second resource, on the SAME mechanism as `Camera` -- live keyboard/mouse state, set once
@@ -111,21 +162,14 @@ system Rotate {
 
 @after(Rotate)
 @main_thread
-system Render {
-    fn run(t: &Transform, r: &Renderable, cam: &Camera) {
+system Collect {
+    fn run(t: &Transform, batch: &Batch) {
         let orbit_angle = (t.orbit_offset + t.angle) as Double;
         let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
         let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
         let translation = Mat4::translation(orbit_x, 0.0f, orbit_z);
         let spin = Mat4::rotation_y(t.angle * 2.0f);
-        let model = translation.multiply(&spin);
-        let mvp = cam.view_proj.multiply(&model);
-
-        r.shader.use_program();
-        r.shader.set_mat4("uMVP", &mvp);
-        r.shader.set_mat4("uModel", &model);
-        r.texture.bind();
-        r.mesh.draw();
+        batch.instances.add(&translation.multiply(&spin));
     }
 }
 
@@ -183,6 +227,12 @@ fn main() {
     let cube_shader = Shader::compile(vertex_src, fragment_src);
     cube_shader.use_program();
     cube_shader.set_int("uTexture", 0);
+
+    // The same lighting, but the model matrix comes per instance (`aModel`, attribute locations 3..6) and the view-projection matrix is one uniform.
+    let instanced_vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nlayout (location = 3) in mat4 aModel;\nuniform mat4 uViewProj;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    vec4 world = aModel * vec4(aPos, 1.0);\n    gl_Position = uViewProj * world;\n    vWorldPos = world.xyz;\n    vNormal = mat3(aModel) * aNormal;\n    vUV = aUV;\n\}\n";
+    let instanced_shader = Shader::compile(instanced_vertex_src, fragment_src);
+    instanced_shader.use_program();
+    instanced_shader.set_int("uTexture", 0);
 
     // `TextureCache` isn't strictly needed for this ONE texture (nothing here reloads it), but
     // is the real, intended way any second/third texture this scene grows would get requested
@@ -242,6 +292,8 @@ fn main() {
     // means every entity shares the same underlying VAO/program/texture id, which is exactly
     // what's wanted here). Each entity gets its own orbit radius/speed/phase offset.
     var world = World::new();
+    let instances = InstanceBuffer::new(20000);
+    cube.attach_instances(&instances, 3);
     // `MARSHMALLOW_ENTITIES=<n>` spawns n orbiting cubes instead of 5 -- laid out in rings of 64, each ring a little wider than the last -- to see what
     // a heavier scene costs (the per-section times in the frame report show where).
     var ring_count = 5;
@@ -275,6 +327,11 @@ fn main() {
     let up_world = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
 
     var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
+    // A snapshot run looks down on the rings from outside them (the normal start is inside the rings, with cubes passing right by the camera).
+    if Env::getenv("MARSHMALLOW_SNAPSHOT") != null {
+        eye = Vec3 { x: 0.0f, y: 12.0f, z: 14.0f };
+        pitch = -40.0f;
+    }
     var time = 0.0f; var angle = 0.0f;
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
     // fps number, which hid exactly the dips worth looking at.
@@ -287,6 +344,8 @@ fn main() {
         autoclose_ms = 1000L * (JIntegerMm::parseInt(autoclose_text) as Long);
     }
     let started_ms = Env::currentTimeMillis();
+    let snapshot_path = Env::getenv("MARSHMALLOW_SNAPSHOT");
+    var frame_no = 0;
     let beep = Sound::load("assets/beep.wav");
     var input = Input::new();
 
@@ -388,7 +447,10 @@ fn main() {
         if input.just_pressed(&window, GLFW::GLFW_KEY_SPACE) {
             beep.play();
         }
-        world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: projection.multiply(&view) });
+        instances.clear();
+        world.set_resource(Batch { instances: instances });
+        let view_proj = projection.multiply(&view);
+        world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
             space_down: space_down,
             up: window.is_key_down(GLFW::GLFW_KEY_UP),
@@ -406,6 +468,22 @@ fn main() {
         world.run_all();
         stats.end("ecs");
 
+        // One draw for the whole ring: send the collected matrices and draw every copy at once.
+        stats.begin("instanced draw");
+        let instance_count = instances.upload();
+        instanced_shader.use_program();
+        instanced_shader.set_mat4("uViewProj", &view_proj);
+        instanced_shader.set_vec3("uLightDir", &light_dir);
+        instanced_shader.set_vec3("uLightColor", &light_color);
+        instanced_shader.set_vec3("uViewPos", &eye);
+        cube_texture.bind();
+        cube.draw_instanced(instance_count);
+        stats.end("instanced draw");
+
+        frame_no = frame_no + 1;
+        if snapshot_path != null && frame_no == 90 {
+            save_snapshot(snapshot_path, 800, 600);
+        }
         stats.begin("present");
         window.present();
         stats.end("present");
