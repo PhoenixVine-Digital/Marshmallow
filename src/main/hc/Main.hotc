@@ -34,7 +34,8 @@ extern class WallTime = "java.time.LocalTime" {
 // before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
 component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
-resource Camera { eye: Vec3, target: Vec3, up: Vec3 }
+// `view_proj` is projection * view, computed ONCE per frame in `main()` -- the systems used to rebuild both matrices for every single entity.
+resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 // A second resource, on the SAME mechanism as `Camera` -- live keyboard/mouse state, set once
 // per frame from `main()`'s own `input.just_pressed`/`is_key_down`/`mouse_button_down` reads
 // (raw GLFW polling now goes through `stdlib/input.hotc`'s own `Input` struct rather than
@@ -87,20 +88,14 @@ system PlayerMove {
 @main_thread
 system PlayerRender {
     fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera) {
-        let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
-        let projection = Mat4::perspective(45.0f * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, 100.0f);
         let model = Mat4::translation(pos.x, pos.y, pos.z);
-        let mvp = projection.multiply(&view).multiply(&model);
+        let mvp = cam.view_proj.multiply(&model);
 
-        let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
-        let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
-
+        // (the light and view-position uniforms are the same for every entity and `main()` has just set them on this shader for the hand-drawn
+        // cube, so they are not sent again per entity)
         r.shader.use_program();
         r.shader.set_mat4("uMVP", &mvp);
         r.shader.set_mat4("uModel", &model);
-        r.shader.set_vec3("uLightDir", &light_dir);
-        r.shader.set_vec3("uLightColor", &light_color);
-        r.shader.set_vec3("uViewPos", &cam.eye);
         r.texture.bind();
         r.mesh.draw();
     }
@@ -118,26 +113,17 @@ system Rotate {
 @main_thread
 system Render {
     fn run(t: &Transform, r: &Renderable, cam: &Camera) {
-        let view = Mat4::look_at(&cam.eye, &cam.target, &cam.up);
-        let projection = Mat4::perspective(45.0f * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, 100.0f);
-
         let orbit_angle = (t.orbit_offset + t.angle) as Double;
         let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
         let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
         let translation = Mat4::translation(orbit_x, 0.0f, orbit_z);
         let spin = Mat4::rotation_y(t.angle * 2.0f);
         let model = translation.multiply(&spin);
-        let mvp = projection.multiply(&view).multiply(&model);
-
-        let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
-        let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+        let mvp = cam.view_proj.multiply(&model);
 
         r.shader.use_program();
         r.shader.set_mat4("uMVP", &mvp);
         r.shader.set_mat4("uModel", &model);
-        r.shader.set_vec3("uLightDir", &light_dir);
-        r.shader.set_vec3("uLightColor", &light_color);
-        r.shader.set_vec3("uViewPos", &cam.eye);
         r.texture.bind();
         r.mesh.draw();
     }
@@ -402,7 +388,7 @@ fn main() {
         if input.just_pressed(&window, GLFW::GLFW_KEY_SPACE) {
             beep.play();
         }
-        world.set_resource(Camera { eye: eye, target: target, up: up_world });
+        world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: projection.multiply(&view) });
         world.set_resource(InputState {
             space_down: space_down,
             up: window.is_key_down(GLFW::GLFW_KEY_UP),
