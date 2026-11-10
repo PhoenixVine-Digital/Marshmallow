@@ -1,0 +1,9 @@
+{
+  "name": "marshmallow arena",
+  "entities": [
+    { "prefab": "player", "x": 4.0, "z": 0.0 },
+    { "prefab": "orbiter", "name": "ring", "count": 5, "radius": 2.5, "ring_gap": 0.8, "speed": 0.01, "speed_step": 0.004 },
+    { "prefab": "wall", "x": 7.0, "z": 0.0, "half_x": 0.5, "half_z": 4.0 },
+    { "prefab": "wall", "x": -5.0, "z": -6.0, "half_x": 3.0, "half_z": 0.5 }
+  ]
+}

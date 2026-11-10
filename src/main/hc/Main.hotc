@@ -5,6 +5,8 @@ use audio;
 use input;
 use frametime;
 use gameloop;
+use collision;
+use scene;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -85,7 +87,11 @@ extern class WallTime = "java.time.LocalTime" {
 // before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
 // The simulation runs in fixed steps (60 a second, see `main()`); drawing runs every frame and blends the previous and current simulated state by `Frame.alpha`,
 // so `prev_angle` (and `PlayerPos.px/pz`) remember where each thing was one step ago.
-component Transform { angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
+component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
+// A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
+component Wall { id: Int, x: Float, z: Float, hx: Float, hz: Float }
+// The broad-phase grid every collider is put in each simulation step (rebuilt from scratch by `OrbiterBox` and `WallBox`), read by `PlayerMove`.
+resource Colliders { grid: Grid }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 // The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
 // it to the GPU and draws every copy at once after `run_all()`.
@@ -130,11 +136,40 @@ resource InputState {
 // ring). `PlayerMove` writes it directly from `InputState`'s arrow-key state; `PlayerRender` (its own
 // system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
 // orbit math at all) draws it at wherever it currently is.
+// Where the orbiter with this orbit sits when its angle is `angle`.
+fn orbit_x(t: &Transform, angle: Float) -> Float {
+    return Math::cos((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
+}
+
+fn orbit_z(t: &Transform, angle: Float) -> Float {
+    return Math::sin((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
+}
+
 component PlayerPos { x: Float, y: Float, z: Float, px: Float, pz: Float }
 
+// Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
+@after(Rotate)
+@run_if(sim_phase)
+system OrbiterBox {
+    fn run(t: &Transform, c: &mut Colliders) {
+        let b = aabb_from_center(orbit_x(t, t.angle), 0.0f, orbit_z(t, t.angle), 0.5f, 0.5f, 0.5f);
+        c.grid.insert(t.id, &b);
+    }
+}
+
+@run_if(sim_phase)
+system WallBox {
+    fn run(w: &Wall, c: &mut Colliders) {
+        let b = aabb_from_center(w.x, 0.0f, w.z, w.hx, 0.5f, w.hz);
+        c.grid.insert(w.id, &b);
+    }
+}
+
+// The player cube moves, then is pushed out of anything it overlaps (orbiters and walls alike: only the boxes near it are tested, found through the grid).
+@after(OrbiterBox, WallBox)
 @run_if(sim_phase)
 system PlayerMove {
-    fn run(pos: &mut PlayerPos, inp: &InputState) {
+    fn run(pos: &mut PlayerPos, inp: &InputState, c: &mut Colliders) {
         pos.px = pos.x;
         pos.pz = pos.z;
         if inp.reset_down {
@@ -147,6 +182,36 @@ system PlayerMove {
         if inp.down { pos.z = pos.z + speed; }
         if inp.left { pos.x = pos.x - speed; }
         if inp.right { pos.x = pos.x + speed; }
+
+        var player_box = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
+        var near = Vec<Int> { data: [], len: 0 };
+        c.grid.query(&player_box, &mut near);
+        var n = 0;
+        while n < near.length() {
+            let contact = aabb_contact(&player_box, &c.grid.box_of(near.get(n)));
+            if contact.hit {
+                pos.x = pos.x + contact.nx * contact.depth;
+                pos.z = pos.z + contact.nz * contact.depth;
+                player_box = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
+            }
+            n = n + 1;
+        }
+    }
+}
+
+@main_thread
+@run_if(draw_phase)
+system WallRender {
+    fn run(w: &Wall, r: &Renderable, cam: &Camera) {
+        var model = Mat4::translation(w.x, 0.0f, w.z);
+        model.m00 = w.hx * 2.0f;
+        model.m22 = w.hz * 2.0f;
+        let mvp = cam.view_proj.multiply(&model);
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.texture.bind();
+        r.mesh.draw();
     }
 }
 
@@ -197,10 +262,7 @@ system Rotate {
 system Collect {
     fn run(t: &Transform, batch: &Batch, frame: &Frame) {
         let angle = t.prev_angle + (t.angle - t.prev_angle) * frame.alpha;
-        let orbit_angle = (t.orbit_offset + angle) as Double;
-        let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
-        let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
-        batch.instances.add_rotated_y(orbit_x, 0.0f, orbit_z, angle * 2.0f);
+        batch.instances.add_rotated_y(orbit_x(t, angle), 0.0f, orbit_z(t, angle), angle * 2.0f);
     }
 }
 
@@ -327,30 +389,73 @@ fn main() {
     cube.attach_instances(&instances, 3);
     // `MARSHMALLOW_ENTITIES=<n>` spawns n orbiting cubes instead of 5 -- laid out in rings of 64, each ring a little wider than the last -- to see what
     // a heavier scene costs (the per-section times in the frame report show where).
-    var ring_count = 5;
+    // `MARSHMALLOW_ENTITIES=<n>` replaces the first orbiter entry's count (in rings of 64) -- to see what a heavier scene costs.
+    var count_override = 0;
     let entities_text = Env::getenv("MARSHMALLOW_ENTITIES");
     if entities_text != null {
-        ring_count = JIntegerMm::parseInt(entities_text);
+        count_override = JIntegerMm::parseInt(entities_text);
     }
-    var ring_i = 0;
-    while ring_i < ring_count {
-        var per_ring = 5;
-        if ring_count > 5 { per_ring = 64; }
-        let ring_no = ring_i / per_ring;
-        let offset = ((ring_i % per_ring) as Float) * (6.2831853f / (per_ring as Float));
-        let speed = 0.01f + ((ring_i % 7) as Float) * 0.004f;
-        world.spawn(
-            Transform { angle: 0.0f, prev_angle: 0.0f, speed: speed, orbit_radius: 2.5f + (ring_no as Float) * 0.8f, orbit_offset: offset },
-            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-        );
-        ring_i = ring_i + 1;
+
+    // The world comes from `assets/scene.json`: each entry names a prefab (orbiter, wall, player) and its settings (see `stdlib/scene.hotc`).
+    var next_id = 0;
+    var orbiter_entries = 0;
+    match scene_load("assets/scene.json") {
+        Ok { value } => {
+            var known = vec_of("player");
+            known.push("orbiter");
+            known.push("wall");
+            let unknown = scene_unknown_prefabs(&value, &known);
+            if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
+            var si = 0;
+            while si < value.entities.length() {
+                let e = value.entities.get(si);
+                if e.prefab == "orbiter" {
+                    var count = scene_int(&e, "count", 5);
+                    var per_ring = scene_int(&e, "per_ring", count);
+                    if count_override > 0 && orbiter_entries == 0 {
+                        count = count_override;
+                        per_ring = 64;
+                        if count <= 5 { per_ring = count; }
+                    }
+                    if per_ring < 1 { per_ring = 1; }
+                    orbiter_entries = orbiter_entries + 1;
+                    let radius = scene_num(&e, "radius", 2.5f);
+                    let ring_gap = scene_num(&e, "ring_gap", 0.8f);
+                    let base_speed = scene_num(&e, "speed", 0.01f);
+                    let speed_step = scene_num(&e, "speed_step", 0.004f);
+                    var oi = 0;
+                    while oi < count {
+                        let ring_no = oi / per_ring;
+                        let offset = ((oi % per_ring) as Float) * (6.2831853f / (per_ring as Float));
+                        world.spawn(
+                            Transform { id: next_id, angle: 0.0f, prev_angle: 0.0f, speed: base_speed + ((oi % 7) as Float) * speed_step, orbit_radius: radius + (ring_no as Float) * ring_gap, orbit_offset: offset },
+                            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                        );
+                        next_id = next_id + 1;
+                        oi = oi + 1;
+                    }
+                } else if e.prefab == "wall" {
+                    world.spawn(
+                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                } else if e.prefab == "player" {
+                    let px = scene_num(&e, "x", 4.0f);
+                    let pz = scene_num(&e, "z", 0.0f);
+                    world.spawn(
+                        PlayerPos { x: px, y: 0.0f, z: pz, px: px, pz: pz },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                }
+                si = si + 1;
+            }
+        }
+        Err { error } => { print("scene error: {error}"); }
     }
-    // The arrow-key-controlled player cube -- starts off to one side so it's visibly distinct
-    // from the ring at spawn (not overlapping any orbiting cube's own starting position).
-    world.spawn(
-        PlayerPos { x: 4.0f, y: 0.0f, z: 0.0f, px: 4.0f, pz: 0.0f },
-        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-    );
+    // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
+    var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
+    world.set_resource(Colliders { grid: grid });
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
 
@@ -378,6 +483,14 @@ fn main() {
     }
     let started_ms = Env::currentTimeMillis();
     let snapshot_path = Env::getenv("MARSHMALLOW_SNAPSHOT");
+    // `MARSHMALLOW_SNAPSHOT_FRAME=<n>` takes the snapshot at frame n instead of 90, and `MARSHMALLOW_AUTOWALK=left|right|up|down` holds that arrow
+    // key down for the whole run -- so the player's collisions can be checked without a person at the keyboard.
+    var snapshot_frame = 90;
+    let snapshot_frame_text = Env::getenv("MARSHMALLOW_SNAPSHOT_FRAME");
+    if snapshot_frame_text != null { snapshot_frame = JIntegerMm::parseInt(snapshot_frame_text); }
+    var autowalk = "";
+    let autowalk_text = Env::getenv("MARSHMALLOW_AUTOWALK");
+    if autowalk_text != null { autowalk = autowalk_text; }
     var frame_no = 0;
     // `MARSHMALLOW_FRAME_SLEEP_MS=<ms>` adds that long a pause to every frame, to see the fixed-step simulation keep its pace at a lower frame rate.
     var frame_sleep_ms = 0L;
@@ -496,10 +609,10 @@ fn main() {
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
             space_down: space_down,
-            up: window.is_key_down(GLFW::GLFW_KEY_UP),
-            down: window.is_key_down(GLFW::GLFW_KEY_DOWN),
-            left: window.is_key_down(GLFW::GLFW_KEY_LEFT),
-            right: window.is_key_down(GLFW::GLFW_KEY_RIGHT),
+            up: window.is_key_down(GLFW::GLFW_KEY_UP) || autowalk == "up",
+            down: window.is_key_down(GLFW::GLFW_KEY_DOWN) || autowalk == "down",
+            left: window.is_key_down(GLFW::GLFW_KEY_LEFT) || autowalk == "left",
+            right: window.is_key_down(GLFW::GLFW_KEY_RIGHT) || autowalk == "right",
             reset_down: window.is_key_down(GLFW::GLFW_KEY_R),
             mouse_left: input.mouse_button_down(&window, INPUT_MOUSE_LEFT),
             mouse_right: input.mouse_button_down(&window, INPUT_MOUSE_RIGHT),
@@ -513,6 +626,7 @@ fn main() {
         DRAW_PHASE = false;
         var step_no = 0;
         while step_no < sim_steps {
+            grid.clear();
             world.run_all();
             step_no = step_no + 1;
         }
@@ -539,7 +653,7 @@ fn main() {
         stats.end("instanced draw");
 
         frame_no = frame_no + 1;
-        if snapshot_path != null && frame_no == 90 {
+        if snapshot_path != null && frame_no == snapshot_frame {
             save_snapshot(snapshot_path, 800, 600);
         }
         stats.begin("present");
