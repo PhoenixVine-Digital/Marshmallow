@@ -4,6 +4,7 @@ use ecs;
 use audio;
 use input;
 use frametime;
+use gameloop;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -52,6 +53,9 @@ fn save_snapshot(path: String, width: Int, height: Int) {
     print("snapshot written: {path}");
 }
 
+extern class SleepMm = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
 extern class JIntegerMm = "java.lang.Integer" {
     static fn parseInt(s: String) -> Int;
 }
@@ -79,11 +83,29 @@ extern class WallTime = "java.time.LocalTime" {
 // per-frame state (a moving camera, here) into a system at all. `main()`'s own render loop calls
 // `world.set_resource(Camera { ... })` with the CURRENT frame's eye/target/up every tick, right
 // before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
-component Transform { angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
+// The simulation runs in fixed steps (60 a second, see `main()`); drawing runs every frame and blends the previous and current simulated state by `Frame.alpha`,
+// so `prev_angle` (and `PlayerPos.px/pz`) remember where each thing was one step ago.
+component Transform { angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 // The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
 // it to the GPU and draws every copy at once after `run_all()`.
 resource Batch { instances: InstanceBuffer }
+
+// How far the frame being drawn is into the next simulation step (0..1), for blending previous and current state.
+resource Frame { alpha: Float }
+
+// `world.run_all()` runs every system whose `@run_if` condition holds. `main()` flips these two flags: the simulation systems run once per fixed step,
+// the drawing systems once per frame.
+static SIM_PHASE: Bool = false;
+static DRAW_PHASE: Bool = false;
+
+fn sim_phase() -> Bool {
+    return SIM_PHASE;
+}
+
+fn draw_phase() -> Bool {
+    return DRAW_PHASE;
+}
 
 // `view_proj` is projection * view, computed ONCE per frame in `main()` -- the systems used to rebuild both matrices for every single entity.
 resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
@@ -108,12 +130,16 @@ resource InputState {
 // ring). `PlayerMove` writes it directly from `InputState`'s arrow-key state; `PlayerRender` (its own
 // system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
 // orbit math at all) draws it at wherever it currently is.
-component PlayerPos { x: Float, y: Float, z: Float }
+component PlayerPos { x: Float, y: Float, z: Float, px: Float, pz: Float }
 
+@run_if(sim_phase)
 system PlayerMove {
     fn run(pos: &mut PlayerPos, inp: &InputState) {
+        pos.px = pos.x;
+        pos.pz = pos.z;
         if inp.reset_down {
             pos.x = 4.0f; pos.y = 0.0f; pos.z = 0.0f;
+            pos.px = 4.0f; pos.pz = 0.0f;
             return;
         }
         let speed = 0.05f;
@@ -137,9 +163,12 @@ system PlayerMove {
 // against -- see ECS_IDEAS.md's own "Still open" #7.
 @after(PlayerMove)
 @main_thread
+@run_if(draw_phase)
 system PlayerRender {
-    fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera) {
-        let model = Mat4::translation(pos.x, pos.y, pos.z);
+    fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera, frame: &Frame) {
+        let draw_x = pos.px + (pos.x - pos.px) * frame.alpha;
+        let draw_z = pos.pz + (pos.z - pos.pz) * frame.alpha;
+        let model = Mat4::translation(draw_x, pos.y, draw_z);
         let mvp = cam.view_proj.multiply(&model);
 
         // (the light and view-position uniforms are the same for every entity and `main()` has just set them on this shader for the hand-drawn
@@ -152,8 +181,10 @@ system PlayerRender {
     }
 }
 
+@run_if(sim_phase)
 system Rotate {
     fn run(t: &mut Transform, inp: &InputState) {
+        t.prev_angle = t.angle;
         if !inp.space_down {
             t.angle = t.angle + t.speed;
         }
@@ -162,12 +193,14 @@ system Rotate {
 
 @after(Rotate)
 @main_thread
+@run_if(draw_phase)
 system Collect {
-    fn run(t: &Transform, batch: &Batch) {
-        let orbit_angle = (t.orbit_offset + t.angle) as Double;
+    fn run(t: &Transform, batch: &Batch, frame: &Frame) {
+        let angle = t.prev_angle + (t.angle - t.prev_angle) * frame.alpha;
+        let orbit_angle = (t.orbit_offset + angle) as Double;
         let orbit_x = Math::cos(orbit_angle) as Float * t.orbit_radius;
         let orbit_z = Math::sin(orbit_angle) as Float * t.orbit_radius;
-        batch.instances.add_rotated_y(orbit_x, 0.0f, orbit_z, t.angle * 2.0f);
+        batch.instances.add_rotated_y(orbit_x, 0.0f, orbit_z, angle * 2.0f);
     }
 }
 
@@ -307,7 +340,7 @@ fn main() {
         let offset = ((ring_i % per_ring) as Float) * (6.2831853f / (per_ring as Float));
         let speed = 0.01f + ((ring_i % 7) as Float) * 0.004f;
         world.spawn(
-            Transform { angle: 0.0f, speed: speed, orbit_radius: 2.5f + (ring_no as Float) * 0.8f, orbit_offset: offset },
+            Transform { angle: 0.0f, prev_angle: 0.0f, speed: speed, orbit_radius: 2.5f + (ring_no as Float) * 0.8f, orbit_offset: offset },
             Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
         );
         ring_i = ring_i + 1;
@@ -315,7 +348,7 @@ fn main() {
     // The arrow-key-controlled player cube -- starts off to one side so it's visibly distinct
     // from the ring at spawn (not overlapping any orbiting cube's own starting position).
     world.spawn(
-        PlayerPos { x: 4.0f, y: 0.0f, z: 0.0f },
+        PlayerPos { x: 4.0f, y: 0.0f, z: 0.0f, px: 4.0f, pz: 0.0f },
         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
     );
 
@@ -334,6 +367,8 @@ fn main() {
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
     // fps number, which hid exactly the dips worth looking at.
     var stats = FrameStats::new(240);
+    // The simulation runs in fixed steps, 60 a second, whatever the frame rate; drawing blends the last two simulated states (see `Frame`).
+    var clock = FixedTimestep::new(60);
     // `MARSHMALLOW_AUTOCLOSE=<seconds>` closes the window by itself after that long: for timing runs nobody touches (a window being moved or
     // clicked stalls frames by itself, which would hide what the game does on its own).
     var autoclose_ms = 0L;
@@ -344,11 +379,18 @@ fn main() {
     let started_ms = Env::currentTimeMillis();
     let snapshot_path = Env::getenv("MARSHMALLOW_SNAPSHOT");
     var frame_no = 0;
+    // `MARSHMALLOW_FRAME_SLEEP_MS=<ms>` adds that long a pause to every frame, to see the fixed-step simulation keep its pace at a lower frame rate.
+    var frame_sleep_ms = 0L;
+    let frame_sleep_text = Env::getenv("MARSHMALLOW_FRAME_SLEEP_MS");
+    if frame_sleep_text != null {
+        frame_sleep_ms = JIntegerMm::parseInt(frame_sleep_text) as Long;
+    }
     let beep = Sound::load("assets/beep.wav");
     var input = Input::new();
 
     while !window.should_close() {
         stats.begin_frame();
+        let sim_steps = clock.tick();
         stats.begin("input");
         window.clear(0.02f, 0.02f, 0.05f);
 
@@ -388,10 +430,13 @@ fn main() {
         }
 
         // Keyboard Movement
-        if window.is_key_down(key_w) { eye = eye.add(&front.scale(0.05f)); }
-        if window.is_key_down(key_s) { eye = eye.sub(&front.scale(0.05f)); }
-        if window.is_key_down(key_a) { eye = eye.sub(&right.scale(0.05f)); }
-        if window.is_key_down(key_d) { eye = eye.add(&right.scale(0.05f)); }
+        // 3 units a second (it was 0.05 a frame, which meant a different speed on every display); capped so one long frame cannot throw the camera
+        var fly = 3.0f * clock.frame_seconds();
+        if fly > 0.2f { fly = 0.2f; }
+        if window.is_key_down(key_w) { eye = eye.add(&front.scale(fly)); }
+        if window.is_key_down(key_s) { eye = eye.sub(&front.scale(fly)); }
+        if window.is_key_down(key_a) { eye = eye.sub(&right.scale(fly)); }
+        if window.is_key_down(key_d) { eye = eye.add(&right.scale(fly)); }
 
         stats.end("input");
         stats.begin("sky+cube");
@@ -462,7 +507,22 @@ fn main() {
             mouse_dx: dx,
             mouse_dy: dy,
         });
+        // The simulation: once per owed fixed step (usually one; none on a frame faster than 60 Hz, a few after a slow one).
+        stats.begin("sim");
+        SIM_PHASE = true;
+        DRAW_PHASE = false;
+        var step_no = 0;
+        while step_no < sim_steps {
+            world.run_all();
+            step_no = step_no + 1;
+        }
+        stats.end("sim");
+
+        // Drawing: once per frame, blending previous and current state by how far into the next step this frame is.
         stats.begin("ecs");
+        SIM_PHASE = false;
+        DRAW_PHASE = true;
+        world.set_resource(Frame { alpha: clock.alpha() });
         world.run_all();
         stats.end("ecs");
 
@@ -485,6 +545,7 @@ fn main() {
         stats.begin("present");
         window.present();
         stats.end("present");
+        if frame_sleep_ms > 0L { SleepMm::sleep(frame_sleep_ms); }
         stats.end_frame();
 
         // Every 120 frames: average, slowest 1%, worst, own work vs waiting for the display, hitches, and the per-section times.
@@ -508,5 +569,6 @@ fn main() {
     }
     world.shutdown();
     window.close();
+    print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
     print("Marshmallow closed cleanly.");
 }
