@@ -1,4 +1,6 @@
 {
   "name": "floating islands",
-  "entities": []
+  "entities": [
+    { "prefab": "player", "x": 56.0, "z": 56.0 }
+  ]
 }

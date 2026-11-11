@@ -108,6 +108,8 @@ component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 // The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
 // it to the GPU and draws every copy at once after `run_all()`.
 resource Batch { instances: InstanceBuffer }
+// The floating-island terrain, when there is one (`active`): the player stands on it and is pushed out of it (see `PlayerMove`).
+resource Terr { field: DensityField, active: Bool }
 
 // The game's score and win state: a plain struct, so `main()` and the systems share one object (`main()` reads it to beep, draw the HUD and restart).
 pub struct GameState {
@@ -150,6 +152,8 @@ resource Frame { alpha: Float }
 // the drawing systems once per frame.
 // `MARSHMALLOW_DEBUG_PLAYER=1`: print the player's position every half second of simulation (a test hook).
 static DEBUG_PLAYER: Bool = false;
+// Where the player starts, when the level cannot say (the islands are generated, so only the program knows the height of the ground): -1000000 = unset.
+static SPAWN_Y: Float = -1000000.0f;
 static PLAYER_STEPS: Int = 0;
 static SIM_PHASE: Bool = false;
 static DRAW_PHASE: Bool = false;
@@ -207,7 +211,7 @@ fn orbit_z(t: &Transform, angle: Float) -> Float {
 // is told from a hold. `dash_t` is the time left of a dash (a fast burst along (`fx`, `fz`), the direction last walked), `dash_cd` the wait before the
 // next one, and `air_dash` is true once the one dash allowed per trip through the air has been used.
 component Player {
-    id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float, knock: Float, kvx: Float, kvz: Float,
+    id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sy: Float, sz: Float, knock: Float, kvx: Float, kvz: Float,
     air_jumps: Int, jump_held: Bool, dash_held: Bool, dash_t: Float, dash_cd: Float, air_dash: Bool, fx: Float, fz: Float,
 }
 
@@ -290,15 +294,15 @@ system CrateBox {
 @after(OrbiterBox, WallBox, HazardBox)
 @run_if(sim_phase)
 system PlayerMove {
-    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game) {
+    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr) {
         p.px = p.body.x;
         p.py = p.body.y;
         p.pz = p.body.z;
         // R, or falling off the edge of the world, puts the player back at its spawn point
         if inp.reset_down || g.state.restart || p.body.y < -20.0f {
-            p.body.x = p.sx; p.body.y = 0.0f; p.body.z = p.sz;
+            p.body.x = p.sx; p.body.y = p.sy; p.body.z = p.sz;
             p.body.vx = 0.0f; p.body.vy = 0.0f; p.body.vz = 0.0f;
-            p.px = p.sx; p.py = 0.0f; p.pz = p.sz;
+            p.px = p.sx; p.py = p.sy; p.pz = p.sz;
             p.knock = 0.0f;
             p.dash_t = 0.0f;
             p.dash_cd = 0.0f;
@@ -396,6 +400,20 @@ system PlayerMove {
                 p.body.collide_static(&c.grid.box_of(other_id), 0.0f, 0.0f);
             }
             n = n + 1;
+        }
+        // the floating islands: a ball around the player's middle is pushed out of the smooth ground (a few passes, for where two slopes meet), and a
+        // second, slightly bigger probe says whether the ground is just below, so walking down a slope still counts as standing on it
+        if t.active {
+            var pass = 0;
+            while pass < 3 {
+                let tc = t.field.contact(p.body.x, p.body.y, p.body.z, 0.55f);
+                if tc.hit { p.body.respond(tc.nx, tc.ny, tc.nz, tc.depth, 1.0f, 0.0f, 1.0f); }
+                pass = pass + 1;
+            }
+            if !p.body.grounded && p.body.vy <= 0.5f {
+                let probe = t.field.contact(p.body.x, p.body.y, p.body.z, 0.68f);
+                if probe.hit && probe.ny > 0.5f { p.body.grounded = true; }
+            }
         }
         // touching down after a real fall (not just walking along the floor) makes a landing thud
         if !was_grounded && p.body.grounded && fall_speed < -3.0f { g.state.landed = true; }
@@ -744,9 +762,11 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                 } else if e.prefab == "player" {
                     let px = scene_num(&e, "x", 4.0f);
                     let pz = scene_num(&e, "z", 0.0f);
+                    var py = 0.0f;
+                    if SPAWN_Y > -999999.0f { py = SPAWN_Y; }
                     player_id = next_id;
                     world.spawn(
-                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f, air_jumps: 1, jump_held: false, dash_held: false, dash_t: 0.0f, dash_cd: 0.0f, air_dash: false, fx: 0.0f, fz: -1.0f },
+                        Player { id: next_id, body: Body::new(px, py, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: py, pz: pz, sx: px, sy: py, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f, air_jumps: 1, jump_held: false, dash_held: false, dash_t: 0.0f, dash_cd: 0.0f, air_dash: false, fx: 0.0f, fz: -1.0f },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                     next_id = next_id + 1;
@@ -1012,6 +1032,8 @@ fn main() {
         let gen_end = Env::currentTimeMillis();
         let built = islands.rebuild_meshes();
         let mesh_end = Env::currentTimeMillis();
+        // the player starts on the middle island
+        SPAWN_Y = islands.surface_y(56.0f, 56.0f) + 1.0f;
         print("islands: filled in {gen_end - gen_start} ms, {built} chunk meshes in {mesh_end - gen_end} ms, {islands.triangle_count()} triangles");
     }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
@@ -1132,7 +1154,7 @@ fn main() {
     var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
     // The camera follows the player by default: it sits `follow_dist` away, `orbit_pitch` degrees above and `orbit_yaw` around, and eases toward that spot.
     // Left drag turns around the player, right drag zooms; `C` switches to the free-fly camera (WASD + mouse) and back.
-    var follow_mode = (Env::getenv("MARSHMALLOW_SNAPSHOT") == null || Env::getenv("MARSHMALLOW_FOLLOW") != null) && !islands_mode;
+    var follow_mode = Env::getenv("MARSHMALLOW_SNAPSHOT") == null || Env::getenv("MARSHMALLOW_FOLLOW") != null;
     var orbit_yaw = 0.0f;
     var orbit_pitch = 35.0f;
     var follow_dist = 9.0f;
@@ -1526,6 +1548,7 @@ fn main() {
         instances.clear();
         coin_instances.clear();
         world.set_resource(Batch { instances: instances });
+        world.set_resource(Terr { field: islands, active: islands_mode });
         world.set_resource(CoinBatch { instances: coin_instances });
         // Either way the world is emptied and the level's scene file loaded again, so crates and coins are back where they began.
         if reload_request > 0 {

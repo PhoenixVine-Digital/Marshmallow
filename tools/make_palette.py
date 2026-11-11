@@ -28,7 +28,7 @@ def colour(u, v):
     wall_low = (238, 205, 190)          # peach
     wall_high = (255, 240, 220)         # cream
     under = (126, 104, 176)             # lavender rock underneath
-    top = mix(frosting_low, frosting_high, smooth((v - 0.35) / 0.5))
+    top = mix(frosting_low, frosting_high, smooth((v - 0.6) / 0.35))
     wall = mix(wall_low, wall_high, smooth(v / 0.8))
     c = mix(under, wall, smooth((u - 0.18) / 0.3))
     c = mix(c, top, smooth((u - 0.62) / 0.2))
