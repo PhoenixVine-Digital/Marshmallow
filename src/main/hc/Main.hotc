@@ -141,7 +141,7 @@ component Coin { id: Int, x: Float, y: Float, z: Float, taken: Bool, phase: Floa
 // second along its sine swing. Touching it knocks the player back (and off an edge, if there is one). `t` is its own clock, `px/pz` where it was a step ago.
 component Hazard { id: Int, x1: Float, z1: Float, x2: Float, z2: Float, y: Float, hx: Float, hy: Float, hz: Float, speed: Float, t: Float, x: Float, z: Float, px: Float, pz: Float }
 // The finish pad (`goal`): reaching it with every coin collected wins.
-component Goal { x: Float, z: Float, hx: Float, hz: Float }
+component Goal { x: Float, y: Float, z: Float, hx: Float, hz: Float }
 // Coins are drawn in their own instanced call (gold), so they have their own instance buffer.
 resource CoinBatch { instances: InstanceBuffer }
 
@@ -152,8 +152,8 @@ resource Frame { alpha: Float }
 // the drawing systems once per frame.
 // `MARSHMALLOW_DEBUG_PLAYER=1`: print the player's position every half second of simulation (a test hook).
 static DEBUG_PLAYER: Bool = false;
-// Where the player starts, when the level cannot say (the islands are generated, so only the program knows the height of the ground): -1000000 = unset.
-static SPAWN_Y: Float = -1000000.0f;
+// When not empty, the text of the scene to load instead of reading the level's file (the islands scene is made in code, from where the islands ended up).
+static LEVEL_TEXT: String = "";
 static PLAYER_STEPS: Int = 0;
 static SIM_PHASE: Bool = false;
 static DRAW_PHASE: Bool = false;
@@ -510,7 +510,7 @@ system CoinPickup {
 @run_if(sim_phase)
 system GoalCheck {
     fn run(goal: &Goal, c: &mut Colliders, g: &mut Game) {
-        let pad = aabb_from_center(goal.x, 0.0f, goal.z, goal.hx, 1.0f, goal.hz);
+        let pad = aabb_from_center(goal.x, goal.y + 0.5f, goal.z, goal.hx, 1.0f, goal.hz);
         let player_box = c.grid.box_of(c.player_id);
         g.state.at_goal = aabb_overlaps(&pad, &player_box);
         if g.state.at_goal && g.state.coins_total > 0 && g.state.coins_taken == g.state.coins_total {
@@ -557,7 +557,7 @@ system CoinCollect {
 @run_if(draw_phase)
 system GoalRender {
     fn run(goal: &Goal, r: &Renderable, cam: &Camera, g: &Game) {
-        var model = Mat4::translation(goal.x, -0.45f, goal.z);
+        var model = Mat4::translation(goal.x, goal.y + 0.05f, goal.z);
         model.m00 = goal.hx * 2.0f;
         model.m11 = 0.1f;
         model.m22 = goal.hz * 2.0f;
@@ -668,6 +668,53 @@ pub struct LevelInfo {
 
 // Fills the (empty) world from a scene file and resets the game state for it: coin count, score, timer. `count_override` (above 0) replaces the first
 // orbiter entry's count, for the heavy-scene tests.
+// One scene entry: a prefab at a position, with a few extra numbers.
+fn scene_entry(prefab: String, x: Float, y: Float, z: Float) -> Json {
+    var e = json_object();
+    json_set(&e, "prefab", json_str(prefab));
+    json_set(&e, "x", json_num(x as Double));
+    json_set(&e, "y", json_num(y as Double));
+    json_set(&e, "z", json_num(z as Double));
+    return e;
+}
+
+// The islands level, made from where the islands ended up: the player starts on the middle island, a coin sits on each of the other islands except the
+// far corner one, which has the goal pad, and three more coins mark a way over the stepping stones. (See `terrain_islands` for the numbering.)
+fn islands_scene(field: &DensityField, seed: Int) -> Json {
+    let isles = terrain_islands(field, seed);
+    var list = json_array();
+    var i = 0;
+    while i < 9 {
+        let x = isles.get(i * 5);
+        let z = isles.get(i * 5 + 2);
+        let ground = field.surface_y(x, z);
+        if i == 4 {
+            json_push(&list, scene_entry("player", x, ground + 1.0f, z));
+        } else if i == 0 {
+            var goal = scene_entry("goal", x, ground + 0.3f, z);
+            json_set(&goal, "half_x", json_num(2.5));
+            json_set(&goal, "half_z", json_num(2.5));
+            json_push(&list, goal);
+        } else {
+            json_push(&list, scene_entry("coin", x, ground + 0.9f, z));
+        }
+        i = i + 1;
+    }
+    var r = 9;
+    while r < 21 {
+        if r == 9 || r == 14 || r == 19 {
+            let x = isles.get(r * 5);
+            let z = isles.get(r * 5 + 2);
+            json_push(&list, scene_entry("coin", x, field.surface_y(x, z) + 0.9f, z));
+        }
+        r = r + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "name", json_str("floating islands"));
+    json_set(&doc, "entities", list);
+    return doc;
+}
+
 fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mesh, cube_shader: &Shader, cube_texture: &Texture, count_override: Int) -> LevelInfo {
     state.coins_total = 0;
     state.coins_taken = 0;
@@ -688,7 +735,9 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     var player_id = -1;
     var crate_first = 0;
     var crate_end = 0;
-    match scene_load(path) {
+    var loaded = scene_load(path);
+    if LEVEL_TEXT != "" { loaded = scene_parse(LEVEL_TEXT); }
+    match loaded {
         Ok { value } => {
             var known = vec_of("player");
             known.push("orbiter");
@@ -756,14 +805,13 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                     next_id = next_id + 1;
                 } else if e.prefab == "goal" {
                     world.spawn(
-                        Goal { x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
+                        Goal { x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", -0.5f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                 } else if e.prefab == "player" {
                     let px = scene_num(&e, "x", 4.0f);
                     let pz = scene_num(&e, "z", 0.0f);
-                    var py = 0.0f;
-                    if SPAWN_Y > -999999.0f { py = SPAWN_Y; }
+                    let py = scene_num(&e, "y", 0.0f);
                     player_id = next_id;
                     world.spawn(
                         Player { id: next_id, body: Body::new(px, py, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: py, pz: pz, sx: px, sy: py, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f, air_jumps: 1, jump_held: false, dash_held: false, dash_t: 0.0f, dash_cd: 0.0f, air_dash: false, fx: 0.0f, fz: -1.0f },
@@ -1032,8 +1080,24 @@ fn main() {
         let gen_end = Env::currentTimeMillis();
         let built = islands.rebuild_meshes();
         let mesh_end = Env::currentTimeMillis();
-        // the player starts on the middle island
-        SPAWN_Y = islands.surface_y(56.0f, 56.0f) + 1.0f;
+        // the level (player, coins, goal) is made from where the islands are
+        LEVEL_TEXT = json_to_string(&islands_scene(&islands, islands_seed));
+        // how far apart things are across the stepping stones (the player's reach is about 8 with jump, double jump and dash), for the log
+        let layout = terrain_islands(&islands, islands_seed);
+        var widest_gap = 0.0f;
+        var pair_no = 0;
+        while pair_no < 12 {
+            var a = 0;
+            var b = 0;
+            if pair_no < 6 { a = (pair_no / 2) * 3 + pair_no % 2; b = a + 1; } else { a = (pair_no % 2) * 3 + (pair_no - 6) / 2; b = a + 3; }
+            let rock = 9 + pair_no;
+            let to_a = MathMm::sqrt(((layout.get(a * 5) - layout.get(rock * 5)) * (layout.get(a * 5) - layout.get(rock * 5)) + (layout.get(a * 5 + 2) - layout.get(rock * 5 + 2)) * (layout.get(a * 5 + 2) - layout.get(rock * 5 + 2))) as Double) as Float - layout.get(a * 5 + 3) - layout.get(rock * 5 + 3);
+            let to_b = MathMm::sqrt(((layout.get(b * 5) - layout.get(rock * 5)) * (layout.get(b * 5) - layout.get(rock * 5)) + (layout.get(b * 5 + 2) - layout.get(rock * 5 + 2)) * (layout.get(b * 5 + 2) - layout.get(rock * 5 + 2))) as Double) as Float - layout.get(b * 5 + 3) - layout.get(rock * 5 + 3);
+            if to_a > widest_gap { widest_gap = to_a; }
+            if to_b > widest_gap { widest_gap = to_b; }
+            pair_no = pair_no + 1;
+        }
+        print("islands: widest hop between an island and a stepping stone {ft_fmt1(widest_gap)}");
         print("islands: filled in {gen_end - gen_start} ms, {built} chunk meshes in {mesh_end - gen_end} ms, {islands.triangle_count()} triangles");
     }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
