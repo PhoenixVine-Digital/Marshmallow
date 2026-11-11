@@ -108,8 +108,8 @@ component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 // The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
 // it to the GPU and draws every copy at once after `run_all()`.
 resource Batch { instances: InstanceBuffer }
-// The floating-island terrain, when there is one (`active`): the player stands on it and is pushed out of it (see `PlayerMove`).
-resource Terr { field: DensityField, active: Bool }
+// The endless floating-island terrain, when there is one (`active`): the player stands on it and is pushed out of it (see `PlayerMove`).
+resource Terr { field: TerrainWorld, active: Bool }
 
 // The game's score and win state: a plain struct, so `main()` and the systems share one object (`main()` reads it to beep, draw the HUD and restart).
 pub struct GameState {
@@ -670,27 +670,39 @@ pub struct LevelInfo {
 // orbiter entry's count, for the heavy-scene tests.
 // ---- saving the terrain ----
 //
-// Only the edits are saved: the points of the density field that differ from what the seed generates, as two lists (point index, density). Loading
-// generates the sky from the seed again and puts the edits back, so the file stays small however big the world is. One file per seed.
+// Only the edits are saved: for every column that was carved, the points that differ from what the seed generates, as two lists (point index, density).
+// Loading makes the world from the seed again and the edits are put back as their columns come into range, so the file stays small however far you go.
+// One file per seed.
 fn islands_save_path(seed: Int) -> String {
-    return "saves/islands_{seed}.json";
+    return "saves/endless_{seed}.json";
 }
 
-fn islands_save(f: &DensityField, seed: Int) -> Bool {
-    let edited = f.edited_points();
-    var index_list = json_array();
-    var value_list = json_array();
-    var i = 0;
-    while i < edited.length() {
-        let at = edited.get(i);
-        json_push(&index_list, json_int(at));
-        json_push(&value_list, json_num(f.values[at] as Double));
-        i = i + 1;
+fn islands_save(f: &TerrainWorld, seed: Int) -> Bool {
+    var columns = json_array();
+    let keys = f.edited_columns();
+    var k = 0;
+    while k < keys.length() {
+        let edits = f.column_edits(keys.get(k));
+        if edits.index.length() > 0 {
+            var index_list = json_array();
+            var value_list = json_array();
+            var i = 0;
+            while i < edits.index.length() {
+                json_push(&index_list, json_int(edits.index.get(i)));
+                json_push(&value_list, json_num(edits.value.get(i) as Double));
+                i = i + 1;
+            }
+            var entry = json_object();
+            json_set(&entry, "key", json_int(keys.get(k)));
+            json_set(&entry, "index", index_list);
+            json_set(&entry, "value", value_list);
+            json_push(&columns, entry);
+        }
+        k = k + 1;
     }
     var doc = json_object();
     json_set(&doc, "seed", json_int(seed));
-    json_set(&doc, "index", index_list);
-    json_set(&doc, "value", value_list);
+    json_set(&doc, "columns", columns);
     let made = fs_create_dirs("saves");
     match fs_write_file(islands_save_path(seed), json_to_string(&doc)) {
         Ok { value: written } => { return true; }
@@ -701,33 +713,46 @@ fn islands_save(f: &DensityField, seed: Int) -> Bool {
     }
 }
 
-// Puts the saved edits (if there is a file for this seed) onto a freshly generated field; returns how many points it changed.
-fn islands_load(f: &mut DensityField, seed: Int) -> Int {
+// Hands the saved edits (if there is a file for this seed) to the world; they are applied as the columns they belong to are made. Returns how many
+// columns had edits.
+fn islands_load(f: &mut TerrainWorld, seed: Int) -> Int {
     match fs_read_file(islands_save_path(seed)) {
         Ok { value: text } => {
             match json_parse(text) {
                 Ok { value: doc } => {
-                    let index_list = json_get_or_null(&doc, "index");
-                    let value_list = json_get_or_null(&doc, "value");
-                    let n = json_len(&index_list);
-                    if json_len(&value_list) != n { print("saved terrain is damaged, ignored"); return 0; }
-                    var i = 0;
-                    while i < n {
-                        match json_at(&index_list, i) {
-                            Some { value: entry_index } => {
-                                match json_at(&value_list, i) {
-                                    Some { value: entry_value } => {
-                                        f.set_point(json_as_int(&entry_index, -1), json_as_double(&entry_value, 0.0) as Float);
+                    let columns = json_get_or_null(&doc, "columns");
+                    var loaded = 0;
+                    var c = 0;
+                    while c < json_len(&columns) {
+                        match json_at(&columns, c) {
+                            Some { value: entry } => {
+                                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                                let index_list = json_get_or_null(&entry, "index");
+                                let value_list = json_get_or_null(&entry, "value");
+                                if key >= 0 && json_len(&index_list) == json_len(&value_list) {
+                                    var i = 0;
+                                    while i < json_len(&index_list) {
+                                        match json_at(&index_list, i) {
+                                            Some { value: entry_index } => {
+                                                match json_at(&value_list, i) {
+                                                    Some { value: entry_value } => {
+                                                        f.load_edit(key, json_as_int(&entry_index, -1), json_as_double(&entry_value, 0.0) as Float);
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        i = i + 1;
                                     }
-                                    None => {}
+                                    loaded = loaded + 1;
                                 }
                             }
                             None => {}
                         }
-                        i = i + 1;
+                        c = c + 1;
                     }
-                    f.mark_all_dirty();
-                    return n;
+                    return loaded;
                 }
                 Err { error: parse_error } => { print("saved terrain: {parse_error}"); return 0; }
             }
@@ -746,37 +771,32 @@ fn scene_entry(prefab: String, x: Float, y: Float, z: Float) -> Json {
     return e;
 }
 
-// The islands level, made from where the islands ended up: the player starts on the middle island, a coin sits on each of the other islands except the
-// far corner one, which has the goal pad, and three more coins mark a way over the stepping stones. (See `terrain_islands` for the numbering.)
-fn islands_scene(field: &DensityField, seed: Int) -> Json {
-    let isles = terrain_islands(field, seed);
+// The islands level: the player starts on the island in layout square (0, 0), a coin sits on each of the eight islands around it, and the goal pad is on
+// the island two squares out to the south-east. Past that the sky goes on for ever, for exploring. (The islands are found with `terrain_island_params`.)
+fn islands_scene(field: &TerrainWorld, seed: Int) -> Json {
     var list = json_array();
-    var i = 0;
-    while i < 9 {
-        let x = isles.get(i * 5);
-        let z = isles.get(i * 5 + 2);
-        let ground = field.surface_y(x, z);
-        if i == 4 {
-            json_push(&list, scene_entry("player", x, ground + 1.0f, z));
-        } else if i == 0 {
-            var goal = scene_entry("goal", x, ground + 0.3f, z);
-            json_set(&goal, "half_x", json_num(2.5));
-            json_set(&goal, "half_z", json_num(2.5));
-            json_push(&list, goal);
-        } else {
-            json_push(&list, scene_entry("coin", x, ground + 0.9f, z));
+    var cz = -1;
+    while cz <= 1 {
+        var cx = -1;
+        while cx <= 1 {
+            let isle = terrain_island_params(seed, cx, cz);
+            let x = isle.get(0);
+            let z = isle.get(2);
+            let ground = field.surface_y(x, z);
+            if cx == 0 && cz == 0 {
+                json_push(&list, scene_entry("player", x, ground + 1.0f, z));
+            } else {
+                json_push(&list, scene_entry("coin", x, ground + 0.9f, z));
+            }
+            cx = cx + 1;
         }
-        i = i + 1;
+        cz = cz + 1;
     }
-    var r = 9;
-    while r < 21 {
-        if r == 9 || r == 14 || r == 19 {
-            let x = isles.get(r * 5);
-            let z = isles.get(r * 5 + 2);
-            json_push(&list, scene_entry("coin", x, field.surface_y(x, z) + 0.9f, z));
-        }
-        r = r + 1;
-    }
+    let far = terrain_island_params(seed, 2, 2);
+    var goal = scene_entry("goal", far.get(0), field.surface_y(far.get(0), far.get(2)) + 0.3f, far.get(2));
+    json_set(&goal, "half_x", json_num(2.5));
+    json_set(&goal, "half_z", json_num(2.5));
+    json_push(&list, goal);
     var doc = json_object();
     json_set(&doc, "name", json_str("floating islands"));
     json_set(&doc, "entities", list);
@@ -1142,38 +1162,24 @@ fn main() {
     // each part of the surface faces and how high it is.
     let islands_mode = Env::getenv("MARSHMALLOW_ISLANDS") != null;
     let palette_texture = Texture::load("assets/palette.png");
-    var islands = terrain_field_new(112, 56, 112, 1.0f, 0.0f, 0.0f, 0.0f);
+    // how far around the player the sky is kept, in columns of 16 units (`MARSHMALLOW_ISLANDS_RADIUS=n`)
+    var islands_radius = 6;
+    let islands_radius_text = Env::getenv("MARSHMALLOW_ISLANDS_RADIUS");
+    if islands_radius_text != null { islands_radius = JIntegerMm::parseInt(islands_radius_text); }
     var islands_seed = 1234;
+    let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
+    if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
+    var islands = terrain_world_new(islands_seed, islands_radius);
     if islands_mode {
-        let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
-        if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
-        let gen_start = Env::currentTimeMillis();
-        terrain_fill_islands(&mut islands, islands_seed);
-        islands.mark_baseline();
         let restored = islands_load(&mut islands, islands_seed);
-        if restored > 0 { print("islands: {restored} edited points loaded from {islands_save_path(islands_seed)}"); }
-        let gen_end = Env::currentTimeMillis();
-        let built = islands.rebuild_meshes();
-        let mesh_end = Env::currentTimeMillis();
-        // the level (player, coins, goal) is made from where the islands are
+        if restored > 0 { print("islands: edits for {restored} columns loaded from {islands_save_path(islands_seed)}"); }
+        // the level (player, coins, goal) is made from where the islands are; the player starts on the island in layout square (0, 0)
         LEVEL_TEXT = json_to_string(&islands_scene(&islands, islands_seed));
-        // how far apart things are across the stepping stones (the player's reach is about 8 with jump, double jump and dash), for the log
-        let layout = terrain_islands(&islands, islands_seed);
-        var widest_gap = 0.0f;
-        var pair_no = 0;
-        while pair_no < 12 {
-            var a = 0;
-            var b = 0;
-            if pair_no < 6 { a = (pair_no / 2) * 3 + pair_no % 2; b = a + 1; } else { a = (pair_no % 2) * 3 + (pair_no - 6) / 2; b = a + 3; }
-            let rock = 9 + pair_no;
-            let to_a = MathMm::sqrt(((layout.get(a * 5) - layout.get(rock * 5)) * (layout.get(a * 5) - layout.get(rock * 5)) + (layout.get(a * 5 + 2) - layout.get(rock * 5 + 2)) * (layout.get(a * 5 + 2) - layout.get(rock * 5 + 2))) as Double) as Float - layout.get(a * 5 + 3) - layout.get(rock * 5 + 3);
-            let to_b = MathMm::sqrt(((layout.get(b * 5) - layout.get(rock * 5)) * (layout.get(b * 5) - layout.get(rock * 5)) + (layout.get(b * 5 + 2) - layout.get(rock * 5 + 2)) * (layout.get(b * 5 + 2) - layout.get(rock * 5 + 2))) as Double) as Float - layout.get(b * 5 + 3) - layout.get(rock * 5 + 3);
-            if to_a > widest_gap { widest_gap = to_a; }
-            if to_b > widest_gap { widest_gap = to_b; }
-            pair_no = pair_no + 1;
-        }
-        print("islands: widest hop between an island and a stepping stone {ft_fmt1(widest_gap)}");
-        print("islands: filled in {gen_end - gen_start} ms, {built} chunk meshes in {mesh_end - gen_end} ms, {islands.triangle_count()} triangles");
+        let start_isle = terrain_island_params(islands_seed, 0, 0);
+        let gen_start = Env::currentTimeMillis();
+        let made = islands.update(start_isle.get(0), start_isle.get(2), 100000, 100000);
+        let gen_end = Env::currentTimeMillis();
+        print("islands: seed {islands_seed}, radius {islands_radius}: {made} columns and meshes in {gen_end - gen_start} ms, {islands.triangle_count()} triangles");
     }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
     let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
@@ -1302,10 +1308,10 @@ fn main() {
         eye = Vec3 { x: 0.0f, y: 12.0f, z: 14.0f };
         pitch = -40.0f;
     }
-    // The islands are seen in free-fly, starting out in front of them.
+    // (In free-fly the islands are seen from out in front of the first one.)
     if islands_mode {
-        eye = Vec3 { x: 56.0f, y: 34.0f, z: 150.0f };
-        pitch = -12.0f;
+        eye = Vec3 { x: 18.0f, y: 40.0f, z: 85.0f };
+        pitch = -15.0f;
     }
     var time = 0.0f; var angle = 0.0f;
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
@@ -1336,6 +1342,8 @@ fn main() {
     // `MARSHMALLOW_AUTOTAPS=1` taps Space twice (a jump and a double jump) and then Shift (a dash) over and over, a test hook for the air moves.
     let autotaps = Env::getenv("MARSHMALLOW_AUTOTAPS") != null;
     // `MARSHMALLOW_AUTOCARVE=dig|build` holds the dig / build key for the whole run (a test hook).
+    // `MARSHMALLOW_AUTOFLY=1` flies the free-fly camera steadily to the east (a test hook for streaming the sky in).
+    let autofly = Env::getenv("MARSHMALLOW_AUTOFLY") != null;
     var autocarve = "";
     // whether the terrain has been changed since it was last saved, and when that was
     var terrain_edited = false;
@@ -1500,8 +1508,10 @@ fn main() {
                         } else if menu_item == 3 {
                             // Reset terrain (floating islands): every edit is undone, the empty edit list is saved, and the level starts over
                             if islands_mode {
-                                islands.reset_to_baseline();
+                                islands.reset_edits();
                                 terrain_edited = !islands_save(&islands, islands_seed);
+                                // the columns around the player are made again from the seed (a moment's pause)
+                                let remade = islands.update(game_state.px, game_state.pz, 100000, 100000);
                                 reload_request = 1;
                                 paused = false;
                             }
@@ -1629,6 +1639,7 @@ fn main() {
         if fly > 0.2f { fly = 0.2f; }
         if islands_mode && fly > 0.6f { fly = 0.6f; }
         // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
+        if autofly && !follow_mode { eye = eye.add(&Vec3 { x: 0.5f, y: 0.0f, z: 0.0f }); }
         if !follow_mode && !paused {
             if action_down(&window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
             if action_down(&window, &controls, 1) { eye = eye.sub(&front.scale(fly)); }
@@ -1673,9 +1684,16 @@ fn main() {
             if islands_save(&islands, islands_seed) { terrain_edited = false; }
             last_save_ms = Env::currentTimeMillis();
         }
+        // keep the sky made around whoever is looking (the player, or the camera in free-fly): a few columns and meshes a frame, nearest first
         if islands_mode {
-            let rebuilt = islands.rebuild_meshes();
-            if rebuilt > 0 && DEBUG_PLAYER { print("carved: {rebuilt} chunk meshes rebuilt, {islands.triangle_count()} triangles"); }
+            var focus_x = eye.x;
+            var focus_z = eye.z;
+            if follow_mode {
+                focus_x = game_state.px;
+                focus_z = game_state.pz;
+            }
+            let streamed = islands.update(focus_x, focus_z, 1, 2);
+            if streamed > 0 && DEBUG_PLAYER { print("streamed {streamed} columns and meshes, {islands.triangle_count()} triangles"); }
         }
         stats.end("input");
         stats.begin("sky+cube");
@@ -1899,7 +1917,7 @@ fn main() {
             hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         }
         var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
-        if islands_mode { score_line = "islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   {islands.triangle_count()} triangles"; }
+        if islands_mode { score_line = "endless islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   coins {game_state.coins_taken} / {game_state.coins_total}"; }
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
             hud.draw(ouch_line, (800.0f - hud.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
