@@ -7,6 +7,7 @@
     { "prefab": "wall", "x": 7.0, "z": 0.0, "half_x": 0.5, "half_z": 4.0 },
     { "prefab": "wall", "x": -5.0, "z": -6.0, "half_x": 3.0, "half_z": 0.5 },
     { "prefab": "crate", "count": 12, "x": -3.0, "y": 4.0, "z": 3.0, "spread": 1.6 },
+    { "prefab": "hazard", "name": "slow patrol", "x1": -4.0, "z1": -2.5, "x2": 3.0, "z2": -2.5, "half_x": 0.6, "half_z": 0.6, "speed": 0.9 },
     { "prefab": "coin", "x": 5.5, "z": 4.5 },
     { "prefab": "coin", "x": 1.0, "z": -4.0 },
     { "prefab": "coin", "x": -6.5, "z": 0.0 },

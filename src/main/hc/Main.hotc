@@ -119,11 +119,19 @@ pub struct GameState {
     px: Float,
     py: Float,
     pz: Float,
+    hit: Bool,
+    hit_dx: Float,
+    hit_dz: Float,
+    hits: Int,
+    cooldown: Float,
 }
 resource Game { state: GameState }
 
 // A pickup (`coin` in the scene file): a small spinning cube at (x, y, z) that the player collects by touching it. `phase` staggers the bobbing.
 component Coin { id: Int, x: Float, y: Float, z: Float, taken: Bool, phase: Float }
+// A moving hazard (`hazard` in the scene file): a red box that patrols back and forth between (x1, z1) and (x2, z2) at height `y`, `speed` radians a
+// second along its sine swing. Touching it knocks the player back (and off an edge, if there is one). `t` is its own clock, `px/pz` where it was a step ago.
+component Hazard { id: Int, x1: Float, z1: Float, x2: Float, z2: Float, y: Float, hx: Float, hy: Float, hz: Float, speed: Float, t: Float, x: Float, z: Float, px: Float, pz: Float }
 // The finish pad (`goal`): reaching it with every coin collected wins.
 component Goal { x: Float, z: Float, hx: Float, hz: Float }
 // Coins are drawn in their own instanced call (gold), so they have their own instance buffer.
@@ -187,7 +195,8 @@ fn orbit_z(t: &Transform, angle: Float) -> Float {
 
 // The player is a physics body: gravity, walking by arrow keys, Space to jump (only while standing on something), `R` back to the spawn point (`sx`, `sz`).
 // `px/py/pz` are where it was one step ago, for drawing between steps.
-component Player { id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float }
+// `knock` is the time left (seconds) of a knockback, during which the arrow keys do nothing and the player drifts at (`kvx`, `kvz`).
+component Player { id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float, knock: Float, kvx: Float, kvz: Float }
 
 // Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
 @after(Rotate)
@@ -207,6 +216,53 @@ system WallBox {
     }
 }
 
+// Hazards swing back and forth between their two ends on their own clock.
+@run_if(sim_phase)
+system HazardMove {
+    fn run(h: &mut Hazard) {
+        h.px = h.x;
+        h.pz = h.z;
+        h.t = h.t + sim_dt();
+        let k = 0.5f + 0.5f * (Math::sin((h.t * h.speed) as Double) as Float);
+        h.x = h.x1 + (h.x2 - h.x1) * k;
+        h.z = h.z1 + (h.z2 - h.z1) * k;
+    }
+}
+
+// A hazard is a solid box to everything else (the player is stopped by it, crates are pushed by it).
+@after(HazardMove)
+@run_if(sim_phase)
+system HazardBox {
+    fn run(h: &Hazard, c: &mut Colliders) {
+        let b = aabb_from_center(h.x, h.y, h.z, h.hx, h.hy, h.hz);
+        c.grid.insert(h.id, &b);
+    }
+}
+
+// Touching a hazard (a little wider than its box, since the player is pushed out of the box itself) knocks the player back, away from it, unless it was
+// hit a moment ago.
+@after(PlayerBox)
+@run_if(sim_phase)
+system HazardHit {
+    fn run(h: &Hazard, c: &mut Colliders, g: &mut Game) {
+        if g.state.cooldown > 0.0f { return; }
+        let wide = aabb_from_center(h.x, h.y, h.z, h.hx + 0.12f, h.hy + 0.12f, h.hz + 0.12f);
+        let player_box = c.grid.box_of(c.player_id);
+        if aabb_overlaps(&wide, &player_box) {
+            var dx = g.state.px - h.x;
+            var dz = g.state.pz - h.z;
+            var len = MathMm::sqrt((dx * dx + dz * dz) as Double) as Float;
+            if len < 0.001f { dx = 1.0f; dz = 0.0f; len = 1.0f; }
+            g.state.hit = true;
+            g.state.hit_dx = dx / len;
+            g.state.hit_dz = dz / len;
+            g.state.hits = g.state.hits + 1;
+            g.state.cooldown = 0.9f;
+            g.state.beep = true;
+        }
+    }
+}
+
 // Each crate's box goes into the grid where it is now (before this step's movement).
 @after(OrbiterBox, WallBox)
 @run_if(sim_phase)
@@ -218,7 +274,7 @@ system CrateBox {
 }
 
 // The player cube moves, then is pushed out of anything it overlaps (orbiters and walls alike: only the boxes near it are tested, found through the grid).
-@after(OrbiterBox, WallBox)
+@after(OrbiterBox, WallBox, HazardBox)
 @run_if(sim_phase)
 system PlayerMove {
     fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game) {
@@ -230,7 +286,16 @@ system PlayerMove {
             p.body.x = p.sx; p.body.y = 0.0f; p.body.z = p.sz;
             p.body.vx = 0.0f; p.body.vy = 0.0f; p.body.vz = 0.0f;
             p.px = p.sx; p.py = 0.0f; p.pz = p.sz;
+            p.knock = 0.0f;
             return;
+        }
+        // a hit last step: a hop and a shove away from the hazard, during which the keys do nothing
+        if g.state.hit {
+            g.state.hit = false;
+            p.knock = 0.4f;
+            p.kvx = g.state.hit_dx * 8.0f;
+            p.kvz = g.state.hit_dz * 8.0f;
+            p.body.vy = 5.0f;
         }
         // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go
         let walk = 3.0f;
@@ -240,10 +305,17 @@ system PlayerMove {
         if inp.down { vz = vz + walk; }
         if inp.left { vx = vx - walk; }
         if inp.right { vx = vx + walk; }
+        if p.knock > 0.0f {
+            p.knock = p.knock - sim_dt();
+            vx = p.kvx;
+            vz = p.kvz;
+            p.kvx = p.kvx * 0.96f;
+            p.kvz = p.kvz * 0.96f;
+        }
         p.body.vx = vx;
         p.body.vz = vz;
         // a jump needs something underfoot: `grounded` is what last step's contacts found
-        if inp.jump && p.body.grounded { p.body.vy = 7.5f; }
+        if inp.jump && p.body.grounded && p.knock <= 0.0f { p.body.vy = 7.5f; }
         p.body.integrate(-18.0f, sim_dt());
 
         let mine = p.body.aabb();
@@ -358,6 +430,27 @@ system GoalCheck {
         if g.state.at_goal && g.state.coins_total > 0 && g.state.coins_taken == g.state.coins_total {
             g.state.won = true;
         }
+    }
+}
+
+// Hazards are drawn red, one draw each (there are only a few), between their last two simulated positions.
+@main_thread
+@run_if(draw_phase)
+system HazardRender {
+    fn run(h: &Hazard, r: &Renderable, cam: &Camera, frame: &Frame) {
+        let x = h.px + (h.x - h.px) * frame.alpha;
+        let z = h.pz + (h.z - h.pz) * frame.alpha;
+        var model = Mat4::translation(x, h.y, z);
+        model.m00 = h.hx * 2.0f;
+        model.m11 = h.hy * 2.0f;
+        model.m22 = h.hz * 2.0f;
+        let mvp = cam.view_proj.multiply(&model);
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uTint", &Vec3 { x: 2.0f, y: 0.25f, z: 0.2f });
+        r.texture.bind();
+        r.mesh.draw();
     }
 }
 
@@ -497,6 +590,9 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     state.at_goal = false;
     state.restart = false;
     state.elapsed = 0.0f;
+    state.hit = false;
+    state.hits = 0;
+    state.cooldown = 0.0f;
     var next_id = 0;
     var orbiter_entries = 0;
     var player_id = -1;
@@ -510,6 +606,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("crate");
             known.push("coin");
             known.push("goal");
+            known.push("hazard");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -554,6 +651,19 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                     );
                     next_id = next_id + 1;
                     state.coins_total = state.coins_total + 1;
+                } else if e.prefab == "hazard" {
+                    let hx1 = scene_num(&e, "x1", 0.0f);
+                    let hz1 = scene_num(&e, "z1", 0.0f);
+                    world.spawn(
+                        Hazard {
+                            id: next_id, x1: hx1, z1: hz1, x2: scene_num(&e, "x2", hx1), z2: scene_num(&e, "z2", hz1), y: scene_num(&e, "y", 0.0f),
+                            hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f),
+                            speed: scene_num(&e, "speed", 1.0f), t: scene_num(&e, "phase", 0.0f),
+                            x: hx1, z: hz1, px: hx1, pz: hz1,
+                        },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
                 } else if e.prefab == "goal" {
                     world.spawn(
                         Goal { x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
@@ -564,7 +674,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                     let pz = scene_num(&e, "z", 0.0f);
                     player_id = next_id;
                     world.spawn(
-                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz },
+                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                     next_id = next_id + 1;
@@ -766,7 +876,7 @@ fn main() {
     if level_text != null { level_no = JIntegerMm::parseInt(level_text) - 1; }
     if level_no < 0 || level_no >= level_paths.length() { level_no = 0; }
 
-    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f };
+    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f };
     // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
     var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
@@ -957,6 +1067,8 @@ fn main() {
         cube_shader.set_vec3("uLightDir", &light_dir);
         cube_shader.set_vec3("uLightColor", &light_color);
         cube_shader.set_vec3("uViewPos", &eye);
+        // (the tint stays whatever the last system drew with, so set it: this is the plain white cube in the middle)
+        cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
         cube_texture.bind();
         cube.draw();
         stats.end("sky+cube");
@@ -1010,6 +1122,7 @@ fn main() {
             grid.clear();
             world.run_all();
             if !game_state.won { game_state.elapsed = game_state.elapsed + sim_dt(); }
+            if game_state.cooldown > 0.0f { game_state.cooldown = game_state.cooldown - sim_dt(); }
             step_no = step_no + 1;
         }
         if sim_steps > 0 { game_state.restart = false; }
@@ -1065,7 +1178,11 @@ fn main() {
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
         hud.draw("arrows move   space jumps   R respawn   Enter restart/next   P pause ring   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
-        let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s";
+        let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
+        if game_state.cooldown > 0.0f && !game_state.won {
+            let ouch_line = "OUCH!";
+            hud.draw(ouch_line, (800.0f - hud.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
+        }
         hud.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
         if game_state.won {
             var win_line = "LEVEL COMPLETE!";
