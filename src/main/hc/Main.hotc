@@ -720,6 +720,136 @@ fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInf
     world.set_resource(Game { state: state });
 }
 
+// ---- key bindings ----
+//
+// Six actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
+// The pause menu's Controls screen rebinds them and `controls.json` remembers the choice.
+pub struct Controls {
+    keys: Vec<Int>,
+    look: Float,
+}
+
+fn default_keys() -> Vec<Int> {
+    var k = Vec<Int> { data: [], len: 0 };
+    k.push(265); k.push(87);      // up: Up arrow, W
+    k.push(264); k.push(83);      // down: Down arrow, S
+    k.push(263); k.push(65);      // left: Left arrow, A
+    k.push(262); k.push(68);      // right: Right arrow, D
+    k.push(32); k.push(-1);       // jump: Space
+    k.push(82); k.push(-1);       // respawn: R
+    return k;
+}
+
+fn controls_default() -> Controls {
+    return Controls { keys: default_keys(), look: 0.15f };
+}
+
+fn action_name(a: Int) -> String {
+    if a == 0 { return "Up"; }
+    if a == 1 { return "Down"; }
+    if a == 2 { return "Left"; }
+    if a == 3 { return "Right"; }
+    if a == 4 { return "Jump"; }
+    return "Respawn";
+}
+
+fn key_name(code: Int) -> String {
+    if code < 0 { return "-"; }
+    if code >= 65 && code <= 90 { return JCharTxt::toString(code); }
+    if code >= 48 && code <= 57 { return JCharTxt::toString(code); }
+    if code == 32 { return "Space"; }
+    if code == 262 { return "Right arrow"; }
+    if code == 263 { return "Left arrow"; }
+    if code == 264 { return "Down arrow"; }
+    if code == 265 { return "Up arrow"; }
+    if code == 257 { return "Enter"; }
+    if code == 258 { return "Tab"; }
+    if code == 259 { return "Backspace"; }
+    if code == 340 || code == 344 { return "Shift"; }
+    if code == 341 || code == 345 { return "Ctrl"; }
+    if code == 342 || code == 346 { return "Alt"; }
+    return "key {code}";
+}
+
+// True while either key bound to `action` is held.
+fn action_down(window: &Window, c: &Controls, action: Int) -> Bool {
+    let k0 = c.keys.get(action * 2);
+    let k1 = c.keys.get(action * 2 + 1);
+    if k0 >= 0 && window.is_key_down(k0) { return true; }
+    if k1 >= 0 && window.is_key_down(k1) { return true; }
+    return false;
+}
+
+fn controls_save(c: &Controls) {
+    var doc = json_object();
+    var list = json_array();
+    var i = 0;
+    while i < c.keys.length() {
+        json_push(&list, json_int(c.keys.get(i)));
+        i = i + 1;
+    }
+    json_set(&doc, "keys", list);
+    json_set(&doc, "look", json_num(c.look as Double));
+    let saved = fs_write_file("controls.json", json_pretty(&doc, 2));
+}
+
+// The saved bindings, or the defaults when there is no file or it does not hold twelve keys.
+fn controls_load() -> Controls {
+    var c = controls_default();
+    match fs_read_file("controls.json") {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let list = json_get_or_null(&doc, "keys");
+                    if json_len(&list) == 12 {
+                        var i = 0;
+                        while i < 12 {
+                            match json_at(&list, i) {
+                                Some { value: entry } => { c.keys.set(i, json_as_int(&entry, c.keys.get(i))); }
+                                None => {}
+                            }
+                            i = i + 1;
+                        }
+                    }
+                    c.look = json_as_double(&json_get_or_null(&doc, "look"), 0.15) as Float;
+                    if c.look < 0.02f { c.look = 0.02f; }
+                    if c.look > 0.5f { c.look = 0.5f; }
+                }
+                Err { error: parse_error } => { print("controls.json: {parse_error}"); }
+            }
+        }
+        Err { error: read_error } => {}
+    }
+    return c;
+}
+
+// The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (9 rows).
+fn menu_row_y(screen: Int, i: Int) -> Float {
+    if screen == 0 { return 280.0f + (i as Float) * 50.0f; }
+    return 140.0f + (i as Float) * 40.0f;
+}
+
+fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
+    var count = 4;
+    var height = 40.0f;
+    var left = 220.0f;
+    var right = 580.0f;
+    if screen == 1 {
+        count = 9;
+        height = 34.0f;
+        left = 100.0f;
+        right = 700.0f;
+    }
+    if mx < left || mx > right { return -1; }
+    var i = 0;
+    while i < count {
+        let y = menu_row_y(screen, i);
+        if my >= y - 4.0f && my <= y + height { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
 fn main() {
     if !GLFW::glfwInit() {
         print("GLFW init failed");
@@ -883,7 +1013,6 @@ fn main() {
     bind_level(&mut world, &grid, &game_state, &level_info);
     let coin_instances = InstanceBuffer::new(1024);
 
-    let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
 
     var eye = Vec3 { x: 0.0f, y: 0.0f, z: 3.5f };
     let up_world = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
@@ -940,6 +1069,28 @@ fn main() {
     // Restart level or Quit.
     var paused = false;
     var menu_item = 0;
+    // 0: the pause menu, 1: the Controls screen. `menu_slot` is the key slot (0 primary, 1 secondary) a rebind applies to; `capturing` waits for the key.
+    var menu_screen = 0;
+    var menu_slot = 0;
+    var capturing = false;
+    var mouse_was_down = false;
+    var controls = controls_load();
+    // Test hooks for the menu mouse: `MARSHMALLOW_FAKE_MOUSE=x,y` puts the cursor there, and `MARSHMALLOW_FAKE_CLICK_FRAME=n` clicks at frame n.
+    var fake_mouse = false;
+    var fake_mx = 0.0f;
+    var fake_my = 0.0f;
+    let fake_mouse_text = Env::getenv("MARSHMALLOW_FAKE_MOUSE");
+    if fake_mouse_text != null {
+        let comma = fake_mouse_text.indexOf(",");
+        if comma > 0 {
+            fake_mouse = true;
+            fake_mx = JIntegerMm::parseInt(fake_mouse_text.substring(0, comma)) as Float;
+            fake_my = JIntegerMm::parseInt(fake_mouse_text.substring(comma + 1, fake_mouse_text.length())) as Float;
+        }
+    }
+    var fake_click_frame = 0;
+    let fake_click_text = Env::getenv("MARSHMALLOW_FAKE_CLICK_FRAME");
+    if fake_click_text != null { fake_click_frame = JIntegerMm::parseInt(fake_click_text); }
     // `MARSHMALLOW_AUTOPAUSE_FRAME=n` presses Esc at frame n (a test hook).
     var autopause_frame = 0;
     let autopause_text = Env::getenv("MARSHMALLOW_AUTOPAUSE_FRAME");
@@ -956,28 +1107,126 @@ fn main() {
     while !window.should_close() {
         stats.begin_frame();
         let sim_steps = clock.tick();
-        // keys that act once per press, read once per frame
+        stats.begin("input");
+        window.clear(0.02f, 0.02f, 0.05f);
+
+        // --- Mouse Inputs -- `stdlib/input.hotc`'s own `Input::update_mouse` replaces the
+        // first_mouse/last_x/last_y boilerplate this loop used to hand-roll itself.
+        input.update_mouse(&window);
+        let dx = input.mouse_dx * controls.look;
+        let dy = input.mouse_dy * controls.look;
+
+        // keys that act once per press, read once per frame (the menu always answers to the arrows and W A S D, whatever they are bound to in the game)
         let esc_pressed = input.just_pressed(&window, 256) || (autopause_frame > 0 && frame_no == autopause_frame);
         let enter_pressed = input.just_pressed(&window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame);
-        let up_pressed = input.just_pressed(&window, 265);
-        let down_pressed = input.just_pressed(&window, 264);
+        let up_pressed = input.just_pressed(&window, 265) || input.just_pressed(&window, 87);
+        let down_pressed = input.just_pressed(&window, 264) || input.just_pressed(&window, 83);
+        let left_pressed = input.just_pressed(&window, 263) || input.just_pressed(&window, 65);
+        let right_pressed = input.just_pressed(&window, 262) || input.just_pressed(&window, 68);
+        let clear_pressed = input.just_pressed(&window, 259) || input.just_pressed(&window, 261);
+        // the mouse: a click is the left button going down, and the cursor only steers the menu selection when it moves (so the arrow keys still work)
+        let mouse_down = input.mouse_button_down(&window, INPUT_MOUSE_LEFT);
+        var clicked = mouse_down && !mouse_was_down;
+        mouse_was_down = mouse_down;
+        var mouse_moved = input.mouse_dx != 0.0f || input.mouse_dy != 0.0f;
+        var menu_mx = input.mouse_x;
+        var menu_my = input.mouse_y;
+        if fake_mouse {
+            menu_mx = fake_mx;
+            menu_my = fake_my;
+            mouse_moved = true;
+            if fake_click_frame > 0 && frame_no == fake_click_frame { clicked = true; }
+        }
         // 0: nothing, 1: start this level over, 2: after a win, the next level
         var reload_request = 0;
         if esc_pressed {
-            paused = !paused;
-            menu_item = 0;
+            if capturing {
+                capturing = false;
+            } else if paused && menu_screen == 1 {
+                menu_screen = 0;
+                menu_item = 2;
+                controls_save(&controls);
+            } else {
+                paused = !paused;
+                menu_screen = 0;
+                menu_item = 0;
+            }
         }
         if paused {
-            if up_pressed { menu_item = (menu_item + 2) % 3; }
-            if down_pressed { menu_item = (menu_item + 1) % 3; }
-            if enter_pressed {
-                if menu_item == 0 {
-                    paused = false;
-                } else if menu_item == 1 {
-                    reload_request = 1;
-                    paused = false;
+            var row_count = 4;
+            if menu_screen == 1 { row_count = 9; }
+            if capturing {
+                // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
+                var found = -1;
+                var scan = 32;
+                while scan <= 348 {
+                    if scan != 256 && found < 0 && input.just_pressed(&window, scan) { found = scan; }
+                    scan = scan + 1;
+                }
+                if found >= 0 {
+                    controls.keys.set(menu_item * 2 + menu_slot, found);
+                    capturing = false;
+                }
+            } else {
+                if mouse_moved {
+                    let hover = menu_row_at(menu_screen, menu_mx, menu_my);
+                    if hover >= 0 { menu_item = hover; }
+                }
+                if up_pressed { menu_item = (menu_item + row_count - 1) % row_count; }
+                if down_pressed { menu_item = (menu_item + 1) % row_count; }
+                var activate = enter_pressed;
+                var clicked_x = 0.0f;
+                if clicked {
+                    let hit = menu_row_at(menu_screen, menu_mx, menu_my);
+                    if hit >= 0 {
+                        menu_item = hit;
+                        activate = true;
+                        clicked_x = menu_mx;
+                    }
+                }
+                if menu_screen == 0 {
+                    if activate {
+                        if menu_item == 0 {
+                            paused = false;
+                        } else if menu_item == 1 {
+                            reload_request = 1;
+                            paused = false;
+                        } else if menu_item == 2 {
+                            menu_screen = 1;
+                            menu_item = 0;
+                        } else {
+                            window.request_close();
+                        }
+                    }
                 } else {
-                    window.request_close();
+                    if menu_item < 6 {
+                        // an action: Left/Right (or the mouse) pick the primary or secondary key, Enter / a click rebinds it, Backspace clears it
+                        if left_pressed || right_pressed { menu_slot = 1 - menu_slot; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 530.0f { menu_slot = 1; } else { menu_slot = 0; }
+                        }
+                        if clear_pressed { controls.keys.set(menu_item * 2 + menu_slot, -1); }
+                        if activate { capturing = true; }
+                    } else if menu_item == 6 {
+                        // look sensitivity: Left/Right, or the left / right half of the row
+                        var change = 0.0f;
+                        if left_pressed { change = -0.02f; }
+                        if right_pressed { change = 0.02f; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 400.0f { change = 0.02f; } else { change = -0.02f; }
+                        }
+                        controls.look = controls.look + change;
+                        if controls.look < 0.02f { controls.look = 0.02f; }
+                        if controls.look > 0.5f { controls.look = 0.5f; }
+                    } else if menu_item == 7 {
+                        if activate { controls = controls_default(); }
+                    } else {
+                        if activate {
+                            menu_screen = 0;
+                            menu_item = 2;
+                            controls_save(&controls);
+                        }
+                    }
                 }
             }
         } else if enter_pressed {
@@ -987,32 +1236,24 @@ fn main() {
         // while paused the clock still runs (so no backlog builds up) but no simulation steps are taken
         var steps_to_run = sim_steps;
         if paused { steps_to_run = 0; }
-        stats.begin("input");
-        window.clear(0.02f, 0.02f, 0.05f);
-
-        // --- Mouse Inputs -- `stdlib/input.hotc`'s own `Input::update_mouse` replaces the
-        // first_mouse/last_x/last_y boilerplate this loop used to hand-roll itself.
-        input.update_mouse(&window);
-        let dx = input.mouse_dx * 0.15f;
-        let dy = input.mouse_dy * 0.15f;
 
         if input.just_pressed(&window, 67) { follow_mode = !follow_mode; }
 
         // 1. Rotate (Left Click)
-        if !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
+        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
             yaw = yaw + dx; pitch = pitch + dy;
             if pitch > 89.0f { pitch = 89.0f; }
             if pitch < -89.0f { pitch = -89.0f; }
         }
 
         if follow_mode {
-            if input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
+            if !paused && input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
                 orbit_yaw = orbit_yaw - dx;
                 orbit_pitch = orbit_pitch + dy;
                 if orbit_pitch < 10.0f { orbit_pitch = 10.0f; }
                 if orbit_pitch > 80.0f { orbit_pitch = 80.0f; }
             }
-            if input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
+            if !paused && input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
                 follow_dist = follow_dist + dy * 0.1f;
                 if follow_dist < 3.0f { follow_dist = 3.0f; }
                 if follow_dist > 25.0f { follow_dist = 25.0f; }
@@ -1048,12 +1289,12 @@ fn main() {
         let up_cam = right.cross(&front).normalize();
 
         // 2. Zoom / Dolly (Right Click)
-        if !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
+        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
             eye = eye.add(&front.scale(dy * 0.05f));
         }
 
         // 3. Pan (Middle Click)
-        if !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE) {
+        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE) {
             eye = eye.sub(&right.scale(dx * 0.03f));
             eye = eye.add(&up_cam.scale(dy * 0.03f));
         }
@@ -1062,11 +1303,12 @@ fn main() {
         // 3 units a second (it was 0.05 a frame, which meant a different speed on every display); capped so one long frame cannot throw the camera
         var fly = 3.0f * clock.frame_seconds();
         if fly > 0.2f { fly = 0.2f; }
-        if !follow_mode {
-            if window.is_key_down(key_w) { eye = eye.add(&front.scale(fly)); }
-            if window.is_key_down(key_s) { eye = eye.sub(&front.scale(fly)); }
-            if window.is_key_down(key_a) { eye = eye.sub(&right.scale(fly)); }
-            if window.is_key_down(key_d) { eye = eye.add(&right.scale(fly)); }
+        // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
+        if !follow_mode && !paused {
+            if action_down(&window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
+            if action_down(&window, &controls, 1) { eye = eye.sub(&front.scale(fly)); }
+            if action_down(&window, &controls, 2) { eye = eye.sub(&right.scale(fly)); }
+            if action_down(&window, &controls, 3) { eye = eye.add(&right.scale(fly)); }
         }
 
         stats.end("input");
@@ -1139,12 +1381,12 @@ fn main() {
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
             pause_down: pause_down,
-            jump: window.is_key_down(GLFW::GLFW_KEY_SPACE) || autojump,
-            up: window.is_key_down(GLFW::GLFW_KEY_UP) || autowalk == "up",
-            down: window.is_key_down(GLFW::GLFW_KEY_DOWN) || autowalk == "down",
-            left: window.is_key_down(GLFW::GLFW_KEY_LEFT) || autowalk == "left",
-            right: window.is_key_down(GLFW::GLFW_KEY_RIGHT) || autowalk == "right",
-            reset_down: window.is_key_down(GLFW::GLFW_KEY_R),
+            jump: (follow_mode && action_down(&window, &controls, 4)) || autojump,
+            up: (follow_mode && action_down(&window, &controls, 0)) || autowalk == "up",
+            down: (follow_mode && action_down(&window, &controls, 1)) || autowalk == "down",
+            left: (follow_mode && action_down(&window, &controls, 2)) || autowalk == "left",
+            right: (follow_mode && action_down(&window, &controls, 3)) || autowalk == "right",
+            reset_down: action_down(&window, &controls, 5),
             mouse_left: input.mouse_button_down(&window, INPUT_MOUSE_LEFT),
             mouse_right: input.mouse_button_down(&window, INPUT_MOUSE_RIGHT),
             mouse_middle: input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE),
@@ -1215,7 +1457,7 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        hud.draw("arrows move   space jumps   R respawn   Enter restart/next   Esc pause   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        hud.draw("arrows or WASD move   Space jumps   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
@@ -1238,23 +1480,60 @@ fn main() {
         if paused {
             // dim the scene and show the menu
             hud.fill_rect(0.0f, 0.0f, 800.0f, 600.0f, 0.0f, 0.0f, 0.0f, 0.6f);
-            let title = "PAUSED";
-            hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
-            var mi = 0;
-            while mi < 3 {
-                var label = "Resume";
-                if mi == 1 { label = "Restart level"; }
-                if mi == 2 { label = "Quit"; }
-                if mi == menu_item {
-                    let marked = "> {label} <";
-                    hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, 280.0f + (mi as Float) * 50.0f, 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
-                } else {
-                    hud.draw(label, (800.0f - hud.width(label, 2.5f)) * 0.5f, 280.0f + (mi as Float) * 50.0f, 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
+            if menu_screen == 0 {
+                let title = "PAUSED";
+                hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+                var mi = 0;
+                while mi < 4 {
+                    var label = "Resume";
+                    if mi == 1 { label = "Restart level"; }
+                    if mi == 2 { label = "Controls"; }
+                    if mi == 3 { label = "Quit"; }
+                    if mi == menu_item {
+                        let marked = "> {label} <";
+                        hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
+                    } else {
+                        hud.draw(label, (800.0f - hud.width(label, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
+                    }
+                    mi = mi + 1;
                 }
-                mi = mi + 1;
+                let menu_hint = "Up / Down or mouse   Enter or click   Esc resume";
+                hud.draw(menu_hint, (800.0f - hud.width(menu_hint, 1.2f)) * 0.5f, 500.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
+            } else {
+                let controls_title = "CONTROLS";
+                hud.draw(controls_title, (800.0f - hud.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+                var ci = 0;
+                while ci < 9 {
+                    let row_y = menu_row_y(1, ci);
+                    var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
+                    if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
+                    if ci < 6 {
+                        hud.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        var first = key_name(controls.keys.get(ci * 2));
+                        var second = key_name(controls.keys.get(ci * 2 + 1));
+                        if ci == menu_item {
+                            if capturing {
+                                if menu_slot == 0 { first = "press a key..."; } else { second = "press a key..."; }
+                            }
+                            if menu_slot == 0 { first = "[ {first} ]"; } else { second = "[ {second} ]"; }
+                        }
+                        hud.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        hud.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 6 {
+                        let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
+                        hud.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 7 {
+                        hud.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else {
+                        hud.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    }
+                    ci = ci + 1;
+                }
+                let controls_hint = "Up / Down or mouse: choose    Left / Right: primary or secondary key";
+                hud.draw(controls_hint, (800.0f - hud.width(controls_hint, 1.0f)) * 0.5f, 520.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
+                let controls_hint2 = "Enter or click: rebind    Backspace: clear    Esc: back (the camera uses the same keys in free-fly)";
+                hud.draw(controls_hint2, (800.0f - hud.width(controls_hint2, 1.0f)) * 0.5f, 540.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
             }
-            let menu_hint = "Up / Down choose   Enter select   Esc resume";
-            hud.draw(menu_hint, (800.0f - hud.width(menu_hint, 1.2f)) * 0.5f, 470.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
         }
         stats.end("hud");
 

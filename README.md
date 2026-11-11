@@ -12,14 +12,18 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 
 | Key | |
 | --- | --- |
-| arrow keys | walk |
-| Space | jump (only while standing on something) |
+| arrow keys or W A S D | walk |
+| Space | jump (only while standing on something). All of these keys can be changed: Esc, Controls |
 | R | back to the spawn point |
 | P (hold) | pause the orbiting ring |
 | Enter | after a win: the next level (the first again after the last). Otherwise: start this level over |
 | C | switch the camera between following the player and free-fly |
-| mouse drag | follow camera: left turns around the player, right zooms. Free-fly: W A S D move, left looks, right zooms, middle pans |
-| Esc | pause menu: Up/Down and Enter choose Resume, Restart level or Quit; Esc again resumes. The simulation stops while paused |
+| mouse drag | follow camera: left turns around the player, right zooms. Free-fly: the move keys fly the camera (the player stands still), left looks, right zooms, middle pans |
+| Esc | pause menu: Resume, Restart level, Controls, Quit. Choose with Up/Down (or W/S) and Enter, or with the mouse (hover, click). Esc again resumes. The simulation stops while paused |
+
+### Controls screen
+
+Each of Up, Down, Left, Right, Jump and Respawn has two key slots (a primary and a secondary; the defaults are the arrows and W A S D). Select a row, pick the slot with Left/Right (or by clicking on it), then press Enter (or click) and press the new key; Esc cancels, Backspace clears the slot. "Look sensitivity" scales the mouse look. The choices are saved in `controls.json` when you leave the screen.
 
 ## The game
 
@@ -43,6 +47,7 @@ Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `a
 | `MARSHMALLOW_LEVELS=file.json` | read the level list from another file; `MARSHMALLOW_LEVEL=n` starts at level n |
 | `MARSHMALLOW_FOLLOW=1` | use the follow camera in a snapshot run (snapshots default to a fixed view from above) |
 | `MARSHMALLOW_AUTOPAUSE_FRAME=n` | press Esc at frame n |
+| `MARSHMALLOW_FAKE_MOUSE=x,y`, `MARSHMALLOW_FAKE_CLICK_FRAME=n` | put the menu cursor at x,y (window pixels) and click at frame n |
 | `MARSHMALLOW_AUTORESTART_FRAME=n` | press Enter at frame n (next level if the level is won) |
 
 `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` passes extra JVM flags to the game.
