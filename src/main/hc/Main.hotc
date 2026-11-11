@@ -173,6 +173,7 @@ resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 resource InputState {
     pause_down: Bool, jump: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool,
     mouse_left: Bool, mouse_right: Bool, mouse_middle: Bool, mouse_dx: Float, mouse_dy: Float,
+    cam_yaw: Float,   // how far the follow camera has been turned around the player (radians): "up" is always away from the camera
 }
 
 // A real, input-driven entity -- position only (no orbit angle; this one is NOT part of the
@@ -297,14 +298,23 @@ system PlayerMove {
             p.kvz = g.state.hit_dz * 8.0f;
             p.body.vy = 5.0f;
         }
-        // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go
+        // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go. The keys are relative to the
+        // camera: Up walks away from it, Right to its right, whichever way it has been turned around the player.
         let walk = 3.0f;
-        var vx = 0.0f;
-        var vz = 0.0f;
-        if inp.up { vz = vz - walk; }
-        if inp.down { vz = vz + walk; }
-        if inp.left { vx = vx - walk; }
-        if inp.right { vx = vx + walk; }
+        var fwd = 0.0f;
+        var side = 0.0f;
+        if inp.up { fwd = fwd + 1.0f; }
+        if inp.down { fwd = fwd - 1.0f; }
+        if inp.right { side = side + 1.0f; }
+        if inp.left { side = side - 1.0f; }
+        if fwd != 0.0f && side != 0.0f {
+            fwd = fwd * 0.7071f;
+            side = side * 0.7071f;
+        }
+        let turn_cos = Math::cos(inp.cam_yaw as Double) as Float;
+        let turn_sin = Math::sin(inp.cam_yaw as Double) as Float;
+        var vx = walk * (side * turn_cos - fwd * turn_sin);
+        var vz = walk * (0.0f - side * turn_sin - fwd * turn_cos);
         if p.knock > 0.0f {
             p.knock = p.knock - sim_dt();
             vx = p.kvx;
@@ -1392,6 +1402,7 @@ fn main() {
             mouse_middle: input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE),
             mouse_dx: dx,
             mouse_dy: dy,
+            cam_yaw: orbit_yaw * 3.14159265f / 180.0f,
         });
         // The simulation: once per owed fixed step (usually one; none on a frame faster than 60 Hz, a few after a slow one).
         stats.begin("sim");

@@ -12,7 +12,7 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 
 | Key | |
 | --- | --- |
-| arrow keys or W A S D | walk |
+| arrow keys or W A S D | walk, relative to the follow camera (Up goes away from it, Right to its right, however you have turned it) |
 | Space | jump (only while standing on something). All of these keys can be changed: Esc, Controls |
 | R | back to the spawn point |
 | P (hold) | pause the orbiting ring |
