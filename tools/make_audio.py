@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates Marshmallow's placeholder audio into ../assets: music.wav (a loopable 16 second tune)
-and the sound effects jump.wav, land.wav, hit.wav, win.wav. Plain synthesis, standard library only:
+and the sound effects jump.wav, land.wav, hit.wav, dash.wav, win.wav. Plain synthesis, standard library only:
 
     python tools/make_audio.py
 
@@ -136,6 +136,20 @@ def hit():
     write('hit.wav', out)
 
 
+def dash():
+    n = int(0.2 * RATE)
+    rnd = random.Random(11)
+    out = []
+    lp = 0.0
+    for i in range(n):
+        t = i / RATE
+        # noise that gets brighter as it goes (a whoosh): a one pole filter whose cutoff rises
+        k = 0.15 + 0.7 * (t / 0.2)
+        lp += k * (rnd.uniform(-1, 1) - lp)
+        out.append(lp * math.sin(math.pi * t / 0.2) * 1.6)
+    write('dash.wav', out)
+
+
 def win():
     notes = [(-9, 0.12), (-5, 0.12), (-2, 0.12), (3, 0.5)]   # C4 E4 G4 C5
     total = int(sum(d for _, d in notes) * RATE) + int(0.3 * RATE)
@@ -155,4 +169,5 @@ if __name__ == '__main__':
     jump()
     land()
     hit()
+    dash()
     win()

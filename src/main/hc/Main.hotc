@@ -127,6 +127,7 @@ pub struct GameState {
     jumped: Bool,
     landed: Bool,
     ouch: Bool,
+    dashed: Bool,
 }
 resource Game { state: GameState }
 
@@ -174,7 +175,7 @@ resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 // every frame -- exposed here too so a FUTURE system could react to them without needing its own
 // separate GLFW polling.
 resource InputState {
-    pause_down: Bool, jump: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool,
+    pause_down: Bool, jump: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool, dash: Bool,
     mouse_left: Bool, mouse_right: Bool, mouse_middle: Bool, mouse_dx: Float, mouse_dy: Float,
     cam_yaw: Float,   // how far the follow camera has been turned around the player (radians): "up" is always away from the camera
 }
@@ -200,7 +201,13 @@ fn orbit_z(t: &Transform, angle: Float) -> Float {
 // The player is a physics body: gravity, walking by arrow keys, Space to jump (only while standing on something), `R` back to the spawn point (`sx`, `sz`).
 // `px/py/pz` are where it was one step ago, for drawing between steps.
 // `knock` is the time left (seconds) of a knockback, during which the arrow keys do nothing and the player drifts at (`kvx`, `kvz`).
-component Player { id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float, knock: Float, kvx: Float, kvz: Float }
+// `air_jumps` is the jumps left in the air (one: the double jump; refilled on the ground), `jump_held`/`dash_held` remember last step's keys so a press
+// is told from a hold. `dash_t` is the time left of a dash (a fast burst along (`fx`, `fz`), the direction last walked), `dash_cd` the wait before the
+// next one, and `air_dash` is true once the one dash allowed per trip through the air has been used.
+component Player {
+    id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float, knock: Float, kvx: Float, kvz: Float,
+    air_jumps: Int, jump_held: Bool, dash_held: Bool, dash_t: Float, dash_cd: Float, air_dash: Bool, fx: Float, fz: Float,
+}
 
 // Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
 @after(Rotate)
@@ -291,6 +298,10 @@ system PlayerMove {
             p.body.vx = 0.0f; p.body.vy = 0.0f; p.body.vz = 0.0f;
             p.px = p.sx; p.py = 0.0f; p.pz = p.sz;
             p.knock = 0.0f;
+            p.dash_t = 0.0f;
+            p.dash_cd = 0.0f;
+            p.air_dash = false;
+            p.air_jumps = 1;
             return;
         }
         // a hit last step: a hop and a shove away from the hazard, during which the keys do nothing
@@ -300,6 +311,7 @@ system PlayerMove {
             p.kvx = g.state.hit_dx * 8.0f;
             p.kvz = g.state.hit_dz * 8.0f;
             p.body.vy = 5.0f;
+            p.dash_t = 0.0f;
         }
         // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go. The keys are relative to the
         // camera: Up walks away from it, Right to its right, whichever way it has been turned around the player.
@@ -318,6 +330,33 @@ system PlayerMove {
         let turn_sin = Math::sin(inp.cam_yaw as Double) as Float;
         var vx = walk * (side * turn_cos - fwd * turn_sin);
         var vz = walk * (0.0f - side * turn_sin - fwd * turn_cos);
+        // presses (a key going down this step), told from holds
+        let jump_press = inp.jump && !p.jump_held;
+        p.jump_held = inp.jump;
+        let dash_press = inp.dash && !p.dash_held;
+        p.dash_held = inp.dash;
+        if p.body.grounded {
+            p.air_jumps = 1;
+            p.air_dash = false;
+        }
+        // the direction last walked is the direction of a dash (straight ahead of the camera if the player has not moved yet)
+        let walk_len = MathMm::sqrt((vx * vx + vz * vz) as Double) as Float;
+        if walk_len > 0.01f {
+            p.fx = vx / walk_len;
+            p.fz = vz / walk_len;
+        }
+        if p.dash_cd > 0.0f { p.dash_cd = p.dash_cd - sim_dt(); }
+        if dash_press && p.dash_cd <= 0.0f && p.dash_t <= 0.0f && p.knock <= 0.0f && (p.body.grounded || !p.air_dash) {
+            p.dash_t = 0.18f;
+            p.dash_cd = 0.5f;
+            if !p.body.grounded { p.air_dash = true; }
+            g.state.dashed = true;
+        }
+        if p.dash_t > 0.0f {
+            p.dash_t = p.dash_t - sim_dt();
+            vx = p.fx * 14.0f;
+            vz = p.fz * 14.0f;
+        }
         if p.knock > 0.0f {
             p.knock = p.knock - sim_dt();
             vx = p.kvx;
@@ -332,7 +371,14 @@ system PlayerMove {
         if inp.jump && p.body.grounded && p.knock <= 0.0f {
             p.body.vy = 7.5f;
             g.state.jumped = true;
+        } else if jump_press && !p.body.grounded && p.air_jumps > 0 && p.knock <= 0.0f {
+            // the double jump: one more in the air, a little weaker than the first
+            p.body.vy = 6.5f;
+            p.air_jumps = p.air_jumps - 1;
+            g.state.jumped = true;
         }
+        // a dash carries straight on, level, whatever the height it began at
+        if p.dash_t > 0.0f { p.body.vy = 0.0f; }
         let fall_speed = p.body.vy;
         p.body.integrate(-18.0f, sim_dt());
 
@@ -610,6 +656,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     state.jumped = false;
     state.landed = false;
     state.ouch = false;
+    state.dashed = false;
     state.at_goal = false;
     state.restart = false;
     state.elapsed = 0.0f;
@@ -697,7 +744,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                     let pz = scene_num(&e, "z", 0.0f);
                     player_id = next_id;
                     world.spawn(
-                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f },
+                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f, air_jumps: 1, jump_held: false, dash_held: false, dash_t: 0.0f, dash_cd: 0.0f, air_dash: false, fx: 0.0f, fz: -1.0f },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                     next_id = next_id + 1;
@@ -745,7 +792,7 @@ fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInf
 
 // ---- key bindings ----
 //
-// Six actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
+// Seven actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
 // The pause menu's Controls screen rebinds them and `controls.json` remembers the choice.
 // `music` and `effects` are volumes from 0.0 to 1.0.
 pub struct Controls {
@@ -763,6 +810,7 @@ fn default_keys() -> Vec<Int> {
     k.push(262); k.push(68);      // right: Right arrow, D
     k.push(32); k.push(-1);       // jump: Space
     k.push(82); k.push(-1);       // respawn: R
+    k.push(340); k.push(69);      // dash: Shift, E
     return k;
 }
 
@@ -776,7 +824,8 @@ fn action_name(a: Int) -> String {
     if a == 2 { return "Left"; }
     if a == 3 { return "Right"; }
     if a == 4 { return "Jump"; }
-    return "Respawn";
+    if a == 5 { return "Respawn"; }
+    return "Dash";
 }
 
 fn key_name(code: Int) -> String {
@@ -827,7 +876,7 @@ fn controls_save(c: &Controls) {
     let saved = fs_write_file("controls.json", json_pretty(&doc, 2));
 }
 
-// The saved bindings, or the defaults when there is no file or it does not hold twelve keys.
+// The saved bindings, or the defaults when there is no file or it does not hold twelve or fourteen keys.
 fn controls_load() -> Controls {
     var c = controls_default();
     match fs_read_file("controls.json") {
@@ -835,9 +884,11 @@ fn controls_load() -> Controls {
             match json_parse(text) {
                 Ok { value: doc } => {
                     let list = json_get_or_null(&doc, "keys");
-                    if json_len(&list) == 12 {
+                    // (an older file with twelve keys, before the dash, keeps the default dash keys)
+                    let saved_keys = json_len(&list);
+                    if saved_keys == 12 || saved_keys == 14 {
                         var i = 0;
-                        while i < 12 {
+                        while i < saved_keys {
                             match json_at(&list, i) {
                                 Some { value: entry } => { c.keys.set(i, json_as_int(&entry, c.keys.get(i))); }
                                 None => {}
@@ -864,7 +915,7 @@ fn controls_load() -> Controls {
 // The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
 fn menu_row_y(screen: Int, i: Int) -> Float {
     if screen == 0 { return 280.0f + (i as Float) * 50.0f; }
-    return 110.0f + (i as Float) * 36.0f;
+    return 110.0f + (i as Float) * 33.0f;
 }
 
 fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
@@ -873,8 +924,8 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
     var left = 220.0f;
     var right = 580.0f;
     if screen == 1 {
-        count = 11;
-        height = 30.0f;
+        count = 12;
+        height = 28.0f;
         left = 100.0f;
         right = 700.0f;
     }
@@ -1044,7 +1095,7 @@ fn main() {
     if level_text != null { level_no = JIntegerMm::parseInt(level_text) - 1; }
     if level_no < 0 || level_no >= level_paths.length() { level_no = 0; }
 
-    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f, jumped: false, landed: false, ouch: false };
+    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f, jumped: false, landed: false, ouch: false, dashed: false };
     // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
     var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
@@ -1093,6 +1144,8 @@ fn main() {
     if snapshot_frame_text != null { snapshot_frame = JIntegerMm::parseInt(snapshot_frame_text); }
     // `MARSHMALLOW_AUTOJUMP=1` holds Space down for the whole run (a test hook, like autowalk).
     let autojump = Env::getenv("MARSHMALLOW_AUTOJUMP") != null;
+    // `MARSHMALLOW_AUTOTAPS=1` taps Space twice (a jump and a double jump) and then Shift (a dash) over and over, a test hook for the air moves.
+    let autotaps = Env::getenv("MARSHMALLOW_AUTOTAPS") != null;
     // `MARSHMALLOW_AUTORESTART_FRAME=n` presses Enter at frame n (a test hook).
     var autorestart_frame = 0;
     let autorestart_text = Env::getenv("MARSHMALLOW_AUTORESTART_FRAME");
@@ -1143,6 +1196,7 @@ fn main() {
     let jump_sfx = Sound::load("assets/jump.wav");
     let land_sfx = Sound::load("assets/land.wav");
     let hit_sfx = Sound::load("assets/hit.wav");
+    let dash_sfx = Sound::load("assets/dash.wav");
     let win_sfx = Sound::load("assets/win.wav");
     // The background tune loops for as long as the game runs, starting over with every level; it is turned down while paused and after a win.
     let music = Sound::load("assets/music.wav");
@@ -1207,7 +1261,7 @@ fn main() {
         }
         if paused {
             var row_count = 4;
-            if menu_screen == 1 { row_count = 11; }
+            if menu_screen == 1 { row_count = 12; }
             if capturing {
                 // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
                 var found = -1;
@@ -1252,7 +1306,7 @@ fn main() {
                         }
                     }
                 } else {
-                    if menu_item < 6 {
+                    if menu_item < 7 {
                         // an action: Left/Right (or the mouse) pick the primary or secondary key, Enter / a click rebinds it, Backspace clears it
                         if left_pressed || right_pressed { menu_slot = 1 - menu_slot; }
                         if clicked_x > 0.0f {
@@ -1260,7 +1314,7 @@ fn main() {
                         }
                         if clear_pressed { controls.keys.set(menu_item * 2 + menu_slot, -1); }
                         if activate { capturing = true; }
-                    } else if menu_item == 6 {
+                    } else if menu_item == 7 {
                         // look sensitivity: Left/Right, or the left / right half of the row
                         var change = 0.0f;
                         if left_pressed { change = -0.02f; }
@@ -1271,7 +1325,7 @@ fn main() {
                         controls.look = controls.look + change;
                         if controls.look < 0.02f { controls.look = 0.02f; }
                         if controls.look > 0.5f { controls.look = 0.5f; }
-                    } else if menu_item == 7 || menu_item == 8 {
+                    } else if menu_item == 8 || menu_item == 9 {
                         // music / effects volume: Left/Right (or the left / right half of the row) in steps of 10%
                         var vchange = 0.0f;
                         if left_pressed { vchange = -0.1f; }
@@ -1279,11 +1333,11 @@ fn main() {
                         if clicked_x > 0.0f {
                             if clicked_x >= 400.0f { vchange = 0.1f; } else { vchange = -0.1f; }
                         }
-                        if menu_item == 7 { controls.music = clamp_volume(controls.music + vchange); }
-                        if menu_item == 8 { controls.effects = clamp_volume(controls.effects + vchange); }
+                        if menu_item == 8 { controls.music = clamp_volume(controls.music + vchange); }
+                        if menu_item == 9 { controls.effects = clamp_volume(controls.effects + vchange); }
                         // a click on the effects row lets you hear the new level
-                        if vchange != 0.0f && menu_item == 8 { sound_test = true; }
-                    } else if menu_item == 9 {
+                        if vchange != 0.0f && menu_item == 9 { sound_test = true; }
+                    } else if menu_item == 10 {
                         if activate { controls = controls_default(); }
                     } else {
                         if activate {
@@ -1444,12 +1498,13 @@ fn main() {
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
             pause_down: pause_down,
-            jump: (follow_mode && action_down(&window, &controls, 4)) || autojump,
+            jump: (follow_mode && action_down(&window, &controls, 4)) || autojump || (autotaps && (frame_no % 90 < 4 || (frame_no % 90 >= 25 && frame_no % 90 < 29))),
             up: (follow_mode && action_down(&window, &controls, 0)) || autowalk == "up",
             down: (follow_mode && action_down(&window, &controls, 1)) || autowalk == "down",
             left: (follow_mode && action_down(&window, &controls, 2)) || autowalk == "left",
             right: (follow_mode && action_down(&window, &controls, 3)) || autowalk == "right",
             reset_down: action_down(&window, &controls, 5),
+            dash: (follow_mode && action_down(&window, &controls, 6)) || (autotaps && frame_no % 90 >= 50 && frame_no % 90 < 54),
             mouse_left: input.mouse_button_down(&window, INPUT_MOUSE_LEFT),
             mouse_right: input.mouse_button_down(&window, INPUT_MOUSE_RIGHT),
             mouse_middle: input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE),
@@ -1489,6 +1544,7 @@ fn main() {
             jump_sfx.set_volume(effects_volume);
             land_sfx.set_volume(effects_volume);
             hit_sfx.set_volume(effects_volume);
+            dash_sfx.set_volume(effects_volume);
             win_sfx.set_volume(effects_volume);
             applied_effects = effects_volume;
         }
@@ -1500,6 +1556,11 @@ fn main() {
             jump_sfx.play();
             game_state.jumped = false;
             if DEBUG_PLAYER { print("sfx: jump"); }
+        }
+        if game_state.dashed {
+            dash_sfx.play();
+            game_state.dashed = false;
+            if DEBUG_PLAYER { print("sfx: dash"); }
         }
         if game_state.landed {
             land_sfx.play();
@@ -1560,7 +1621,7 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        hud.draw("arrows or WASD move   Space jumps   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
@@ -1606,11 +1667,11 @@ fn main() {
                 let controls_title = "CONTROLS";
                 hud.draw(controls_title, (800.0f - hud.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var ci = 0;
-                while ci < 11 {
+                while ci < 12 {
                     let row_y = menu_row_y(1, ci);
                     var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
                     if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
-                    if ci < 6 {
+                    if ci < 7 {
                         hud.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                         var first = key_name(controls.keys.get(ci * 2));
                         var second = key_name(controls.keys.get(ci * 2 + 1));
@@ -1622,16 +1683,16 @@ fn main() {
                         }
                         hud.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                         hud.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 6 {
+                    } else if ci == 7 {
                         let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
                         hud.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 7 {
+                    } else if ci == 8 {
                         let music_line = "Music volume         <  {(controls.music * 10.0f + 0.5f) as Int} / 10  >";
                         hud.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 8 {
+                    } else if ci == 9 {
                         let effects_line = "Effects volume       <  {(controls.effects * 10.0f + 0.5f) as Int} / 10  >";
                         hud.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 9 {
+                    } else if ci == 10 {
                         hud.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else {
                         hud.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
