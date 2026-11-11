@@ -60,6 +60,7 @@ Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `a
 | `MARSHMALLOW_ISLANDS=1`, `MARSHMALLOW_ISLANDS_SEED=n`, `MARSHMALLOW_ISLANDS_RADIUS=n` | show the endless floating islands (see above) |
 | `MARSHMALLOW_AUTOFLY=1` | fly the free-fly camera steadily east (to watch the sky stream in) |
 | `MARSHMALLOW_AUTOCARVE=dig\|build` | hold the dig / build key for the whole run |
+| `MARSHMALLOW_UI=1` | draw the UI toolkit's demo panels over the game (tabs, sliders, buttons; the Audio tab edits the real volumes; PageUp / PageDown scroll a panel) |
 | `MARSHMALLOW_MUTE=1` | silence all sound |
 | `MARSHMALLOW_AUTOPAUSE_FRAME=n` | press Esc at frame n |
 | `MARSHMALLOW_FAKE_MOUSE=x,y`, `MARSHMALLOW_FAKE_CLICK_FRAME=n` | put the menu cursor at x,y (window pixels) and click at frame n |

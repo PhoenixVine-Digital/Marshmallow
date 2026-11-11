@@ -11,6 +11,7 @@ use physics;
 use text;
 use noise;
 use terrain;
+use ui;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -1345,6 +1346,19 @@ fn main() {
     // `MARSHMALLOW_AUTOFLY=1` flies the free-fly camera steadily to the east (a test hook for streaming the sky in).
     let autofly = Env::getenv("MARSHMALLOW_AUTOFLY") != null;
     var autocarve = "";
+    // `MARSHMALLOW_UI=1` draws the UI toolkit's demo panels over the game (see `stdlib/ui.hotc`): click, drag the sliders, drag the panels by their title bars.
+    let ui_demo = Env::getenv("MARSHMALLOW_UI") != null;
+    let ui = Ui::new(14, 800, 600);
+    var ui_tab = 0;
+    var ui_grid = true;
+    var ui_snap = false;
+    var ui_volume = 0.6f;
+    var ui_gravity = 18.0f;
+    var ui_scale_x = 1.0f;
+    var ui_scale_y = 1.0f;
+    var ui_selected = 1;
+    var ui_clicks = 0;
+    var ui_load = 0.35f;
     // whether the terrain has been changed since it was last saved, and when that was
     var terrain_edited = false;
     var last_save_ms = Env::currentTimeMillis();
@@ -2000,6 +2014,58 @@ fn main() {
                 let controls_hint2 = "Enter or click: rebind    Backspace: clear    Esc: back (the camera uses the same keys in free-fly)";
                 hud.draw(controls_hint2, (800.0f - hud.width(controls_hint2, 1.0f)) * 0.5f, 540.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
             }
+        }
+        if ui_demo {
+            var ui_wheel = 0.0f;
+            if input.just_pressed(&window, 266) { ui_wheel = 1.0f; }
+            if input.just_pressed(&window, 267) { ui_wheel = -1.0f; }
+            ui.begin(menu_mx, menu_my, mouse_down || (fake_mouse && fake_click_frame > 0 && frame_no == fake_click_frame), ui_wheel);
+            ui.begin_panel("Inspector", 24.0f, 96.0f, 300.0f, 440.0f);
+            ui.row(3);
+            if ui.tab("Object", ui_tab == 0) { ui_tab = 0; }
+            if ui.tab("World", ui_tab == 1) { ui_tab = 1; }
+            if ui.tab("Audio", ui_tab == 2) { ui_tab = 2; }
+            ui.spacer(4.0f);
+            if ui_tab == 0 {
+                ui.heading("Transform");
+                ui_scale_x = ui.drag_value("Scale X", ui_scale_x, 0.05f);
+                ui_scale_y = ui.drag_value("Scale Y", ui_scale_y, 0.05f);
+                ui_snap = ui.checkbox("Snap to grid", ui_snap);
+                ui.separator();
+                ui.heading("Actions");
+                ui.row(2);
+                if ui.button("Reset") { ui_scale_x = 1.0f; ui_scale_y = 1.0f; ui_clicks = ui_clicks + 1; }
+                if ui.button_primary("Apply") { ui_clicks = ui_clicks + 1; }
+                ui.tooltip("Apply the change to the scene");
+                ui.label("clicks so far: {ui_clicks}");
+            } else if ui_tab == 1 {
+                ui.heading("Physics");
+                ui_gravity = ui.slider("Gravity", ui_gravity, 0.0f, 40.0f);
+                ui_grid = ui.checkbox("Show grid", ui_grid);
+                ui.progress(ui_load, "streaming {(ui_load * 100.0f) as Int}%");
+                ui_load = ui_load + 0.002f;
+                if ui_load > 1.0f { ui_load = 0.0f; }
+                ui.separator();
+                ui.heading("Layers");
+                if ui.selectable("Terrain", ui_selected == 0) { ui_selected = 0; }
+                if ui.selectable("Coins", ui_selected == 1) { ui_selected = 1; }
+                if ui.selectable("Hazards", ui_selected == 2) { ui_selected = 2; }
+                if ui.selectable("Props", ui_selected == 3) { ui_selected = 3; }
+                if ui.selectable("Sky", ui_selected == 4) { ui_selected = 4; }
+            } else {
+                ui.heading("Mixer");
+                ui_volume = ui.slider("Master", ui_volume, 0.0f, 1.0f);
+                controls.music = ui.slider("Music", controls.music, 0.0f, 1.0f);
+                controls.effects = ui.slider("Effects", controls.effects, 0.0f, 1.0f);
+                ui.label_colored("(these are the real volumes)", 3);
+            }
+            ui.end_panel();
+            ui.begin_panel("Notes", 340.0f, 96.0f, 240.0f, 150.0f);
+            ui.label("Paper, ink and a");
+            ui.label("little purple.");
+            if ui.button("Dismiss") { ui_clicks = ui_clicks + 1; }
+            ui.end_panel();
+            ui.end();
         }
         stats.end("hud");
 
