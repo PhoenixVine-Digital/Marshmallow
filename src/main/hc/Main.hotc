@@ -480,6 +480,136 @@ extern class GL20Ext = "org.lwjgl.opengl.GL20" {
     static fn glGetUniformLocation(program: Int, name: JCharSequenceWin) -> Int;
 }
 
+// What a loaded level tells the rest of the game: the range of crate ids and the player's id (the physics systems tell things apart by id).
+pub struct LevelInfo {
+    crate_first: Int,
+    crate_end: Int,
+    player_id: Int,
+}
+
+// Fills the (empty) world from a scene file and resets the game state for it: coin count, score, timer. `count_override` (above 0) replaces the first
+// orbiter entry's count, for the heavy-scene tests.
+fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mesh, cube_shader: &Shader, cube_texture: &Texture, count_override: Int) -> LevelInfo {
+    state.coins_total = 0;
+    state.coins_taken = 0;
+    state.won = false;
+    state.beep = false;
+    state.at_goal = false;
+    state.restart = false;
+    state.elapsed = 0.0f;
+    var next_id = 0;
+    var orbiter_entries = 0;
+    var player_id = -1;
+    var crate_first = 0;
+    var crate_end = 0;
+    match scene_load(path) {
+        Ok { value } => {
+            var known = vec_of("player");
+            known.push("orbiter");
+            known.push("wall");
+            known.push("crate");
+            known.push("coin");
+            known.push("goal");
+            let unknown = scene_unknown_prefabs(&value, &known);
+            if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
+            var si = 0;
+            while si < value.entities.length() {
+                let e = value.entities.get(si);
+                if e.prefab == "orbiter" {
+                    var count = scene_int(&e, "count", 5);
+                    var per_ring = scene_int(&e, "per_ring", count);
+                    if count_override > 0 && orbiter_entries == 0 {
+                        count = count_override;
+                        per_ring = 64;
+                        if count <= 5 { per_ring = count; }
+                    }
+                    if per_ring < 1 { per_ring = 1; }
+                    orbiter_entries = orbiter_entries + 1;
+                    let radius = scene_num(&e, "radius", 2.5f);
+                    let ring_gap = scene_num(&e, "ring_gap", 0.8f);
+                    let base_speed = scene_num(&e, "speed", 0.01f);
+                    let speed_step = scene_num(&e, "speed_step", 0.004f);
+                    var oi = 0;
+                    while oi < count {
+                        let ring_no = oi / per_ring;
+                        let offset = ((oi % per_ring) as Float) * (6.2831853f / (per_ring as Float));
+                        world.spawn(
+                            Transform { id: next_id, angle: 0.0f, prev_angle: 0.0f, speed: base_speed + ((oi % 7) as Float) * speed_step, orbit_radius: radius + (ring_no as Float) * ring_gap, orbit_offset: offset },
+                            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                        );
+                        next_id = next_id + 1;
+                        oi = oi + 1;
+                    }
+                } else if e.prefab == "wall" {
+                    world.spawn(
+                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                } else if e.prefab == "coin" {
+                    let coin_x = scene_num(&e, "x", 0.0f);
+                    let coin_z = scene_num(&e, "z", 0.0f);
+                    world.spawn(
+                        Coin { id: next_id, x: coin_x, y: scene_num(&e, "y", 0.0f), z: coin_z, taken: false, phase: (next_id as Float) * 0.7f },
+                    );
+                    next_id = next_id + 1;
+                    state.coins_total = state.coins_total + 1;
+                } else if e.prefab == "goal" {
+                    world.spawn(
+                        Goal { x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                } else if e.prefab == "player" {
+                    let px = scene_num(&e, "x", 4.0f);
+                    let pz = scene_num(&e, "z", 0.0f);
+                    player_id = next_id;
+                    world.spawn(
+                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                }
+                si = si + 1;
+            }
+            // Crates are spawned last, so their ids are one run (`crate_first` up to `crate_end`): the physics systems tell a crate from a wall or an
+            // orbiter by its id.
+            crate_first = next_id;
+            var ki = 0;
+            while ki < value.entities.length() {
+                let e = value.entities.get(ki);
+                if e.prefab == "crate" {
+                    // `count` crates in a grid around (x, z), `spread` apart, dropped from around height y (every third one a little higher)
+                    let crate_count = scene_int(&e, "count", 1);
+                    let spread = scene_num(&e, "spread", 1.5f);
+                    var columns = 1;
+                    while columns * columns < crate_count { columns = columns + 1; }
+                    var ci = 0;
+                    while ci < crate_count {
+                        let cx = scene_num(&e, "x", 0.0f) + (((ci % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cz = scene_num(&e, "z", 0.0f) + (((ci / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cy = scene_num(&e, "y", 4.0f) + ((ci % 3) as Float) * 1.5f;
+                        world.spawn(
+                            Crate { id: next_id, body: Body::new(cx, cy, cz, 0.5f, 0.5f, 0.5f, 1.0f), px: cx, py: cy, pz: cz },
+                        );
+                        next_id = next_id + 1;
+                        ci = ci + 1;
+                    }
+                }
+                ki = ki + 1;
+            }
+            crate_end = next_id;
+        }
+        Err { error } => { print("scene error: {error}"); }
+    }
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id };
+}
+
+// The resources the systems read, pointing at this level's ids.
+fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInfo) {
+    world.set_resource(Colliders { grid: grid, crate_first: info.crate_first, crate_end: info.crate_end, player_id: info.player_id });
+    world.set_resource(Game { state: state });
+}
+
 fn main() {
     if !GLFW::glfwInit() {
         print("GLFW init failed");
@@ -591,8 +721,6 @@ fn main() {
     var world = World::new();
     let instances = InstanceBuffer::new(100000);
     cube.attach_instances(&instances, 3);
-    // `MARSHMALLOW_ENTITIES=<n>` spawns n orbiting cubes instead of 5 -- laid out in rings of 64, each ring a little wider than the last -- to see what
-    // a heavier scene costs (the per-section times in the frame report show where).
     // `MARSHMALLOW_ENTITIES=<n>` replaces the first orbiter entry's count (in rings of 64) -- to see what a heavier scene costs.
     var count_override = 0;
     let entities_text = Env::getenv("MARSHMALLOW_ENTITIES");
@@ -600,120 +728,49 @@ fn main() {
         count_override = JIntegerMm::parseInt(entities_text);
     }
 
-    // The world comes from `assets/scene.json`: each entry names a prefab (orbiter, wall, player) and its settings (see `stdlib/scene.hotc`).
-    var next_id = 0;
-    var orbiter_entries = 0;
-    var player_id = -1;
-    var crate_first = 0;
-    var crate_end = 0;
-    // `MARSHMALLOW_SCENE=<file>` loads another scene file instead of assets/scene.json (the tests use it to put a coin and the goal next to the player).
-    var scene_path = "assets/scene.json";
-    let scene_path_text = Env::getenv("MARSHMALLOW_SCENE");
-    if scene_path_text != null { scene_path = scene_path_text; }
-    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f };
-    match scene_load(scene_path) {
-        Ok { value } => {
-            var known = vec_of("player");
-            known.push("orbiter");
-            known.push("wall");
-            known.push("crate");
-            known.push("coin");
-            known.push("goal");
-            let unknown = scene_unknown_prefabs(&value, &known);
-            if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
-            var si = 0;
-            while si < value.entities.length() {
-                let e = value.entities.get(si);
-                if e.prefab == "orbiter" {
-                    var count = scene_int(&e, "count", 5);
-                    var per_ring = scene_int(&e, "per_ring", count);
-                    if count_override > 0 && orbiter_entries == 0 {
-                        count = count_override;
-                        per_ring = 64;
-                        if count <= 5 { per_ring = count; }
-                    }
-                    if per_ring < 1 { per_ring = 1; }
-                    orbiter_entries = orbiter_entries + 1;
-                    let radius = scene_num(&e, "radius", 2.5f);
-                    let ring_gap = scene_num(&e, "ring_gap", 0.8f);
-                    let base_speed = scene_num(&e, "speed", 0.01f);
-                    let speed_step = scene_num(&e, "speed_step", 0.004f);
-                    var oi = 0;
-                    while oi < count {
-                        let ring_no = oi / per_ring;
-                        let offset = ((oi % per_ring) as Float) * (6.2831853f / (per_ring as Float));
-                        world.spawn(
-                            Transform { id: next_id, angle: 0.0f, prev_angle: 0.0f, speed: base_speed + ((oi % 7) as Float) * speed_step, orbit_radius: radius + (ring_no as Float) * ring_gap, orbit_offset: offset },
-                            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-                        );
-                        next_id = next_id + 1;
-                        oi = oi + 1;
-                    }
-                } else if e.prefab == "wall" {
-                    world.spawn(
-                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
-                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-                    );
-                    next_id = next_id + 1;
-                } else if e.prefab == "coin" {
-                    let coin_x = scene_num(&e, "x", 0.0f);
-                    let coin_z = scene_num(&e, "z", 0.0f);
-                    world.spawn(
-                        Coin { id: next_id, x: coin_x, y: scene_num(&e, "y", 0.0f), z: coin_z, taken: false, phase: (next_id as Float) * 0.7f },
-                    );
-                    next_id = next_id + 1;
-                    game_state.coins_total = game_state.coins_total + 1;
-                } else if e.prefab == "goal" {
-                    world.spawn(
-                        Goal { x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
-                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-                    );
-                } else if e.prefab == "player" {
-                    let px = scene_num(&e, "x", 4.0f);
-                    let pz = scene_num(&e, "z", 0.0f);
-                    player_id = next_id;
-                    world.spawn(
-                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz },
-                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
-                    );
-                    next_id = next_id + 1;
-                }
-                si = si + 1;
-            }
-            // Crates are spawned last, so their ids are one run (`crate_first` up to `crate_end`): the physics systems tell a crate from a wall or an
-            // orbiter by its id.
-            crate_first = next_id;
-            var ki = 0;
-            while ki < value.entities.length() {
-                let e = value.entities.get(ki);
-                if e.prefab == "crate" {
-                    // `count` crates in a grid around (x, z), `spread` apart, dropped from around height y (every third one a little higher)
-                    let crate_count = scene_int(&e, "count", 1);
-                    let spread = scene_num(&e, "spread", 1.5f);
-                    var columns = 1;
-                    while columns * columns < crate_count { columns = columns + 1; }
-                    var ci = 0;
-                    while ci < crate_count {
-                        let cx = scene_num(&e, "x", 0.0f) + (((ci % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-                        let cz = scene_num(&e, "z", 0.0f) + (((ci / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-                        let cy = scene_num(&e, "y", 4.0f) + ((ci % 3) as Float) * 1.5f;
-                        world.spawn(
-                            Crate { id: next_id, body: Body::new(cx, cy, cz, 0.5f, 0.5f, 0.5f, 1.0f), px: cx, py: cy, pz: cz },
-                        );
-                        next_id = next_id + 1;
-                        ci = ci + 1;
+    // The levels: `assets/levels.json` lists the scene files in order. `MARSHMALLOW_SCENE=<file>` plays just that one scene (the tests use it to put a coin
+    // and the goal next to the player), and `MARSHMALLOW_LEVEL=<n>` starts at level n.
+    var level_paths = vec_of("assets/scene.json");
+    level_paths.clear();
+    // (`MARSHMALLOW_LEVELS=<file>` reads the list from another file.)
+    var levels_file = "assets/levels.json";
+    let levels_file_text = Env::getenv("MARSHMALLOW_LEVELS");
+    if levels_file_text != null { levels_file = levels_file_text; }
+    match fs_read_file(levels_file) {
+        Ok { value: levels_text } => {
+            match json_parse(levels_text) {
+                Ok { value: levels_doc } => {
+                    let level_list = json_get_or_null(&levels_doc, "levels");
+                    var li = 0;
+                    while li < json_len(&level_list) {
+                        match json_at(&level_list, li) {
+                            Some { value: level_entry } => { level_paths.push(json_as_string(&level_entry, "")); }
+                            None => {}
+                        }
+                        li = li + 1;
                     }
                 }
-                ki = ki + 1;
+                Err { error: levels_error } => { print("{levels_file}: {levels_error}"); }
             }
-            crate_end = next_id;
         }
-        Err { error } => { print("scene error: {error}"); }
+        Err { error: levels_read_error } => { print("no {levels_file}: {levels_read_error}"); }
     }
+    let scene_path_text = Env::getenv("MARSHMALLOW_SCENE");
+    if scene_path_text != null {
+        level_paths.clear();
+        level_paths.push(scene_path_text);
+    }
+    if level_paths.length() == 0 { level_paths.push("assets/scene.json"); }
+    var level_no = 0;
+    let level_text = Env::getenv("MARSHMALLOW_LEVEL");
+    if level_text != null { level_no = JIntegerMm::parseInt(level_text) - 1; }
+    if level_no < 0 || level_no >= level_paths.length() { level_no = 0; }
+
+    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f };
     // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
-    world.set_resource(Colliders { grid: grid, crate_first: crate_first, crate_end: crate_end, player_id: player_id });
-    world.set_resource(Game { state: game_state });
+    var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
+    bind_level(&mut world, &grid, &game_state, &level_info);
     let coin_instances = InstanceBuffer::new(1024);
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
@@ -919,13 +976,14 @@ fn main() {
         coin_instances.clear();
         world.set_resource(Batch { instances: instances });
         world.set_resource(CoinBatch { instances: coin_instances });
-        // Enter restarts after a win (or any time): the systems see `restart` during the next simulation step and put the player and coins back
+        // Enter: after a win, on to the next level (the first again after the last); otherwise start the current level over. Either way the world is
+        // emptied and the level's scene file loaded again, so crates and coins are back where they began.
         if input.just_pressed(&window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame) {
-            print("restart");
-            game_state.restart = true;
-            game_state.coins_taken = 0;
-            game_state.won = false;
-            game_state.elapsed = 0.0f;
+            if game_state.won { level_no = (level_no + 1) % level_paths.length(); }
+            world.clear();
+            level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
+            bind_level(&mut world, &grid, &game_state, &level_info);
+            print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
         }
         let view_proj = projection.multiply(&view);
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
@@ -1006,13 +1064,17 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        hud.draw("arrows move   space jumps   R respawn   Enter restart   P pause ring   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
-        let score_line = "coins {game_state.coins_taken} / {game_state.coins_total}     time {ft_fmt1(game_state.elapsed)} s";
+        hud.draw("arrows move   space jumps   R respawn   Enter restart/next   P pause ring   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s";
         hud.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
         if game_state.won {
-            let win_line = "YOU WIN!";
+            var win_line = "LEVEL COMPLETE!";
+            var again_line = "time {ft_fmt1(game_state.elapsed)} s     press Enter for level {level_no + 2}";
+            if level_no + 1 >= level_paths.length() {
+                win_line = "YOU WIN!";
+                again_line = "time {ft_fmt1(game_state.elapsed)} s     all levels done: press Enter to play again";
+            }
             hud.draw(win_line, (800.0f - hud.width(win_line, 4.0f)) * 0.5f, 220.0f, 4.0f, 0.4f, 1.0f, 0.5f, 1.0f);
-            let again_line = "time {ft_fmt1(game_state.elapsed)} s     press Enter to play again";
             hud.draw(again_line, (800.0f - hud.width(again_line, 1.5f)) * 0.5f, 290.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f);
         } else if game_state.at_goal {
             let hint_line = "collect all the coins first";

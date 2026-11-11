@@ -16,18 +16,18 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 | Space | jump (only while standing on something) |
 | R | back to the spawn point |
 | P (hold) | pause the orbiting ring |
-| Enter | start over (player and coins back, timer to zero) |
+| Enter | after a win: the next level (the first again after the last). Otherwise: start this level over |
 | C | switch the camera between following the player and free-fly |
 | mouse drag | follow camera: left turns around the player, right zooms. Free-fly: W A S D move, left looks, right zooms, middle pans |
 | Esc | quit |
 
 ## The game
 
-Collect every coin, then stand on the green pad to win. The pad is dim until the last coin is taken. The score and timer are at the top left; the timer stops when you win.
+Collect every coin, then stand on the green pad to finish the level. The pad is dim until the last coin is taken. There are two levels (`assets/level1.json`, `assets/level2.json`, listed in `assets/levels.json`). The score and timer are at the top left; the timer stops when you win.
 
 ## The world
 
-`assets/scene.json` lists what is in it. Each entry names a prefab and its settings: `player`, `orbiter` (a ring of orbiting cubes), `wall` (a box obstacle: `x`, `y`, `z`, `half_x`, `half_y`, `half_z`), `crate` (a grid of falling, bouncing boxes), `coin` (`x`, `y`, `z`: a pickup) and `goal` (`x`, `z`, `half_x`, `half_z`: the finish pad). Edit the file and run again.
+Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `assets/levels.json` lists the files in play order. Starting a level empties the world (`world.clear()`) and loads its file. Each entry names a prefab and its settings: `player`, `orbiter` (a ring of orbiting cubes), `wall` (a box obstacle: `x`, `y`, `z`, `half_x`, `half_y`, `half_z`), `crate` (a grid of falling, bouncing boxes), `coin` (`x`, `y`, `z`: a pickup) and `goal` (`x`, `z`, `half_x`, `half_z`: the finish pad). Edit the file and run again.
 
 ## Test hooks (environment variables)
 
@@ -39,8 +39,9 @@ Collect every coin, then stand on the green pad to win. The pad is dim until the
 | `MARSHMALLOW_AUTOWALK=left\|right\|up\|down`, `MARSHMALLOW_AUTOJUMP=1` | hold an arrow key / Space for the whole run |
 | `MARSHMALLOW_FRAME_SLEEP_MS=ms` | pause every frame, to see the simulation keep its pace at a low frame rate |
 | `MARSHMALLOW_DEBUG_PLAYER=1` | print the player's position twice a second of simulation |
-| `MARSHMALLOW_SCENE=file.json` | load another scene file instead of `assets/scene.json` |
+| `MARSHMALLOW_SCENE=file.json` | play just that scene file |
+| `MARSHMALLOW_LEVELS=file.json` | read the level list from another file; `MARSHMALLOW_LEVEL=n` starts at level n |
 | `MARSHMALLOW_FOLLOW=1` | use the follow camera in a snapshot run (snapshots default to a fixed view from above) |
-| `MARSHMALLOW_AUTORESTART_FRAME=n` | press Enter at frame n |
+| `MARSHMALLOW_AUTORESTART_FRAME=n` | press Enter at frame n (next level if the level is won) |
 
 `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` passes extra JVM flags to the game.
