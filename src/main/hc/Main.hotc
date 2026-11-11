@@ -7,6 +7,7 @@ use frametime;
 use gameloop;
 use collision;
 use scene;
+use physics;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -89,9 +90,12 @@ extern class WallTime = "java.time.LocalTime" {
 // so `prev_angle` (and `PlayerPos.px/pz`) remember where each thing was one step ago.
 component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 // A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
-component Wall { id: Int, x: Float, z: Float, hx: Float, hz: Float }
+component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
+// A falling, bouncing box (`crate` in the scene file): a physics `Body` plus where it was one step ago, for drawing between steps. Crates are
+// pushed around by the floor, the walls, the orbiters, the player and each other.
+component Crate { id: Int, body: Body, px: Float, py: Float, pz: Float }
 // The broad-phase grid every collider is put in each simulation step (rebuilt from scratch by `OrbiterBox` and `WallBox`), read by `PlayerMove`.
-resource Colliders { grid: Grid }
+resource Colliders { grid: Grid, crate_first: Int, crate_end: Int }
 component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 // The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
 // it to the GPU and draws every copy at once after `run_all()`.
@@ -136,6 +140,11 @@ resource InputState {
 // ring). `PlayerMove` writes it directly from `InputState`'s arrow-key state; `PlayerRender` (its own
 // system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
 // orbit math at all) draws it at wherever it currently is.
+// The length of one simulation step: `main()` runs the fixed-timestep clock at 60 steps a second, and physics integrates by this much each step.
+fn sim_dt() -> Float {
+    return 1.0f / 60.0f;
+}
+
 // Where the orbiter with this orbit sits when its angle is `angle`.
 fn orbit_x(t: &Transform, angle: Float) -> Float {
     return Math::cos((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
@@ -145,7 +154,7 @@ fn orbit_z(t: &Transform, angle: Float) -> Float {
     return Math::sin((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
 }
 
-component PlayerPos { x: Float, y: Float, z: Float, px: Float, pz: Float }
+component PlayerPos { id: Int, x: Float, y: Float, z: Float, px: Float, pz: Float }
 
 // Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
 @after(Rotate)
@@ -160,8 +169,18 @@ system OrbiterBox {
 @run_if(sim_phase)
 system WallBox {
     fn run(w: &Wall, c: &mut Colliders) {
-        let b = aabb_from_center(w.x, 0.0f, w.z, w.hx, 0.5f, w.hz);
+        let b = aabb_from_center(w.x, w.y, w.z, w.hx, w.hy, w.hz);
         c.grid.insert(w.id, &b);
+    }
+}
+
+// Each crate's box goes into the grid where it is now (before this step's movement).
+@after(OrbiterBox, WallBox)
+@run_if(sim_phase)
+system CrateBox {
+    fn run(cr: &Crate, c: &mut Colliders) {
+        let b = cr.body.aabb();
+        c.grid.insert(cr.id, &b);
     }
 }
 
@@ -188,8 +207,11 @@ system PlayerMove {
         c.grid.query(&player_box, &mut near);
         var n = 0;
         while n < near.length() {
-            let contact = aabb_contact(&player_box, &c.grid.box_of(near.get(n)));
-            if contact.hit {
+            // (crates are not obstacles to the player: it shoves them, see `CrateStep`)
+            let other_id = near.get(n);
+            let is_crate = other_id >= c.crate_first && other_id < c.crate_end;
+            let contact = aabb_contact(&player_box, &c.grid.box_of(other_id));
+            if contact.hit && !is_crate {
                 pos.x = pos.x + contact.nx * contact.depth;
                 pos.z = pos.z + contact.nz * contact.depth;
                 player_box = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
@@ -199,12 +221,62 @@ system PlayerMove {
     }
 }
 
+// The player's box goes into the grid after it has moved, so crates can be pushed by it.
+@after(PlayerMove)
+@run_if(sim_phase)
+system PlayerBox {
+    fn run(pos: &PlayerPos, c: &mut Colliders) {
+        let b = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
+        c.grid.insert(pos.id, &b);
+    }
+}
+
+// Gravity and movement, then each crate is pushed out of what it overlaps: floor, walls, orbiters and the player as if they were immovable, other
+// crates as if both gave way (half the separation each).
+@after(CrateBox, PlayerBox)
+@run_if(sim_phase)
+system CrateStep {
+    fn run(cr: &mut Crate, c: &mut Colliders) {
+        cr.px = cr.body.x;
+        cr.py = cr.body.y;
+        cr.pz = cr.body.z;
+        cr.body.integrate(-18.0f, sim_dt());
+        let mine = cr.body.aabb();
+        var near = Vec<Int> { data: [], len: 0 };
+        c.grid.query(&mine, &mut near);
+        var n = 0;
+        while n < near.length() {
+            let other_id = near.get(n);
+            if other_id != cr.id {
+                var share = 1.0f;
+                if other_id >= c.crate_first && other_id < c.crate_end { share = 0.5f; }
+                cr.body.collide_box(&c.grid.box_of(other_id), share, 0.35f, 0.15f);
+            }
+            n = n + 1;
+        }
+    }
+}
+
+// Crates are drawn in the same instanced call as the orbiters, blended between their last two simulated positions.
+@after(Collect)
+@main_thread
+@run_if(draw_phase)
+system CrateCollect {
+    fn run(cr: &Crate, batch: &Batch, frame: &Frame) {
+        let x = cr.px + (cr.body.x - cr.px) * frame.alpha;
+        let y = cr.py + (cr.body.y - cr.py) * frame.alpha;
+        let z = cr.pz + (cr.body.z - cr.pz) * frame.alpha;
+        batch.instances.add_rotated_y(x, y, z, 0.0f);
+    }
+}
+
 @main_thread
 @run_if(draw_phase)
 system WallRender {
     fn run(w: &Wall, r: &Renderable, cam: &Camera) {
-        var model = Mat4::translation(w.x, 0.0f, w.z);
+        var model = Mat4::translation(w.x, w.y, w.z);
         model.m00 = w.hx * 2.0f;
+        model.m11 = w.hy * 2.0f;
         model.m22 = w.hz * 2.0f;
         let mvp = cam.view_proj.multiply(&model);
         r.shader.use_program();
@@ -399,11 +471,14 @@ fn main() {
     // The world comes from `assets/scene.json`: each entry names a prefab (orbiter, wall, player) and its settings (see `stdlib/scene.hotc`).
     var next_id = 0;
     var orbiter_entries = 0;
+    var crate_first = 0;
+    var crate_end = 0;
     match scene_load("assets/scene.json") {
         Ok { value } => {
             var known = vec_of("player");
             known.push("orbiter");
             known.push("wall");
+            known.push("crate");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -436,7 +511,7 @@ fn main() {
                     }
                 } else if e.prefab == "wall" {
                     world.spawn(
-                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
+                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                     next_id = next_id + 1;
@@ -444,18 +519,46 @@ fn main() {
                     let px = scene_num(&e, "x", 4.0f);
                     let pz = scene_num(&e, "z", 0.0f);
                     world.spawn(
-                        PlayerPos { x: px, y: 0.0f, z: pz, px: px, pz: pz },
+                        PlayerPos { id: next_id, x: px, y: 0.0f, z: pz, px: px, pz: pz },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
+                    next_id = next_id + 1;
                 }
                 si = si + 1;
             }
+            // Crates are spawned last, so their ids are one run (`crate_first` up to `crate_end`): the physics systems tell a crate from a wall or an
+            // orbiter by its id.
+            crate_first = next_id;
+            var ki = 0;
+            while ki < value.entities.length() {
+                let e = value.entities.get(ki);
+                if e.prefab == "crate" {
+                    // `count` crates in a grid around (x, z), `spread` apart, dropped from around height y (every third one a little higher)
+                    let crate_count = scene_int(&e, "count", 1);
+                    let spread = scene_num(&e, "spread", 1.5f);
+                    var columns = 1;
+                    while columns * columns < crate_count { columns = columns + 1; }
+                    var ci = 0;
+                    while ci < crate_count {
+                        let cx = scene_num(&e, "x", 0.0f) + (((ci % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cz = scene_num(&e, "z", 0.0f) + (((ci / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cy = scene_num(&e, "y", 4.0f) + ((ci % 3) as Float) * 1.5f;
+                        world.spawn(
+                            Crate { id: next_id, body: Body::new(cx, cy, cz, 0.5f, 0.5f, 0.5f, 1.0f), px: cx, py: cy, pz: cz },
+                        );
+                        next_id = next_id + 1;
+                        ci = ci + 1;
+                    }
+                }
+                ki = ki + 1;
+            }
+            crate_end = next_id;
         }
         Err { error } => { print("scene error: {error}"); }
     }
     // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
-    world.set_resource(Colliders { grid: grid });
+    world.set_resource(Colliders { grid: grid, crate_first: crate_first, crate_end: crate_end });
 
     let key_w = 87; let key_s = 83; let key_a = 65; let key_d = 68;
 
