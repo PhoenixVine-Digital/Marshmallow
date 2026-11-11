@@ -10,7 +10,7 @@ use scene;
 use physics;
 use text;
 use noise;
-use voxel;
+use terrain;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -978,7 +978,7 @@ fn main() {
     // Shader::set_vec3, on top of the existing Texture/Shader::set_int from the textures
     // milestone). Ambient + diffuse + Blinn-Phong specular, one fixed directional light.
     let vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n    vNormal = mat3(uModel) * aNormal;\n    vUV = aUV;\n\}\n";
-    let fragment_src = "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nuniform vec3 uTint;\nvoid main() \{\n    vec3 N = normalize(vNormal);\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = 0.15 * uLightColor;\n    vec3 diffuse = diff * uLightColor;\n    vec3 specular = spec * uLightColor * 0.5;\n    vec4 texColor = texture(uTexture, vUV);\n    vec3 lit = (ambient + diffuse) * texColor.rgb * uTint + specular;\n    FragColor = vec4(lit, texColor.a);\n\}\n";
+    let fragment_src = "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nuniform vec3 uTint;\nuniform vec3 uAmbient = vec3(0.15);\nvoid main() \{\n    vec3 N = normalize(vNormal);\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = uAmbient * uLightColor;\n    vec3 diffuse = diff * uLightColor;\n    vec3 specular = spec * uLightColor * 0.5;\n    vec4 texColor = texture(uTexture, vUV);\n    vec3 lit = (ambient + diffuse) * texColor.rgb * uTint + specular;\n    FragColor = vec4(lit, texColor.a);\n\}\n";
     let cube_shader = Shader::compile(vertex_src, fragment_src);
     cube_shader.use_program();
     cube_shader.set_int("uTexture", 0);
@@ -997,22 +997,22 @@ fn main() {
     // by path without a second raw `Texture::load` reloading the same file.
     var textures = TextureCache::new();
     let cube_texture = textures.get_or_load("assets/checker.png");
-    // `MARSHMALLOW_VOXEL=1` shows a generated block world instead of the level: fly over it with the move keys and the mouse (`MARSHMALLOW_VOXEL_SEED=n`
-    // picks another world). The blocks are drawn from the atlas `assets/blocks.png`.
-    let voxel_mode = Env::getenv("MARSHMALLOW_VOXEL") != null;
-    let block_texture = Texture::load("assets/blocks.png");
-    block_texture.set_nearest();
-    var vworld = voxel_world_new(4, 4, 64);
-    if voxel_mode {
-        var voxel_seed = 1234;
-        let voxel_seed_text = Env::getenv("MARSHMALLOW_VOXEL_SEED");
-        if voxel_seed_text != null { voxel_seed = JIntegerMm::parseInt(voxel_seed_text); }
+    // `MARSHMALLOW_ISLANDS=1` shows floating islands of smooth terrain (a density field meshed with surface nets) instead of the level: fly around them
+    // with the move keys and the mouse (`MARSHMALLOW_ISLANDS_SEED=n` picks another sky). The ground is coloured from `assets/palette.png` by the way
+    // each part of the surface faces and how high it is.
+    let islands_mode = Env::getenv("MARSHMALLOW_ISLANDS") != null;
+    let palette_texture = Texture::load("assets/palette.png");
+    var islands = terrain_field_new(112, 56, 112, 1.0f, 0.0f, 0.0f, 0.0f);
+    if islands_mode {
+        var islands_seed = 1234;
+        let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
+        if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
         let gen_start = Env::currentTimeMillis();
-        vworld.generate(voxel_seed);
+        terrain_fill_islands(&mut islands, islands_seed);
         let gen_end = Env::currentTimeMillis();
-        let built = vworld.rebuild_meshes();
+        let built = islands.rebuild_meshes();
         let mesh_end = Env::currentTimeMillis();
-        print("voxel world: {vworld.cw * 16} x {vworld.cd * 16} blocks, generated in {gen_end - gen_start} ms, {built} chunk meshes in {mesh_end - gen_end} ms, {vworld.triangle_count()} triangles");
+        print("islands: filled in {gen_end - gen_start} ms, {built} chunk meshes in {mesh_end - gen_end} ms, {islands.triangle_count()} triangles");
     }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
     let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
@@ -1109,9 +1109,9 @@ fn main() {
         level_paths.push(scene_path_text);
     }
     if level_paths.length() == 0 { level_paths.push("assets/scene.json"); }
-    if Env::getenv("MARSHMALLOW_VOXEL") != null {
+    if Env::getenv("MARSHMALLOW_ISLANDS") != null {
         level_paths.clear();
-        level_paths.push("assets/voxel.json");
+        level_paths.push("assets/islands.json");
     }
     var level_no = 0;
     let level_text = Env::getenv("MARSHMALLOW_LEVEL");
@@ -1132,7 +1132,7 @@ fn main() {
     var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
     // The camera follows the player by default: it sits `follow_dist` away, `orbit_pitch` degrees above and `orbit_yaw` around, and eases toward that spot.
     // Left drag turns around the player, right drag zooms; `C` switches to the free-fly camera (WASD + mouse) and back.
-    var follow_mode = (Env::getenv("MARSHMALLOW_SNAPSHOT") == null || Env::getenv("MARSHMALLOW_FOLLOW") != null) && !voxel_mode;
+    var follow_mode = (Env::getenv("MARSHMALLOW_SNAPSHOT") == null || Env::getenv("MARSHMALLOW_FOLLOW") != null) && !islands_mode;
     var orbit_yaw = 0.0f;
     var orbit_pitch = 35.0f;
     var follow_dist = 9.0f;
@@ -1141,10 +1141,10 @@ fn main() {
         eye = Vec3 { x: 0.0f, y: 12.0f, z: 14.0f };
         pitch = -40.0f;
     }
-    // The block world is seen from above, in free-fly, starting over its middle.
-    if voxel_mode {
-        eye = Vec3 { x: 32.0f, y: (vworld.surface_height(32, 32) as Float) + 12.0f, z: 50.0f };
-        pitch = -30.0f;
+    // The islands are seen in free-fly, starting out in front of them.
+    if islands_mode {
+        eye = Vec3 { x: 56.0f, y: 34.0f, z: 150.0f };
+        pitch = -12.0f;
     }
     var time = 0.0f; var angle = 0.0f;
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
@@ -1449,9 +1449,9 @@ fn main() {
         // Keyboard Movement
         // 3 units a second (it was 0.05 a frame, which meant a different speed on every display); capped so one long frame cannot throw the camera
         var fly = 3.0f * clock.frame_seconds();
-        if voxel_mode { fly = fly * 5.0f; }
+        if islands_mode { fly = fly * 6.0f; }
         if fly > 0.2f { fly = 0.2f; }
-        if voxel_mode && fly > 0.5f { fly = 0.5f; }
+        if islands_mode && fly > 0.6f { fly = 0.6f; }
         // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
         if !follow_mode && !paused {
             if action_down(&window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
@@ -1486,7 +1486,7 @@ fn main() {
 
         // --- Render Foreground Cube ---
         var far_plane = 100.0f;
-        if voxel_mode { far_plane = 300.0f; }
+        if islands_mode { far_plane = 400.0f; }
         let projection = Mat4::perspective(fov * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, far_plane);
         let target = eye.add(&front);
         let view = Mat4::look_at(&eye, &target, &up_world);
@@ -1498,15 +1498,17 @@ fn main() {
         cube_shader.set_mat4("uModel", &model);
         cube_shader.set_vec3("uLightDir", &light_dir);
         cube_shader.set_vec3("uLightColor", &light_color);
+        // the islands have no walls or ceiling to shade the underside: a strong, slightly violet fill light keeps it from going black
+        if islands_mode { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.42f, y: 0.38f, z: 0.52f }); }
         cube_shader.set_vec3("uViewPos", &eye);
         // (the tint stays whatever the last system drew with, so set it: this is the plain white cube in the middle)
         cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
-        if voxel_mode {
-            // the block world: vertices are already in world coordinates, so the model matrix is the identity
+        if islands_mode {
+            // the islands: vertices are already in world coordinates, so the model matrix is the identity
             cube_shader.set_mat4("uMVP", &projection.multiply(&view));
             cube_shader.set_mat4("uModel", &Mat4::identity());
-            block_texture.bind();
-            vworld.draw();
+            palette_texture.bind();
+            islands.draw();
         } else {
             cube_texture.bind();
             cube.draw();
@@ -1663,7 +1665,7 @@ fn main() {
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
         hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
-        if voxel_mode { score_line = "voxel   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   {vworld.triangle_count()} triangles"; }
+        if islands_mode { score_line = "islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   {islands.triangle_count()} triangles"; }
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
             hud.draw(ouch_line, (800.0f - hud.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
