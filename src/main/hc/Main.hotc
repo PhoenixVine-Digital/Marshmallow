@@ -38,6 +38,18 @@ extern class ImageIOMm = "javax.imageio.ImageIO" {
     static fn write(image: JRenderedMm, format: String, output: JFileMm) -> Bool;
 }
 
+// Starting another program: the editor, from the pause menu (a separate window; this game goes on being what it is).
+extern class JProcessMm = "java.lang.Process" {}
+extern class JRuntimeMm = "java.lang.Runtime" {
+    static fn getRuntime() -> JRuntimeMm;
+    fn exec(&self, command: [String]) -> JProcessMm;
+}
+
+fn launch_editor() {
+    let started = JRuntimeMm::getRuntime().exec(["cmd", "/c", "cd /d \"..\\Whisk\" && .\\gradlew.bat run"]);
+    print("starting the editor (Whisk)...");
+}
+
 fn save_snapshot(path: String, width: Int, height: Int) {
     let pixels = BufferUtilsMm::createByteBuffer(width * height * 4);
     GL11Read::glReadPixels(0, 0, width, height, GL11Read::GL_RGBA, GL11Read::GL_UNSIGNED_BYTE, pixels);
@@ -1077,12 +1089,12 @@ fn controls_load() -> Controls {
 
 // The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
 fn menu_row_y(screen: Int, i: Int) -> Float {
-    if screen == 0 { return 250.0f + (i as Float) * 46.0f; }
+    if screen == 0 { return 232.0f + (i as Float) * 44.0f; }
     return 110.0f + (i as Float) * 28.0f;
 }
 
 fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
-    var count = 5;
+    var count = 6;
     var height = 40.0f;
     var left = 220.0f;
     var right = 580.0f;
@@ -1478,7 +1490,7 @@ fn main() {
             }
         }
         if paused {
-            var row_count = 5;
+            var row_count = 6;
             if menu_screen == 1 { row_count = 14; }
             if capturing {
                 // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
@@ -1529,6 +1541,8 @@ fn main() {
                                 reload_request = 1;
                                 paused = false;
                             }
+                        } else if menu_item == 4 {
+                            launch_editor();
                         } else {
                             window.request_close();
                         }
@@ -1957,12 +1971,13 @@ fn main() {
                 let title = "PAUSED";
                 hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var mi = 0;
-                while mi < 5 {
+                while mi < 6 {
                     var label = "Resume";
                     if mi == 1 { label = "Restart level"; }
                     if mi == 2 { label = "Controls"; }
                     if mi == 3 { label = "Reset terrain"; }
-                    if mi == 4 { label = "Quit"; }
+                    if mi == 4 { label = "Open editor"; }
+                    if mi == 5 { label = "Quit"; }
                     if mi == menu_item {
                         let marked = "> {label} <";
                         hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
