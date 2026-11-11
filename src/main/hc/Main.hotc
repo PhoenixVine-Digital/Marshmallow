@@ -668,6 +668,74 @@ pub struct LevelInfo {
 
 // Fills the (empty) world from a scene file and resets the game state for it: coin count, score, timer. `count_override` (above 0) replaces the first
 // orbiter entry's count, for the heavy-scene tests.
+// ---- saving the terrain ----
+//
+// Only the edits are saved: the points of the density field that differ from what the seed generates, as two lists (point index, density). Loading
+// generates the sky from the seed again and puts the edits back, so the file stays small however big the world is. One file per seed.
+fn islands_save_path(seed: Int) -> String {
+    return "saves/islands_{seed}.json";
+}
+
+fn islands_save(f: &DensityField, seed: Int) -> Bool {
+    let edited = f.edited_points();
+    var index_list = json_array();
+    var value_list = json_array();
+    var i = 0;
+    while i < edited.length() {
+        let at = edited.get(i);
+        json_push(&index_list, json_int(at));
+        json_push(&value_list, json_num(f.values[at] as Double));
+        i = i + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "seed", json_int(seed));
+    json_set(&doc, "index", index_list);
+    json_set(&doc, "value", value_list);
+    let made = fs_create_dirs("saves");
+    match fs_write_file(islands_save_path(seed), json_to_string(&doc)) {
+        Ok { value: written } => { return true; }
+        Err { error: write_error } => {
+            print("could not save the terrain: {write_error}");
+            return false;
+        }
+    }
+}
+
+// Puts the saved edits (if there is a file for this seed) onto a freshly generated field; returns how many points it changed.
+fn islands_load(f: &mut DensityField, seed: Int) -> Int {
+    match fs_read_file(islands_save_path(seed)) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let index_list = json_get_or_null(&doc, "index");
+                    let value_list = json_get_or_null(&doc, "value");
+                    let n = json_len(&index_list);
+                    if json_len(&value_list) != n { print("saved terrain is damaged, ignored"); return 0; }
+                    var i = 0;
+                    while i < n {
+                        match json_at(&index_list, i) {
+                            Some { value: entry_index } => {
+                                match json_at(&value_list, i) {
+                                    Some { value: entry_value } => {
+                                        f.set_point(json_as_int(&entry_index, -1), json_as_double(&entry_value, 0.0) as Float);
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        i = i + 1;
+                    }
+                    f.mark_all_dirty();
+                    return n;
+                }
+                Err { error: parse_error } => { print("saved terrain: {parse_error}"); return 0; }
+            }
+        }
+        Err { error: read_error } => { return 0; }
+    }
+}
+
 // One scene entry: a prefab at a position, with a few extra numbers.
 fn scene_entry(prefab: String, x: Float, y: Float, z: Float) -> Json {
     var e = json_object();
@@ -988,12 +1056,12 @@ fn controls_load() -> Controls {
 
 // The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
 fn menu_row_y(screen: Int, i: Int) -> Float {
-    if screen == 0 { return 280.0f + (i as Float) * 50.0f; }
+    if screen == 0 { return 250.0f + (i as Float) * 46.0f; }
     return 110.0f + (i as Float) * 28.0f;
 }
 
 fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
-    var count = 4;
+    var count = 5;
     var height = 40.0f;
     var left = 220.0f;
     var right = 580.0f;
@@ -1075,12 +1143,15 @@ fn main() {
     let islands_mode = Env::getenv("MARSHMALLOW_ISLANDS") != null;
     let palette_texture = Texture::load("assets/palette.png");
     var islands = terrain_field_new(112, 56, 112, 1.0f, 0.0f, 0.0f, 0.0f);
+    var islands_seed = 1234;
     if islands_mode {
-        var islands_seed = 1234;
         let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
         if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
         let gen_start = Env::currentTimeMillis();
         terrain_fill_islands(&mut islands, islands_seed);
+        islands.mark_baseline();
+        let restored = islands_load(&mut islands, islands_seed);
+        if restored > 0 { print("islands: {restored} edited points loaded from {islands_save_path(islands_seed)}"); }
         let gen_end = Env::currentTimeMillis();
         let built = islands.rebuild_meshes();
         let mesh_end = Env::currentTimeMillis();
@@ -1266,6 +1337,9 @@ fn main() {
     let autotaps = Env::getenv("MARSHMALLOW_AUTOTAPS") != null;
     // `MARSHMALLOW_AUTOCARVE=dig|build` holds the dig / build key for the whole run (a test hook).
     var autocarve = "";
+    // whether the terrain has been changed since it was last saved, and when that was
+    var terrain_edited = false;
+    var last_save_ms = Env::currentTimeMillis();
     let autocarve_text = Env::getenv("MARSHMALLOW_AUTOCARVE");
     if autocarve_text != null { autocarve = autocarve_text; }
     // `MARSHMALLOW_AUTORESTART_FRAME=n` presses Enter at frame n (a test hook).
@@ -1382,7 +1456,7 @@ fn main() {
             }
         }
         if paused {
-            var row_count = 4;
+            var row_count = 5;
             if menu_screen == 1 { row_count = 14; }
             if capturing {
                 // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
@@ -1423,6 +1497,14 @@ fn main() {
                         } else if menu_item == 2 {
                             menu_screen = 1;
                             menu_item = 0;
+                        } else if menu_item == 3 {
+                            // Reset terrain (floating islands): every edit is undone, the empty edit list is saved, and the level starts over
+                            if islands_mode {
+                                islands.reset_to_baseline();
+                                terrain_edited = !islands_save(&islands, islands_seed);
+                                reload_request = 1;
+                                paused = false;
+                            }
                         } else {
                             window.request_close();
                         }
@@ -1582,8 +1664,14 @@ fn main() {
                     var carve_dt = clock.frame_seconds();
                     if carve_dt > 0.05f { carve_dt = 0.05f; }
                     islands.add_sphere(aim.x, aim.y, aim.z, 2.6f, carve * carve_dt);
+                    terrain_edited = true;
                 }
             }
+        }
+        // the edits are saved when the pause menu opens, every 15 seconds while carving goes on, and on the way out
+        if islands_mode && terrain_edited && (esc_pressed || Env::currentTimeMillis() - last_save_ms > 15000L) {
+            if islands_save(&islands, islands_seed) { terrain_edited = false; }
+            last_save_ms = Env::currentTimeMillis();
         }
         if islands_mode {
             let rebuilt = islands.rebuild_meshes();
@@ -1837,11 +1925,12 @@ fn main() {
                 let title = "PAUSED";
                 hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var mi = 0;
-                while mi < 4 {
+                while mi < 5 {
                     var label = "Resume";
                     if mi == 1 { label = "Restart level"; }
                     if mi == 2 { label = "Controls"; }
-                    if mi == 3 { label = "Quit"; }
+                    if mi == 3 { label = "Reset terrain"; }
+                    if mi == 4 { label = "Quit"; }
                     if mi == menu_item {
                         let marked = "> {label} <";
                         hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
@@ -1925,5 +2014,8 @@ fn main() {
     world.shutdown();
     window.close();
     print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
+    if islands_mode && terrain_edited {
+        if islands_save(&islands, islands_seed) { print("terrain saved to {islands_save_path(islands_seed)}"); }
+    }
     print("Marshmallow closed cleanly.");
 }

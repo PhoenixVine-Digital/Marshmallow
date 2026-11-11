@@ -5,3 +5,4 @@ out/
 *.iml
 .intellijPlatform/
 controls.json
+saves/
