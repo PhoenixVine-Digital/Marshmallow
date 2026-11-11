@@ -124,6 +124,9 @@ pub struct GameState {
     hit_dz: Float,
     hits: Int,
     cooldown: Float,
+    jumped: Bool,
+    landed: Bool,
+    ouch: Bool,
 }
 resource Game { state: GameState }
 
@@ -259,7 +262,7 @@ system HazardHit {
             g.state.hit_dz = dz / len;
             g.state.hits = g.state.hits + 1;
             g.state.cooldown = 0.9f;
-            g.state.beep = true;
+            g.state.ouch = true;
         }
     }
 }
@@ -325,7 +328,12 @@ system PlayerMove {
         p.body.vx = vx;
         p.body.vz = vz;
         // a jump needs something underfoot: `grounded` is what last step's contacts found
-        if inp.jump && p.body.grounded && p.knock <= 0.0f { p.body.vy = 7.5f; }
+        let was_grounded = p.body.grounded;
+        if inp.jump && p.body.grounded && p.knock <= 0.0f {
+            p.body.vy = 7.5f;
+            g.state.jumped = true;
+        }
+        let fall_speed = p.body.vy;
         p.body.integrate(-18.0f, sim_dt());
 
         let mine = p.body.aabb();
@@ -341,6 +349,8 @@ system PlayerMove {
             }
             n = n + 1;
         }
+        // touching down after a real fall (not just walking along the floor) makes a landing thud
+        if !was_grounded && p.body.grounded && fall_speed < -3.0f { g.state.landed = true; }
         // where the follow camera should look
         g.state.px = p.body.x;
         g.state.py = p.body.y;
@@ -597,6 +607,9 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     state.coins_taken = 0;
     state.won = false;
     state.beep = false;
+    state.jumped = false;
+    state.landed = false;
+    state.ouch = false;
     state.at_goal = false;
     state.restart = false;
     state.elapsed = 0.0f;
@@ -734,9 +747,12 @@ fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInf
 //
 // Six actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
 // The pause menu's Controls screen rebinds them and `controls.json` remembers the choice.
+// `music` and `effects` are volumes from 0.0 to 1.0.
 pub struct Controls {
     keys: Vec<Int>,
     look: Float,
+    music: Float,
+    effects: Float,
 }
 
 fn default_keys() -> Vec<Int> {
@@ -751,7 +767,7 @@ fn default_keys() -> Vec<Int> {
 }
 
 fn controls_default() -> Controls {
-    return Controls { keys: default_keys(), look: 0.15f };
+    return Controls { keys: default_keys(), look: 0.15f, music: 0.5f, effects: 0.8f };
 }
 
 fn action_name(a: Int) -> String {
@@ -790,6 +806,12 @@ fn action_down(window: &Window, c: &Controls, action: Int) -> Bool {
     return false;
 }
 
+fn clamp_volume(v: Float) -> Float {
+    if v < 0.0f { return 0.0f; }
+    if v > 1.0f { return 1.0f; }
+    return v;
+}
+
 fn controls_save(c: &Controls) {
     var doc = json_object();
     var list = json_array();
@@ -800,6 +822,8 @@ fn controls_save(c: &Controls) {
     }
     json_set(&doc, "keys", list);
     json_set(&doc, "look", json_num(c.look as Double));
+    json_set(&doc, "music", json_num(c.music as Double));
+    json_set(&doc, "effects", json_num(c.effects as Double));
     let saved = fs_write_file("controls.json", json_pretty(&doc, 2));
 }
 
@@ -824,6 +848,10 @@ fn controls_load() -> Controls {
                     c.look = json_as_double(&json_get_or_null(&doc, "look"), 0.15) as Float;
                     if c.look < 0.02f { c.look = 0.02f; }
                     if c.look > 0.5f { c.look = 0.5f; }
+                    c.music = json_as_double(&json_get_or_null(&doc, "music"), 0.5) as Float;
+                    c.effects = json_as_double(&json_get_or_null(&doc, "effects"), 0.8) as Float;
+                    c.music = clamp_volume(c.music);
+                    c.effects = clamp_volume(c.effects);
                 }
                 Err { error: parse_error } => { print("controls.json: {parse_error}"); }
             }
@@ -833,10 +861,10 @@ fn controls_load() -> Controls {
     return c;
 }
 
-// The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (9 rows).
+// The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
 fn menu_row_y(screen: Int, i: Int) -> Float {
     if screen == 0 { return 280.0f + (i as Float) * 50.0f; }
-    return 140.0f + (i as Float) * 40.0f;
+    return 110.0f + (i as Float) * 36.0f;
 }
 
 fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
@@ -845,8 +873,8 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
     var left = 220.0f;
     var right = 580.0f;
     if screen == 1 {
-        count = 9;
-        height = 34.0f;
+        count = 11;
+        height = 30.0f;
         left = 100.0f;
         right = 700.0f;
     }
@@ -1016,7 +1044,7 @@ fn main() {
     if level_text != null { level_no = JIntegerMm::parseInt(level_text) - 1; }
     if level_no < 0 || level_no >= level_paths.length() { level_no = 0; }
 
-    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f };
+    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f, jumped: false, landed: false, ouch: false };
     // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
     var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
@@ -1112,6 +1140,21 @@ fn main() {
         frame_sleep_ms = JIntegerMm::parseInt(frame_sleep_text) as Long;
     }
     let beep = Sound::load("assets/beep.wav");
+    let jump_sfx = Sound::load("assets/jump.wav");
+    let land_sfx = Sound::load("assets/land.wav");
+    let hit_sfx = Sound::load("assets/hit.wav");
+    let win_sfx = Sound::load("assets/win.wav");
+    // The background tune loops for as long as the game runs, starting over with every level; it is turned down while paused and after a win.
+    let music = Sound::load("assets/music.wav");
+    // `MARSHMALLOW_MUTE=1` silences everything (a test hook: the tests should not make noise).
+    var mute = false;
+    if Env::getenv("MARSHMALLOW_MUTE") != null { mute = true; }
+    // the volumes last handed to the sounds, so they are only set again when they change (-1: never)
+    var applied_music = -1.0f;
+    var applied_effects = -1.0f;
+    // set when the effects slider moves, to play a sample at the new level
+    var sound_test = false;
+    music.play_loop();
     var input = Input::new();
 
     while !window.should_close() {
@@ -1164,7 +1207,7 @@ fn main() {
         }
         if paused {
             var row_count = 4;
-            if menu_screen == 1 { row_count = 9; }
+            if menu_screen == 1 { row_count = 11; }
             if capturing {
                 // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
                 var found = -1;
@@ -1228,7 +1271,19 @@ fn main() {
                         controls.look = controls.look + change;
                         if controls.look < 0.02f { controls.look = 0.02f; }
                         if controls.look > 0.5f { controls.look = 0.5f; }
-                    } else if menu_item == 7 {
+                    } else if menu_item == 7 || menu_item == 8 {
+                        // music / effects volume: Left/Right (or the left / right half of the row) in steps of 10%
+                        var vchange = 0.0f;
+                        if left_pressed { vchange = -0.1f; }
+                        if right_pressed { vchange = 0.1f; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 400.0f { vchange = 0.1f; } else { vchange = -0.1f; }
+                        }
+                        if menu_item == 7 { controls.music = clamp_volume(controls.music + vchange); }
+                        if menu_item == 8 { controls.effects = clamp_volume(controls.effects + vchange); }
+                        // a click on the effects row lets you hear the new level
+                        if vchange != 0.0f && menu_item == 8 { sound_test = true; }
+                    } else if menu_item == 9 {
                         if activate { controls = controls_default(); }
                     } else {
                         if activate {
@@ -1372,9 +1427,6 @@ fn main() {
         // on every call, so without this it would sound like a continuous buzz, not one beep per
         // press. `input.just_pressed` (from `stdlib/input.hotc`) replaces the hand-rolled
         // `space_was_down` local this loop used to track itself.
-        if input.just_pressed(&window, GLFW::GLFW_KEY_SPACE) {
-            beep.play();
-        }
         instances.clear();
         coin_instances.clear();
         world.set_resource(Batch { instances: instances });
@@ -1386,6 +1438,7 @@ fn main() {
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
+            music.play_loop();
         }
         let view_proj = projection.multiply(&view);
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
@@ -1417,8 +1470,47 @@ fn main() {
             step_no = step_no + 1;
         }
         if sim_steps > 0 { game_state.restart = false; }
-        if game_state.won && !was_won { print("won in {ft_fmt1(game_state.elapsed)} s"); }
+        if game_state.won && !was_won {
+            print("won in {ft_fmt1(game_state.elapsed)} s");
+            win_sfx.play();
+        }
         was_won = game_state.won;
+        // volumes: the music is quieter while paused or after a win; applied only when they change
+        var music_volume = controls.music;
+        if paused || game_state.won { music_volume = music_volume * 0.35f; }
+        var effects_volume = controls.effects;
+        if mute { music_volume = 0.0f; effects_volume = 0.0f; }
+        if music_volume != applied_music {
+            music.set_volume(music_volume);
+            applied_music = music_volume;
+        }
+        if effects_volume != applied_effects {
+            beep.set_volume(effects_volume);
+            jump_sfx.set_volume(effects_volume);
+            land_sfx.set_volume(effects_volume);
+            hit_sfx.set_volume(effects_volume);
+            win_sfx.set_volume(effects_volume);
+            applied_effects = effects_volume;
+        }
+        if sound_test {
+            beep.play();
+            sound_test = false;
+        }
+        if game_state.jumped {
+            jump_sfx.play();
+            game_state.jumped = false;
+            if DEBUG_PLAYER { print("sfx: jump"); }
+        }
+        if game_state.landed {
+            land_sfx.play();
+            game_state.landed = false;
+            if DEBUG_PLAYER { print("sfx: land"); }
+        }
+        if game_state.ouch {
+            hit_sfx.play();
+            game_state.ouch = false;
+            print("hit: {game_state.hits}");
+        }
         if game_state.beep {
             beep.play();
             game_state.beep = false;
@@ -1514,7 +1606,7 @@ fn main() {
                 let controls_title = "CONTROLS";
                 hud.draw(controls_title, (800.0f - hud.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var ci = 0;
-                while ci < 9 {
+                while ci < 11 {
                     let row_y = menu_row_y(1, ci);
                     var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
                     if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
@@ -1534,6 +1626,12 @@ fn main() {
                         let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
                         hud.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else if ci == 7 {
+                        let music_line = "Music volume         <  {(controls.music * 10.0f + 0.5f) as Int} / 10  >";
+                        hud.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 8 {
+                        let effects_line = "Effects volume       <  {(controls.effects * 10.0f + 0.5f) as Int} / 10  >";
+                        hud.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 9 {
                         hud.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else {
                         hud.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
