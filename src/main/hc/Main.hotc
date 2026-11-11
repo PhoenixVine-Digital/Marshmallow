@@ -936,6 +936,14 @@ fn main() {
     if autowalk_text != null { autowalk = autowalk_text; }
     var frame_no = 0;
     var was_won = false;
+    // Esc opens the pause menu: the simulation stops (the scene is still drawn, and the camera still moves) and Up/Down + Enter pick Resume,
+    // Restart level or Quit.
+    var paused = false;
+    var menu_item = 0;
+    // `MARSHMALLOW_AUTOPAUSE_FRAME=n` presses Esc at frame n (a test hook).
+    var autopause_frame = 0;
+    let autopause_text = Env::getenv("MARSHMALLOW_AUTOPAUSE_FRAME");
+    if autopause_text != null { autopause_frame = JIntegerMm::parseInt(autopause_text); }
     // `MARSHMALLOW_FRAME_SLEEP_MS=<ms>` adds that long a pause to every frame, to see the fixed-step simulation keep its pace at a lower frame rate.
     var frame_sleep_ms = 0L;
     let frame_sleep_text = Env::getenv("MARSHMALLOW_FRAME_SLEEP_MS");
@@ -948,6 +956,37 @@ fn main() {
     while !window.should_close() {
         stats.begin_frame();
         let sim_steps = clock.tick();
+        // keys that act once per press, read once per frame
+        let esc_pressed = input.just_pressed(&window, 256) || (autopause_frame > 0 && frame_no == autopause_frame);
+        let enter_pressed = input.just_pressed(&window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame);
+        let up_pressed = input.just_pressed(&window, 265);
+        let down_pressed = input.just_pressed(&window, 264);
+        // 0: nothing, 1: start this level over, 2: after a win, the next level
+        var reload_request = 0;
+        if esc_pressed {
+            paused = !paused;
+            menu_item = 0;
+        }
+        if paused {
+            if up_pressed { menu_item = (menu_item + 2) % 3; }
+            if down_pressed { menu_item = (menu_item + 1) % 3; }
+            if enter_pressed {
+                if menu_item == 0 {
+                    paused = false;
+                } else if menu_item == 1 {
+                    reload_request = 1;
+                    paused = false;
+                } else {
+                    window.request_close();
+                }
+            }
+        } else if enter_pressed {
+            // Enter: after a win, on to the next level (the first again after the last); otherwise start the current level over
+            if game_state.won { reload_request = 2; } else { reload_request = 1; }
+        }
+        // while paused the clock still runs (so no backlog builds up) but no simulation steps are taken
+        var steps_to_run = sim_steps;
+        if paused { steps_to_run = 0; }
         stats.begin("input");
         window.clear(0.02f, 0.02f, 0.05f);
 
@@ -1088,10 +1127,9 @@ fn main() {
         coin_instances.clear();
         world.set_resource(Batch { instances: instances });
         world.set_resource(CoinBatch { instances: coin_instances });
-        // Enter: after a win, on to the next level (the first again after the last); otherwise start the current level over. Either way the world is
-        // emptied and the level's scene file loaded again, so crates and coins are back where they began.
-        if input.just_pressed(&window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame) {
-            if game_state.won { level_no = (level_no + 1) % level_paths.length(); }
+        // Either way the world is emptied and the level's scene file loaded again, so crates and coins are back where they began.
+        if reload_request > 0 {
+            if reload_request == 2 { level_no = (level_no + 1) % level_paths.length(); }
             world.clear();
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
@@ -1118,7 +1156,7 @@ fn main() {
         SIM_PHASE = true;
         DRAW_PHASE = false;
         var step_no = 0;
-        while step_no < sim_steps {
+        while step_no < steps_to_run {
             grid.clear();
             world.run_all();
             if !game_state.won { game_state.elapsed = game_state.elapsed + sim_dt(); }
@@ -1177,7 +1215,7 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        hud.draw("arrows move   space jumps   R respawn   Enter restart/next   P pause ring   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        hud.draw("arrows move   space jumps   R respawn   Enter restart/next   Esc pause   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         let score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
@@ -1196,6 +1234,27 @@ fn main() {
         } else if game_state.at_goal {
             let hint_line = "collect all the coins first";
             hud.draw(hint_line, (800.0f - hud.width(hint_line, 2.0f)) * 0.5f, 270.0f, 2.0f, 1.0f, 0.6f, 0.4f, 1.0f);
+        }
+        if paused {
+            // dim the scene and show the menu
+            hud.fill_rect(0.0f, 0.0f, 800.0f, 600.0f, 0.0f, 0.0f, 0.0f, 0.6f);
+            let title = "PAUSED";
+            hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            var mi = 0;
+            while mi < 3 {
+                var label = "Resume";
+                if mi == 1 { label = "Restart level"; }
+                if mi == 2 { label = "Quit"; }
+                if mi == menu_item {
+                    let marked = "> {label} <";
+                    hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, 280.0f + (mi as Float) * 50.0f, 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
+                } else {
+                    hud.draw(label, (800.0f - hud.width(label, 2.5f)) * 0.5f, 280.0f + (mi as Float) * 50.0f, 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
+                }
+                mi = mi + 1;
+            }
+            let menu_hint = "Up / Down choose   Enter select   Esc resume";
+            hud.draw(menu_hint, (800.0f - hud.width(menu_hint, 1.2f)) * 0.5f, 470.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
         }
         stats.end("hud");
 
@@ -1221,9 +1280,6 @@ fn main() {
 
         angle = angle + 0.01f;
         time = time + 1.0f;
-        if window.is_key_down(GLFW::GLFW_KEY_ESCAPE) {
-            window.request_close();
-        }
         if autoclose_ms > 0L && Env::currentTimeMillis() - started_ms > autoclose_ms {
             window.request_close();
         }

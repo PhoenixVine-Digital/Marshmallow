@@ -19,7 +19,7 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 | Enter | after a win: the next level (the first again after the last). Otherwise: start this level over |
 | C | switch the camera between following the player and free-fly |
 | mouse drag | follow camera: left turns around the player, right zooms. Free-fly: W A S D move, left looks, right zooms, middle pans |
-| Esc | quit |
+| Esc | pause menu: Up/Down and Enter choose Resume, Restart level or Quit; Esc again resumes. The simulation stops while paused |
 
 ## The game
 
@@ -42,6 +42,7 @@ Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `a
 | `MARSHMALLOW_SCENE=file.json` | play just that scene file |
 | `MARSHMALLOW_LEVELS=file.json` | read the level list from another file; `MARSHMALLOW_LEVEL=n` starts at level n |
 | `MARSHMALLOW_FOLLOW=1` | use the follow camera in a snapshot run (snapshots default to a fixed view from above) |
+| `MARSHMALLOW_AUTOPAUSE_FRAME=n` | press Esc at frame n |
 | `MARSHMALLOW_AUTORESTART_FRAME=n` | press Enter at frame n (next level if the level is won) |
 
 `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` passes extra JVM flags to the game.
