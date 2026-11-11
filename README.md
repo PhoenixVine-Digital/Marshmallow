@@ -16,6 +16,7 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 | Space | jump while standing on something; press it once more in the air for a double jump (one per trip through the air). All of these keys can be changed: Esc, Controls |
 | Shift or E | dash: a short fast burst, level, in the direction you last walked (half a second to recharge; one dash per trip through the air). A hit cancels it |
 | R | back to the spawn point |
+| F / G | floating islands only: dig / build (hold) |
 | P (hold) | pause the orbiting ring |
 | Enter | after a win: the next level (the first again after the last). Otherwise: start this level over |
 | C | switch the camera between following the player and free-fly |
@@ -24,7 +25,7 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 
 ### Controls screen
 
-Each of Up, Down, Left, Right, Jump, Respawn and Dash has two key slots (a primary and a secondary; the defaults are the arrows and W A S D). Select a row, pick the slot with Left/Right (or by clicking on it), then press Enter (or click) and press the new key; Esc cancels, Backspace clears the slot. "Look sensitivity" scales the mouse look. "Music volume" and "Effects volume" go from 0 to 10 in steps of one (Left/Right, or click the left or right half of the row; moving the effects volume plays a sample). The choices are saved in `controls.json` when you leave the screen.
+Each of Up, Down, Left, Right, Jump, Respawn, Dash, Dig and Build has two key slots (a primary and a secondary; the defaults are the arrows and W A S D). Select a row, pick the slot with Left/Right (or by clicking on it), then press Enter (or click) and press the new key; Esc cancels, Backspace clears the slot. "Look sensitivity" scales the mouse look. "Music volume" and "Effects volume" go from 0 to 10 in steps of one (Left/Right, or click the left or right half of the row; moving the effects volume plays a sample). The choices are saved in `controls.json` when you leave the screen.
 
 ## The game
 
@@ -36,7 +37,7 @@ A looping background tune (`assets/music.wav`, restarted with each level, turned
 
 ## Floating islands (work in progress)
 
-`MARSHMALLOW_ISLANDS=1 ./gradlew run` shows a sky of smooth floating islands instead of the level, with the player starting on the middle island and the usual follow camera: walk, jump, double jump and dash across the smooth ground (a ball around the player is pushed out of the terrain along its surface; walking down slopes keeps you grounded) and between islands. Collect the ten coins (one on each of seven islands, three on the stepping stones between them) and then stand on the green pad on the far corner island to win; the level is built in code from where the islands ended up, so every seed has its own. Falling into the void puts you back at the start. `C` switches to the free-fly camera (the move keys fly, fast; left mouse looks, right zooms, middle pans). `MARSHMALLOW_ISLANDS_SEED=n` picks another sky. The ground is a density field (positive inside the rock, negative in the air) turned into a smooth mesh by surface nets, and it is coloured from `assets/palette.png` by the way each bit of surface faces and how high it is: mint frosting on top, a pink tint on the highest islands, peach and cream sides, lavender rock underneath (`python tools/make_palette.py` regenerates it; paint your own to change the look of the whole world). It is built on the stdlib `noise` and `terrain` topics. Next up: carving and streaming the terrain.
+`MARSHMALLOW_ISLANDS=1 ./gradlew run` shows a sky of smooth floating islands instead of the level, with the player starting on the middle island and the usual follow camera: walk, jump, double jump and dash across the smooth ground (a ball around the player is pushed out of the terrain along its surface; walking down slopes keeps you grounded) and between islands. Collect the ten coins (one on each of seven islands, three on the stepping stones between them) and then stand on the green pad on the far corner island to win; the level is built in code from where the islands ended up, so every seed has its own. **Dig (F) and Build (G)** reshape the ground: hold the key and the golden marker where your view ray meets the ground (from the player along the camera direction; from the camera in free-fly) is dug out or built up as a soft ball, and only the chunks that changed are rebuilt. Dig through an island to make a gap, build to bridge one (or to bury a coin's island access); the player is pushed out of ground that grows around them. Falling into the void puts you back at the start. `C` switches to the free-fly camera (the move keys fly, fast; left mouse looks, right zooms, middle pans). `MARSHMALLOW_ISLANDS_SEED=n` picks another sky. The ground is a density field (positive inside the rock, negative in the air) turned into a smooth mesh by surface nets, and it is coloured from `assets/palette.png` by the way each bit of surface faces and how high it is: mint frosting on top, a pink tint on the highest islands, peach and cream sides, lavender rock underneath (`python tools/make_palette.py` regenerates it; paint your own to change the look of the whole world). It is built on the stdlib `noise` and `terrain` topics. Next up: carving and streaming the terrain.
 
 ## The world
 
@@ -57,6 +58,7 @@ Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `a
 | `MARSHMALLOW_FOLLOW=1` | use the follow camera in a snapshot run (snapshots default to a fixed view from above) |
 | `MARSHMALLOW_AUTOTAPS=1` | tap Space twice (jump, double jump) and then Shift (dash), over and over |
 | `MARSHMALLOW_ISLANDS=1`, `MARSHMALLOW_ISLANDS_SEED=n` | show the floating islands (see above) |
+| `MARSHMALLOW_AUTOCARVE=dig\|build` | hold the dig / build key for the whole run |
 | `MARSHMALLOW_MUTE=1` | silence all sound |
 | `MARSHMALLOW_AUTOPAUSE_FRAME=n` | press Esc at frame n |
 | `MARSHMALLOW_FAKE_MOUSE=x,y`, `MARSHMALLOW_FAKE_CLICK_FRAME=n` | put the menu cursor at x,y (window pixels) and click at frame n |

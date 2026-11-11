@@ -862,7 +862,7 @@ fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInf
 
 // ---- key bindings ----
 //
-// Seven actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
+// Nine actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
 // The pause menu's Controls screen rebinds them and `controls.json` remembers the choice.
 // `music` and `effects` are volumes from 0.0 to 1.0.
 pub struct Controls {
@@ -881,6 +881,8 @@ fn default_keys() -> Vec<Int> {
     k.push(32); k.push(-1);       // jump: Space
     k.push(82); k.push(-1);       // respawn: R
     k.push(340); k.push(69);      // dash: Shift, E
+    k.push(70); k.push(-1);       // dig: F
+    k.push(71); k.push(-1);       // build: G
     return k;
 }
 
@@ -895,7 +897,9 @@ fn action_name(a: Int) -> String {
     if a == 3 { return "Right"; }
     if a == 4 { return "Jump"; }
     if a == 5 { return "Respawn"; }
-    return "Dash";
+    if a == 6 { return "Dash"; }
+    if a == 7 { return "Dig"; }
+    return "Build";
 }
 
 fn key_name(code: Int) -> String {
@@ -946,7 +950,7 @@ fn controls_save(c: &Controls) {
     let saved = fs_write_file("controls.json", json_pretty(&doc, 2));
 }
 
-// The saved bindings, or the defaults when there is no file or it does not hold twelve or fourteen keys.
+// The saved bindings, or the defaults when there is no file or it does not hold twelve, fourteen or eighteen keys.
 fn controls_load() -> Controls {
     var c = controls_default();
     match fs_read_file("controls.json") {
@@ -954,9 +958,9 @@ fn controls_load() -> Controls {
             match json_parse(text) {
                 Ok { value: doc } => {
                     let list = json_get_or_null(&doc, "keys");
-                    // (an older file with twelve keys, before the dash, keeps the default dash keys)
+                    // (an older file with fewer keys, from before the dash or the carving keys, keeps the default keys for the rest)
                     let saved_keys = json_len(&list);
-                    if saved_keys == 12 || saved_keys == 14 {
+                    if saved_keys == 12 || saved_keys == 14 || saved_keys == 18 {
                         var i = 0;
                         while i < saved_keys {
                             match json_at(&list, i) {
@@ -985,7 +989,7 @@ fn controls_load() -> Controls {
 // The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
 fn menu_row_y(screen: Int, i: Int) -> Float {
     if screen == 0 { return 280.0f + (i as Float) * 50.0f; }
-    return 110.0f + (i as Float) * 33.0f;
+    return 110.0f + (i as Float) * 28.0f;
 }
 
 fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
@@ -994,8 +998,8 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
     var left = 220.0f;
     var right = 580.0f;
     if screen == 1 {
-        count = 12;
-        height = 28.0f;
+        count = 14;
+        height = 24.0f;
         left = 100.0f;
         right = 700.0f;
     }
@@ -1260,6 +1264,10 @@ fn main() {
     let autojump = Env::getenv("MARSHMALLOW_AUTOJUMP") != null;
     // `MARSHMALLOW_AUTOTAPS=1` taps Space twice (a jump and a double jump) and then Shift (a dash) over and over, a test hook for the air moves.
     let autotaps = Env::getenv("MARSHMALLOW_AUTOTAPS") != null;
+    // `MARSHMALLOW_AUTOCARVE=dig|build` holds the dig / build key for the whole run (a test hook).
+    var autocarve = "";
+    let autocarve_text = Env::getenv("MARSHMALLOW_AUTOCARVE");
+    if autocarve_text != null { autocarve = autocarve_text; }
     // `MARSHMALLOW_AUTORESTART_FRAME=n` presses Enter at frame n (a test hook).
     var autorestart_frame = 0;
     let autorestart_text = Env::getenv("MARSHMALLOW_AUTORESTART_FRAME");
@@ -1375,7 +1383,7 @@ fn main() {
         }
         if paused {
             var row_count = 4;
-            if menu_screen == 1 { row_count = 12; }
+            if menu_screen == 1 { row_count = 14; }
             if capturing {
                 // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
                 var found = -1;
@@ -1420,7 +1428,7 @@ fn main() {
                         }
                     }
                 } else {
-                    if menu_item < 7 {
+                    if menu_item < 9 {
                         // an action: Left/Right (or the mouse) pick the primary or secondary key, Enter / a click rebinds it, Backspace clears it
                         if left_pressed || right_pressed { menu_slot = 1 - menu_slot; }
                         if clicked_x > 0.0f {
@@ -1428,7 +1436,7 @@ fn main() {
                         }
                         if clear_pressed { controls.keys.set(menu_item * 2 + menu_slot, -1); }
                         if activate { capturing = true; }
-                    } else if menu_item == 7 {
+                    } else if menu_item == 9 {
                         // look sensitivity: Left/Right, or the left / right half of the row
                         var change = 0.0f;
                         if left_pressed { change = -0.02f; }
@@ -1439,7 +1447,7 @@ fn main() {
                         controls.look = controls.look + change;
                         if controls.look < 0.02f { controls.look = 0.02f; }
                         if controls.look > 0.5f { controls.look = 0.5f; }
-                    } else if menu_item == 8 || menu_item == 9 {
+                    } else if menu_item == 10 || menu_item == 11 {
                         // music / effects volume: Left/Right (or the left / right half of the row) in steps of 10%
                         var vchange = 0.0f;
                         if left_pressed { vchange = -0.1f; }
@@ -1447,11 +1455,11 @@ fn main() {
                         if clicked_x > 0.0f {
                             if clicked_x >= 400.0f { vchange = 0.1f; } else { vchange = -0.1f; }
                         }
-                        if menu_item == 8 { controls.music = clamp_volume(controls.music + vchange); }
-                        if menu_item == 9 { controls.effects = clamp_volume(controls.effects + vchange); }
+                        if menu_item == 10 { controls.music = clamp_volume(controls.music + vchange); }
+                        if menu_item == 11 { controls.effects = clamp_volume(controls.effects + vchange); }
                         // a click on the effects row lets you hear the new level
-                        if vchange != 0.0f && menu_item == 9 { sound_test = true; }
-                    } else if menu_item == 10 {
+                        if vchange != 0.0f && menu_item == 11 { sound_test = true; }
+                    } else if menu_item == 12 {
                         if activate { controls = controls_default(); }
                     } else {
                         if activate {
@@ -1546,6 +1554,41 @@ fn main() {
             if action_down(&window, &controls, 3) { eye = eye.add(&right.scale(fly)); }
         }
 
+        // --- Carving (floating islands): a ray from the player (from the camera in free-fly) along the view direction picks the spot. Dig takes ground away
+        // there, Build adds it, as a soft ball, and the chunks that changed get new meshes.
+        var aim_hit = false;
+        var aim_x = 0.0f;
+        var aim_y = 0.0f;
+        var aim_z = 0.0f;
+        if islands_mode && !paused {
+            var ray_x = eye.x;
+            var ray_y = eye.y;
+            var ray_z = eye.z;
+            if follow_mode {
+                ray_x = game_state.px;
+                ray_y = game_state.py + 0.3f;
+                ray_z = game_state.pz;
+            }
+            let aim = islands.raycast(ray_x, ray_y, ray_z, front.x, front.y, front.z, 30.0f);
+            if aim.hit {
+                aim_hit = true;
+                aim_x = aim.x;
+                aim_y = aim.y;
+                aim_z = aim.z;
+                var carve = 0.0f;
+                if action_down(&window, &controls, 7) || autocarve == "dig" { carve = -14.0f; }
+                if action_down(&window, &controls, 8) || autocarve == "build" { carve = 14.0f; }
+                if carve != 0.0f {
+                    var carve_dt = clock.frame_seconds();
+                    if carve_dt > 0.05f { carve_dt = 0.05f; }
+                    islands.add_sphere(aim.x, aim.y, aim.z, 2.6f, carve * carve_dt);
+                }
+            }
+        }
+        if islands_mode {
+            let rebuilt = islands.rebuild_meshes();
+            if rebuilt > 0 && DEBUG_PLAYER { print("carved: {rebuilt} chunk meshes rebuilt, {islands.triangle_count()} triangles"); }
+        }
         stats.end("input");
         stats.begin("sky+cube");
         // --- Render Galaxy Background ---
@@ -1595,6 +1638,18 @@ fn main() {
             cube_shader.set_mat4("uModel", &Mat4::identity());
             palette_texture.bind();
             islands.draw();
+            // a small golden cube where Dig and Build would act
+            if aim_hit {
+                var aim_model = Mat4::translation(aim_x, aim_y, aim_z);
+                aim_model.m00 = 0.3f;
+                aim_model.m11 = 0.3f;
+                aim_model.m22 = 0.3f;
+                cube_shader.set_mat4("uMVP", &projection.multiply(&view).multiply(&aim_model));
+                cube_shader.set_mat4("uModel", &aim_model);
+                cube_shader.set_vec3("uTint", &Vec3 { x: 2.0f, y: 1.6f, z: 0.4f });
+                cube_texture.bind();
+                cube.draw();
+            }
         } else {
             cube_texture.bind();
             cube.draw();
@@ -1750,7 +1805,11 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        if islands_mode {
+            hud.draw("WASD move   Space jump (twice)   Shift dash   F dig   G build   R respawn   C camera   Esc menu", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        } else {
+            hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        }
         var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
         if islands_mode { score_line = "islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   {islands.triangle_count()} triangles"; }
         if game_state.cooldown > 0.0f && !game_state.won {
@@ -1797,11 +1856,11 @@ fn main() {
                 let controls_title = "CONTROLS";
                 hud.draw(controls_title, (800.0f - hud.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var ci = 0;
-                while ci < 12 {
+                while ci < 14 {
                     let row_y = menu_row_y(1, ci);
                     var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
                     if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
-                    if ci < 7 {
+                    if ci < 9 {
                         hud.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                         var first = key_name(controls.keys.get(ci * 2));
                         var second = key_name(controls.keys.get(ci * 2 + 1));
@@ -1813,16 +1872,16 @@ fn main() {
                         }
                         hud.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                         hud.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 7 {
+                    } else if ci == 9 {
                         let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
                         hud.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 8 {
+                    } else if ci == 10 {
                         let music_line = "Music volume         <  {(controls.music * 10.0f + 0.5f) as Int} / 10  >";
                         hud.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 9 {
+                    } else if ci == 11 {
                         let effects_line = "Effects volume       <  {(controls.effects * 10.0f + 0.5f) as Int} / 10  >";
                         hud.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                    } else if ci == 10 {
+                    } else if ci == 12 {
                         hud.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else {
                         hud.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
