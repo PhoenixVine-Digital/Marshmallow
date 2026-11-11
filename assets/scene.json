@@ -6,6 +6,12 @@
     { "prefab": "orbiter", "name": "ring", "count": 5, "radius": 2.5, "ring_gap": 0.8, "speed": 0.01, "speed_step": 0.004 },
     { "prefab": "wall", "x": 7.0, "z": 0.0, "half_x": 0.5, "half_z": 4.0 },
     { "prefab": "wall", "x": -5.0, "z": -6.0, "half_x": 3.0, "half_z": 0.5 },
-    { "prefab": "crate", "count": 12, "x": -3.0, "y": 4.0, "z": 3.0, "spread": 1.6 }
+    { "prefab": "crate", "count": 12, "x": -3.0, "y": 4.0, "z": 3.0, "spread": 1.6 },
+    { "prefab": "coin", "x": 5.5, "z": 4.5 },
+    { "prefab": "coin", "x": 1.0, "z": -4.0 },
+    { "prefab": "coin", "x": -6.5, "z": 0.0 },
+    { "prefab": "coin", "x": -2.0, "z": 9.0 },
+    { "prefab": "coin", "x": 9.5, "z": -2.0 },
+    { "prefab": "goal", "x": -9.0, "z": -3.0, "half_x": 1.5, "half_z": 1.5 }
   ]
 }
