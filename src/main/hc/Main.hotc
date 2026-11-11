@@ -8,6 +8,7 @@ use gameloop;
 use collision;
 use scene;
 use physics;
+use text;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
 // screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
@@ -603,6 +604,10 @@ fn main() {
     var stats = FrameStats::new(240);
     // The simulation runs in fixed steps, 60 a second, whatever the frame rate; drawing blends the last two simulated states (see `Frame`).
     var clock = FixedTimestep::new(60);
+    // On-screen text: a status line (refreshed twice a second, it is not worth rebuilding every frame) and the controls.
+    let hud = TextRenderer::new(14, 800, 600);
+    var hud_line = "";
+    var hud_sections = "";
     // `MARSHMALLOW_AUTOCLOSE=<seconds>` closes the window by itself after that long: for timing runs nobody touches (a window being moved or
     // clicked stalls frames by itself, which would hide what the game does on its own).
     var autoclose_ms = 0L;
@@ -784,6 +789,22 @@ fn main() {
         cube_texture.bind();
         cube.draw_instanced(instance_count);
         stats.end("instanced draw");
+
+        // The HUD goes on last, over the 3D scene.
+        stats.begin("hud");
+        if frame_no % 30 == 0 {
+            // the report is "<frame figures> | <section times>": two lines of text
+            let report = stats.report();
+            let bar = report.indexOf("|");
+            if bar > 0 {
+                hud_line = report.substring(0, bar);
+                hud_sections = report.substring(bar + 1, report.length());
+            }
+        }
+        hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
+        hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
+        hud.draw("arrows move   space jumps   R respawn   P pause ring   WASD + mouse camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        stats.end("hud");
 
         frame_no = frame_no + 1;
         if snapshot_path != null && frame_no == snapshot_frame {
