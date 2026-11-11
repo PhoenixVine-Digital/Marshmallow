@@ -87,7 +87,7 @@ extern class WallTime = "java.time.LocalTime" {
 // `world.set_resource(Camera { ... })` with the CURRENT frame's eye/target/up every tick, right
 // before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
 // The simulation runs in fixed steps (60 a second, see `main()`); drawing runs every frame and blends the previous and current simulated state by `Frame.alpha`,
-// so `prev_angle` (and `PlayerPos.px/pz`) remember where each thing was one step ago.
+// so `prev_angle` (and `Player.px/py/pz`) remember where each thing was one step ago.
 component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 // A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
 component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
@@ -106,6 +106,9 @@ resource Frame { alpha: Float }
 
 // `world.run_all()` runs every system whose `@run_if` condition holds. `main()` flips these two flags: the simulation systems run once per fixed step,
 // the drawing systems once per frame.
+// `MARSHMALLOW_DEBUG_PLAYER=1`: print the player's position every half second of simulation (a test hook).
+static DEBUG_PLAYER: Bool = false;
+static PLAYER_STEPS: Int = 0;
 static SIM_PHASE: Bool = false;
 static DRAW_PHASE: Bool = false;
 
@@ -124,7 +127,7 @@ resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 // (raw GLFW polling now goes through `stdlib/input.hotc`'s own `Input` struct rather than
 // hand-rolled boilerplate -- see that file's own header; ECS resource injection is a SEPARATE
 // mechanism from it, which is why this resource is named `InputState`, not `Input`, avoiding a
-// real name collision with the stdlib struct now in scope via `use input;`). Holding Space pauses
+// real name collision with the stdlib struct now in scope via `use input;`). Holding P pauses
 // the ring's own rotation. Arrow keys (deliberately NOT WASD -- those already move the free-fly
 // camera in `main()`'s own loop; using the same keys for both would be a real, confusing UX
 // collision) drive `PlayerMove` below; `R` resets the player cube back to its spawn point.
@@ -132,7 +135,7 @@ resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
 // every frame -- exposed here too so a FUTURE system could react to them without needing its own
 // separate GLFW polling.
 resource InputState {
-    space_down: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool,
+    pause_down: Bool, jump: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool,
     mouse_left: Bool, mouse_right: Bool, mouse_middle: Bool, mouse_dx: Float, mouse_dy: Float,
 }
 
@@ -154,7 +157,9 @@ fn orbit_z(t: &Transform, angle: Float) -> Float {
     return Math::sin((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
 }
 
-component PlayerPos { id: Int, x: Float, y: Float, z: Float, px: Float, pz: Float }
+// The player is a physics body: gravity, walking by arrow keys, Space to jump (only while standing on something), `R` back to the spawn point (`sx`, `sz`).
+// `px/py/pz` are where it was one step ago, for drawing between steps.
+component Player { id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sz: Float }
 
 // Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
 @after(Rotate)
@@ -188,35 +193,49 @@ system CrateBox {
 @after(OrbiterBox, WallBox)
 @run_if(sim_phase)
 system PlayerMove {
-    fn run(pos: &mut PlayerPos, inp: &InputState, c: &mut Colliders) {
-        pos.px = pos.x;
-        pos.pz = pos.z;
-        if inp.reset_down {
-            pos.x = 4.0f; pos.y = 0.0f; pos.z = 0.0f;
-            pos.px = 4.0f; pos.pz = 0.0f;
+    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders) {
+        p.px = p.body.x;
+        p.py = p.body.y;
+        p.pz = p.body.z;
+        // R, or falling off the edge of the world, puts the player back at its spawn point
+        if inp.reset_down || p.body.y < -20.0f {
+            p.body.x = p.sx; p.body.y = 0.0f; p.body.z = p.sz;
+            p.body.vx = 0.0f; p.body.vy = 0.0f; p.body.vz = 0.0f;
+            p.px = p.sx; p.py = 0.0f; p.pz = p.sz;
             return;
         }
-        let speed = 0.05f;
-        if inp.up { pos.z = pos.z - speed; }
-        if inp.down { pos.z = pos.z + speed; }
-        if inp.left { pos.x = pos.x - speed; }
-        if inp.right { pos.x = pos.x + speed; }
+        // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go
+        let walk = 3.0f;
+        var vx = 0.0f;
+        var vz = 0.0f;
+        if inp.up { vz = vz - walk; }
+        if inp.down { vz = vz + walk; }
+        if inp.left { vx = vx - walk; }
+        if inp.right { vx = vx + walk; }
+        p.body.vx = vx;
+        p.body.vz = vz;
+        // a jump needs something underfoot: `grounded` is what last step's contacts found
+        if inp.jump && p.body.grounded { p.body.vy = 7.5f; }
+        p.body.integrate(-18.0f, sim_dt());
 
-        var player_box = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
+        let mine = p.body.aabb();
         var near = Vec<Int> { data: [], len: 0 };
-        c.grid.query(&player_box, &mut near);
+        c.grid.query(&mine, &mut near);
         var n = 0;
         while n < near.length() {
             // (crates are not obstacles to the player: it shoves them, see `CrateStep`)
             let other_id = near.get(n);
             let is_crate = other_id >= c.crate_first && other_id < c.crate_end;
-            let contact = aabb_contact(&player_box, &c.grid.box_of(other_id));
-            if contact.hit && !is_crate {
-                pos.x = pos.x + contact.nx * contact.depth;
-                pos.z = pos.z + contact.nz * contact.depth;
-                player_box = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
+            if !is_crate {
+                p.body.collide_static(&c.grid.box_of(other_id), 0.0f, 0.0f);
             }
             n = n + 1;
+        }
+        if DEBUG_PLAYER {
+            PLAYER_STEPS = PLAYER_STEPS + 1;
+            if PLAYER_STEPS % 30 == 0 {
+                print("player x={p.body.x} y={p.body.y} z={p.body.z} grounded={p.body.grounded}");
+            }
         }
     }
 }
@@ -225,9 +244,9 @@ system PlayerMove {
 @after(PlayerMove)
 @run_if(sim_phase)
 system PlayerBox {
-    fn run(pos: &PlayerPos, c: &mut Colliders) {
-        let b = aabb_from_center(pos.x, 0.0f, pos.z, 0.5f, 0.5f, 0.5f);
-        c.grid.insert(pos.id, &b);
+    fn run(p: &Player, c: &mut Colliders) {
+        let b = p.body.aabb();
+        c.grid.insert(p.id, &b);
     }
 }
 
@@ -241,6 +260,12 @@ system CrateStep {
         cr.py = cr.body.y;
         cr.pz = cr.body.z;
         cr.body.integrate(-18.0f, sim_dt());
+        if cr.body.y < -30.0f {
+            // fell off the edge of the world: drop it back in over the middle
+            cr.body.x = 0.0f; cr.body.y = 8.0f; cr.body.z = 0.0f;
+            cr.body.vx = 0.0f; cr.body.vy = 0.0f; cr.body.vz = 0.0f;
+            cr.px = 0.0f; cr.py = 8.0f; cr.pz = 0.0f;
+        }
         let mine = cr.body.aabb();
         var near = Vec<Int> { data: [], len: 0 };
         c.grid.query(&mine, &mut near);
@@ -302,10 +327,11 @@ system WallRender {
 @main_thread
 @run_if(draw_phase)
 system PlayerRender {
-    fn run(pos: &PlayerPos, r: &Renderable, cam: &Camera, frame: &Frame) {
-        let draw_x = pos.px + (pos.x - pos.px) * frame.alpha;
-        let draw_z = pos.pz + (pos.z - pos.pz) * frame.alpha;
-        let model = Mat4::translation(draw_x, pos.y, draw_z);
+    fn run(p: &Player, r: &Renderable, cam: &Camera, frame: &Frame) {
+        let draw_x = p.px + (p.body.x - p.px) * frame.alpha;
+        let draw_y = p.py + (p.body.y - p.py) * frame.alpha;
+        let draw_z = p.pz + (p.body.z - p.pz) * frame.alpha;
+        let model = Mat4::translation(draw_x, draw_y, draw_z);
         let mvp = cam.view_proj.multiply(&model);
 
         // (the light and view-position uniforms are the same for every entity and `main()` has just set them on this shader for the hand-drawn
@@ -322,7 +348,7 @@ system PlayerRender {
 system Rotate {
     fn run(t: &mut Transform, inp: &InputState) {
         t.prev_angle = t.angle;
-        if !inp.space_down {
+        if !inp.pause_down {
             t.angle = t.angle + t.speed;
         }
     }
@@ -519,7 +545,7 @@ fn main() {
                     let px = scene_num(&e, "x", 4.0f);
                     let pz = scene_num(&e, "z", 0.0f);
                     world.spawn(
-                        PlayerPos { id: next_id, x: px, y: 0.0f, z: pz, px: px, pz: pz },
+                        Player { id: next_id, body: Body::new(px, 0.0f, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: 0.0f, pz: pz, sx: px, sz: pz },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
                     next_id = next_id + 1;
@@ -591,6 +617,9 @@ fn main() {
     var snapshot_frame = 90;
     let snapshot_frame_text = Env::getenv("MARSHMALLOW_SNAPSHOT_FRAME");
     if snapshot_frame_text != null { snapshot_frame = JIntegerMm::parseInt(snapshot_frame_text); }
+    // `MARSHMALLOW_AUTOJUMP=1` holds Space down for the whole run (a test hook, like autowalk).
+    let autojump = Env::getenv("MARSHMALLOW_AUTOJUMP") != null;
+    if Env::getenv("MARSHMALLOW_DEBUG_PLAYER") != null { DEBUG_PLAYER = true; }
     var autowalk = "";
     let autowalk_text = Env::getenv("MARSHMALLOW_AUTOWALK");
     if autowalk_text != null { autowalk = autowalk_text; }
@@ -698,7 +727,7 @@ fn main() {
         // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it using
         // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
         // this one call.
-        let space_down = window.is_key_down(GLFW::GLFW_KEY_SPACE);
+        let pause_down = window.is_key_down(80);   // P (the key codes the binding does not name are plain numbers)
         // Rising-edge only -- `stdlib/audio.hotc`'s own `Sound::play` already rewinds+restarts
         // on every call, so without this it would sound like a continuous buzz, not one beep per
         // press. `input.just_pressed` (from `stdlib/input.hotc`) replaces the hand-rolled
@@ -711,7 +740,8 @@ fn main() {
         let view_proj = projection.multiply(&view);
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
-            space_down: space_down,
+            pause_down: pause_down,
+            jump: window.is_key_down(GLFW::GLFW_KEY_SPACE) || autojump,
             up: window.is_key_down(GLFW::GLFW_KEY_UP) || autowalk == "up",
             down: window.is_key_down(GLFW::GLFW_KEY_DOWN) || autowalk == "down",
             left: window.is_key_down(GLFW::GLFW_KEY_LEFT) || autowalk == "left",
