@@ -1410,6 +1410,8 @@ fn main() {
     let sky_mode = islands_mode || voxel_mode;
     let block_texture = Texture::load("assets/blocks.png");
     block_texture.set_nearest();
+    // the blocks have shaded corners (ambient occlusion in the mesh), so they are drawn with their own shader
+    let voxel_shader = lit_ao_shader();
     var voxel_radius = 5;
     if islands_radius_text != null { voxel_radius = islands_radius; }
     if !voxel_mode { voxel_radius = 0; }
@@ -2080,10 +2082,17 @@ fn main() {
         cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
         if voxel_mode {
             // the block world: vertices are in world coordinates too
-            cube_shader.set_mat4("uMVP", &projection.multiply(&view));
-            cube_shader.set_mat4("uModel", &Mat4::identity());
+            voxel_shader.use_program();
+            voxel_shader.set_mat4("uMVP", &projection.multiply(&view));
+            voxel_shader.set_mat4("uModel", &Mat4::identity());
+            voxel_shader.set_vec3("uLightDir", &light_dir);
+            voxel_shader.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
+            voxel_shader.set_vec3("uViewPos", &eye);
+            voxel_shader.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
+            voxel_shader.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
             block_texture.bind();
             voxels.draw();
+            cube_shader.use_program();
             if vox_aim { draw_block_frame(&cube_shader, &cube, &projection.multiply(&view), vox_x, vox_y, vox_z); }
         } else if islands_mode {
             // the islands: vertices are already in world coordinates, so the model matrix is the identity
