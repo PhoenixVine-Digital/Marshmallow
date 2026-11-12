@@ -1,6 +1,6 @@
 {
-  "name": "floating islands",
+  "name": "endless islands",
   "entities": [
-    { "prefab": "player", "x": 56.0, "z": 56.0 }
+    { "prefab": "terrain", "name": "endless islands", "seed": 1234, "radius": 6 }
   ]
 }

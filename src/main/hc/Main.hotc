@@ -847,6 +847,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("coin");
             known.push("goal");
             known.push("hazard");
+            known.push("terrain");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -1177,9 +1178,26 @@ fn main() {
     let palette_texture = Texture::load("assets/palette.png");
     // how far around the player the sky is kept, in columns of 16 units (`MARSHMALLOW_ISLANDS_RADIUS=n`)
     var islands_radius = 6;
+    var islands_seed = 1234;
+    // the seed and radius come from the terrain entity of `assets/islands.json` (the editor edits it), unless the environment says otherwise
+    if islands_mode {
+        match scene_load("assets/islands.json") {
+            Ok { value: island_scene } => {
+                var ii = 0;
+                while ii < island_scene.entities.length() {
+                    let island_entity = island_scene.entities.get(ii);
+                    if island_entity.prefab == "terrain" {
+                        islands_seed = scene_int(&island_entity, "seed", 1234);
+                        islands_radius = scene_int(&island_entity, "radius", 6);
+                    }
+                    ii = ii + 1;
+                }
+            }
+            Err { error: island_error } => {}
+        }
+    }
     let islands_radius_text = Env::getenv("MARSHMALLOW_ISLANDS_RADIUS");
     if islands_radius_text != null { islands_radius = JIntegerMm::parseInt(islands_radius_text); }
-    var islands_seed = 1234;
     let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
     if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
     var islands = terrain_world_new(islands_seed, islands_radius);
