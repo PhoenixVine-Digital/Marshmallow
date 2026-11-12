@@ -11,6 +11,7 @@ use physics;
 use text;
 use noise;
 use terrain;
+use voxel;
 use ui;
 
 // --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
@@ -74,6 +75,7 @@ fn save_snapshot(path: String, width: Int, height: Int) {
 
 extern class MathMm = "java.lang.Math" {
     static fn atan2(y: Double, x: Double) -> Double;
+    static fn floor(a: Double) -> Double;
     static fn asin(a: Double) -> Double;
     static fn sqrt(a: Double) -> Double;
 }
@@ -123,6 +125,8 @@ component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
 resource Batch { instances: InstanceBuffer }
 // The endless floating-island terrain, when there is one (`active`): the player stands on it and is pushed out of it (see `PlayerMove`).
 resource Terr { field: TerrainWorld, active: Bool }
+// The block world (`MARSHMALLOW_VOXELS=1`): the player stands on its blocks (see `PlayerMove`).
+resource Vox { world: VoxelWorld, active: Bool }
 
 // The game's score and win state: a plain struct, so `main()` and the systems share one object (`main()` reads it to beep, draw the HUD and restart).
 pub struct GameState {
@@ -307,7 +311,7 @@ system CrateBox {
 @after(OrbiterBox, WallBox, HazardBox)
 @run_if(sim_phase)
 system PlayerMove {
-    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr) {
+    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr, vox: &Vox) {
         p.px = p.body.x;
         p.py = p.body.y;
         p.pz = p.body.z;
@@ -413,6 +417,55 @@ system PlayerMove {
                 p.body.collide_static(&c.grid.box_of(other_id), 0.0f, 0.0f);
             }
             n = n + 1;
+        }
+        // the block world: the player's box is pushed out of every solid block it overlaps (a few passes), and a thin probe under the feet says whether it is standing
+        if vox.active {
+            var vpass = 0;
+            while vpass < 3 {
+                let x0 = MathMm::floor((p.body.x - 0.55f) as Double) as Int;
+                let x1 = MathMm::floor((p.body.x + 0.55f) as Double) as Int;
+                let y0 = MathMm::floor((p.body.y - 0.55f) as Double) as Int;
+                let y1 = MathMm::floor((p.body.y + 0.55f) as Double) as Int;
+                let z0 = MathMm::floor((p.body.z - 0.55f) as Double) as Int;
+                let z1 = MathMm::floor((p.body.z + 0.55f) as Double) as Int;
+                var bz = z0;
+                while bz <= z1 {
+                    var by2 = y0;
+                    while by2 <= y1 {
+                        var bx = x0;
+                        while bx <= x1 {
+                            if vox.world.is_solid(bx, by2, bz) {
+                                let block_box = aabb_from_center((bx as Float) + 0.5f, (by2 as Float) + 0.5f, (bz as Float) + 0.5f, 0.5f, 0.5f, 0.5f);
+                                let touched = p.body.collide_static(&block_box, 0.0f, 1.0f);
+                            }
+                            bx = bx + 1;
+                        }
+                        by2 = by2 + 1;
+                    }
+                    bz = bz + 1;
+                }
+                vpass = vpass + 1;
+            }
+            if !p.body.grounded && p.body.vy <= 0.5f {
+                let probe = aabb_from_center(p.body.x, p.body.y - 0.1f, p.body.z, 0.48f, 0.5f, 0.48f);
+                let fy = MathMm::floor((p.body.y - 0.62f) as Double) as Int;
+                let fx0 = MathMm::floor((p.body.x - 0.5f) as Double) as Int;
+                let fx1 = MathMm::floor((p.body.x + 0.5f) as Double) as Int;
+                let fz0 = MathMm::floor((p.body.z - 0.5f) as Double) as Int;
+                let fz1 = MathMm::floor((p.body.z + 0.5f) as Double) as Int;
+                var fz = fz0;
+                while fz <= fz1 {
+                    var fx = fx0;
+                    while fx <= fx1 {
+                        if vox.world.is_solid(fx, fy, fz) {
+                            let under = aabb_from_center((fx as Float) + 0.5f, (fy as Float) + 0.5f, (fz as Float) + 0.5f, 0.5f, 0.5f, 0.5f);
+                            if aabb_overlaps(&probe, &under) { p.body.grounded = true; }
+                        }
+                        fx = fx + 1;
+                    }
+                    fz = fz + 1;
+                }
+            }
         }
         // the floating islands: a ball around the player's middle is pushed out of the smooth ground (a few passes, for where two slopes meet), and a
         // second, slightly bigger probe says whether the ground is just below, so walking down a slope still counts as standing on it
@@ -771,6 +824,145 @@ fn islands_load(f: &mut TerrainWorld, seed: Int) -> Int {
             }
         }
         Err { error: read_error } => { return 0; }
+    }
+}
+
+// ---- saving the block world ----
+//
+// Like the smooth terrain: only the blocks that differ from what the seed generates, per edited column, plus what the player is carrying. One file per seed.
+fn voxels_save_path(seed: Int) -> String {
+    return "saves/blocks_{seed}.json";
+}
+
+fn voxels_save(f: &VoxelWorld, seed: Int, inventory: &Vec<Int>) -> Bool {
+    var columns = json_array();
+    let keys = f.edited_columns();
+    var k = 0;
+    while k < keys.length() {
+        let edits = f.column_edits(keys.get(k));
+        if edits.index.length() > 0 {
+            var index_list = json_array();
+            var id_list = json_array();
+            var i = 0;
+            while i < edits.index.length() {
+                json_push(&index_list, json_int(edits.index.get(i)));
+                json_push(&id_list, json_int(edits.id.get(i)));
+                i = i + 1;
+            }
+            var entry = json_object();
+            json_set(&entry, "key", json_int(keys.get(k)));
+            json_set(&entry, "index", index_list);
+            json_set(&entry, "id", id_list);
+            json_push(&columns, entry);
+        }
+        k = k + 1;
+    }
+    var carried = json_array();
+    var c = 0;
+    while c < inventory.length() {
+        json_push(&carried, json_int(inventory.get(c)));
+        c = c + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "seed", json_int(seed));
+    json_set(&doc, "columns", columns);
+    json_set(&doc, "inventory", carried);
+    let made = fs_create_dirs("saves");
+    match fs_write_file(voxels_save_path(seed), json_to_string(&doc)) {
+        Ok { value: written } => { return true; }
+        Err { error: write_error } => {
+            print("could not save the blocks: {write_error}");
+            return false;
+        }
+    }
+}
+
+// Hands the saved block edits (and the inventory) to the world; returns how many columns had edits.
+fn voxels_load(f: &mut VoxelWorld, seed: Int, inventory: &mut Vec<Int>) -> Int {
+    match fs_read_file(voxels_save_path(seed)) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let carried = json_get_or_null(&doc, "inventory");
+                    var c = 0;
+                    while c < json_len(&carried) && c < inventory.length() {
+                        match json_at(&carried, c) {
+                            Some { value: n } => { inventory.set(c, json_as_int(&n, 0)); }
+                            None => {}
+                        }
+                        c = c + 1;
+                    }
+                    let columns = json_get_or_null(&doc, "columns");
+                    var loaded = 0;
+                    var col = 0;
+                    while col < json_len(&columns) {
+                        match json_at(&columns, col) {
+                            Some { value: entry } => {
+                                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                                let index_list = json_get_or_null(&entry, "index");
+                                let id_list = json_get_or_null(&entry, "id");
+                                if key >= 0 && json_len(&index_list) == json_len(&id_list) {
+                                    var i = 0;
+                                    while i < json_len(&index_list) {
+                                        match json_at(&index_list, i) {
+                                            Some { value: entry_index } => {
+                                                match json_at(&id_list, i) {
+                                                    Some { value: entry_id } => { f.load_edit(key, json_as_int(&entry_index, -1), json_as_int(&entry_id, 0)); }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        i = i + 1;
+                                    }
+                                    loaded = loaded + 1;
+                                }
+                            }
+                            None => {}
+                        }
+                        col = col + 1;
+                    }
+                    return loaded;
+                }
+                Err { error: parse_error } => { print("saved blocks: {parse_error}"); return 0; }
+            }
+        }
+        Err { error: read_error } => { return 0; }
+    }
+}
+
+// What the player carries at the start: some dirt and stone to build with (index = block number; 0 is unused).
+fn starting_inventory() -> Vec<Int> {
+    var inv = Vec<Int> { data: [], len: 0 };
+    inv.push(0); inv.push(0); inv.push(20); inv.push(20); inv.push(0); inv.push(0); inv.push(0);
+    return inv;
+}
+
+// A purple frame around the block (cell_x, cell_y, cell_z): twelve thin bars along its edges (the one Dig and Build would act on).
+fn draw_block_frame(shader: &Shader, cube: &Mesh, view_proj: &Mat4, cell_x: Int, cell_y: Int, cell_z: Int) {
+    let cx = (cell_x as Float) + 0.5f;
+    let cy = (cell_y as Float) + 0.5f;
+    let cz = (cell_z as Float) + 0.5f;
+    let t = 0.03f;
+    shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 0.55f, z: 1.5f });
+    var i = 0;
+    while i < 12 {
+        var px = cx; var py = cy; var pz = cz;
+        var hx = t; var hy = t; var hz = t;
+        let a = i % 4;
+        var s1 = -0.5f; if a % 2 == 1 { s1 = 0.5f; }
+        var s2 = -0.5f; if a / 2 == 1 { s2 = 0.5f; }
+        if i < 4 { hy = 0.53f; px = cx + s1; pz = cz + s2; }
+        else if i < 8 { hx = 0.53f; py = cy + s1; pz = cz + s2; }
+        else { hz = 0.53f; px = cx + s1; py = cy + s2; }
+        var model = Mat4::translation(px, py, pz);
+        model.m00 = hx * 2.0f;
+        model.m11 = hy * 2.0f;
+        model.m22 = hz * 2.0f;
+        shader.set_mat4("uMVP", &view_proj.multiply(&model));
+        shader.set_mat4("uModel", &model);
+        cube.draw();
+        i = i + 1;
     }
 }
 
@@ -1212,6 +1404,34 @@ fn main() {
         let gen_end = Env::currentTimeMillis();
         print("islands: seed {islands_seed}, radius {islands_radius}: {made} columns and meshes in {gen_end - gen_start} ms, {islands.triangle_count()} triangles");
     }
+    // `MARSHMALLOW_VOXELS=1` is the same sky made of blocks (the same seed, `assets/islands.json`): walk on it, break blocks with Dig (F) and place them with
+    // Build (G) (keys 1 to 6 choose the block); what you break goes in your pockets. The blocks are drawn from the atlas `assets/blocks.png`.
+    let voxel_mode = Env::getenv("MARSHMALLOW_VOXELS") != null;
+    let sky_mode = islands_mode || voxel_mode;
+    let block_texture = Texture::load("assets/blocks.png");
+    block_texture.set_nearest();
+    var voxel_radius = 5;
+    if islands_radius_text != null { voxel_radius = islands_radius; }
+    if !voxel_mode { voxel_radius = 0; }
+    var voxels = voxel_world_new(islands_seed, voxel_radius);
+    var inventory = starting_inventory();
+    var selected_block = 3;
+    var block_cooldown = 0;
+    if voxel_mode {
+        let restored_blocks = voxels_load(&mut voxels, islands_seed, &mut inventory);
+        if restored_blocks > 0 { print("blocks: edits for {restored_blocks} columns loaded from {voxels_save_path(islands_seed)}"); }
+        let block_isle = terrain_island_params(islands_seed, 0, 0);
+        var spawn_scene = json_object();
+        var spawn_list = json_array();
+        let spawn_ground = voxels.surface_y(block_isle.get(0) as Int, block_isle.get(2) as Int);
+        json_push(&spawn_list, scene_entry("player", block_isle.get(0), (spawn_ground as Float) + 1.0f, block_isle.get(2)));
+        json_set(&spawn_scene, "name", json_str("block islands"));
+        json_set(&spawn_scene, "entities", spawn_list);
+        LEVEL_TEXT = json_to_string(&spawn_scene);
+        let block_start = Env::currentTimeMillis();
+        let block_made = voxels.update(block_isle.get(0), block_isle.get(2), 100000, 100000);
+        print("blocks: seed {islands_seed}, radius {voxel_radius}: {block_made} columns and meshes in {Env::currentTimeMillis() - block_start} ms, {voxels.triangle_count()} triangles");
+    }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
     let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
 
@@ -1307,7 +1527,7 @@ fn main() {
         level_paths.push(scene_path_text);
     }
     if level_paths.length() == 0 { level_paths.push("assets/scene.json"); }
-    if Env::getenv("MARSHMALLOW_ISLANDS") != null {
+    if Env::getenv("MARSHMALLOW_ISLANDS") != null || Env::getenv("MARSHMALLOW_VOXELS") != null {
         level_paths.clear();
         level_paths.push("assets/islands.json");
     }
@@ -1340,7 +1560,7 @@ fn main() {
         pitch = -40.0f;
     }
     // (In free-fly the islands are seen from out in front of the first one.)
-    if islands_mode {
+    if sky_mode {
         eye = Vec3 { x: 18.0f, y: 40.0f, z: 85.0f };
         pitch = -15.0f;
     }
@@ -1551,6 +1771,14 @@ fn main() {
                             menu_item = 0;
                         } else if menu_item == 3 {
                             // Reset terrain (floating islands): every edit is undone, the empty edit list is saved, and the level starts over
+                            if voxel_mode {
+                                voxels.reset_edits();
+                                inventory = starting_inventory();
+                                terrain_edited = !voxels_save(&voxels, islands_seed, &inventory);
+                                let block_remade = voxels.update(game_state.px, game_state.pz, 100000, 100000);
+                                reload_request = 1;
+                                paused = false;
+                            }
                             if islands_mode {
                                 islands.reset_edits();
                                 terrain_edited = !islands_save(&islands, islands_seed);
@@ -1681,9 +1909,9 @@ fn main() {
         // Keyboard Movement
         // 3 units a second (it was 0.05 a frame, which meant a different speed on every display); capped so one long frame cannot throw the camera
         var fly = 3.0f * clock.frame_seconds();
-        if islands_mode { fly = fly * 6.0f; }
+        if sky_mode { fly = fly * 6.0f; }
         if fly > 0.2f { fly = 0.2f; }
-        if islands_mode && fly > 0.6f { fly = 0.6f; }
+        if sky_mode && fly > 0.6f { fly = 0.6f; }
         // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
         if autofly && !follow_mode { eye = eye.add(&Vec3 { x: 0.5f, y: 0.0f, z: 0.0f }); }
         if !follow_mode && !paused {
@@ -1725,10 +1953,73 @@ fn main() {
                 }
             }
         }
+        // --- Blocks: the same aim ray finds the block in front (within 8 units). Dig breaks it into your pockets; Build puts the chosen block on the face you are
+        // looking at, unless that is where the player stands.
+        var vox_aim = false;
+        var vox_x = 0;
+        var vox_y = 0;
+        var vox_z = 0;
+        if voxel_mode && !paused {
+            var vray_x = eye.x;
+            var vray_y = eye.y;
+            var vray_z = eye.z;
+            if follow_mode {
+                vray_x = game_state.px;
+                vray_y = game_state.py + 0.3f;
+                vray_z = game_state.pz;
+            }
+            let vhit = voxels.raycast(vray_x, vray_y, vray_z, front.x, front.y, front.z, 8.0f);
+            if vhit.hit {
+                vox_aim = true;
+                vox_x = vhit.x;
+                vox_y = vhit.y;
+                vox_z = vhit.z;
+            }
+            var b = 1;
+            while b <= 6 {
+                if input.just_pressed(&window, 48 + b) { selected_block = b; }
+                b = b + 1;
+            }
+            if block_cooldown > 0 { block_cooldown = block_cooldown - 1; }
+            let want_dig = action_down(&window, &controls, 7) || autocarve == "dig";
+            let want_build = action_down(&window, &controls, 8) || autocarve == "build";
+            if vhit.hit && block_cooldown == 0 && want_dig {
+                let broken = voxels.get(vhit.x, vhit.y, vhit.z);
+                voxels.set(vhit.x, vhit.y, vhit.z, 0);
+                if broken > 0 && broken < inventory.length() { inventory.set(broken, inventory.get(broken) + 1); }
+                terrain_edited = true;
+                block_cooldown = 8;
+            } else if vhit.hit && block_cooldown == 0 && want_build && inventory.get(selected_block) > 0 {
+                let tx = vhit.x + vhit.nx;
+                let ty = vhit.y + vhit.ny;
+                let tz = vhit.z + vhit.nz;
+                // not into the player: the block's cube against the player's box
+                let dxp = game_state.px - ((tx as Float) + 0.5f);
+                let dyp = game_state.py - ((ty as Float) + 0.5f);
+                let dzp = game_state.pz - ((tz as Float) + 0.5f);
+                let inside = dxp > -1.0f && dxp < 1.0f && dyp > -1.0f && dyp < 1.0f && dzp > -1.0f && dzp < 1.0f;
+                if voxels.get(tx, ty, tz) == 0 && !inside {
+                    voxels.set(tx, ty, tz, selected_block);
+                    inventory.set(selected_block, inventory.get(selected_block) - 1);
+                    terrain_edited = true;
+                    block_cooldown = 8;
+                }
+            }
+        }
         // the edits are saved when the pause menu opens, every 15 seconds while carving goes on, and on the way out
-        if islands_mode && terrain_edited && (esc_pressed || Env::currentTimeMillis() - last_save_ms > 15000L) {
-            if islands_save(&islands, islands_seed) { terrain_edited = false; }
+        if (islands_mode || voxel_mode) && terrain_edited && (esc_pressed || Env::currentTimeMillis() - last_save_ms > 15000L) {
+            if islands_mode { if islands_save(&islands, islands_seed) { terrain_edited = false; } }
+            if voxel_mode { if voxels_save(&voxels, islands_seed, &inventory) { terrain_edited = false; } }
             last_save_ms = Env::currentTimeMillis();
+        }
+        if voxel_mode {
+            var vfocus_x = eye.x;
+            var vfocus_z = eye.z;
+            if follow_mode {
+                vfocus_x = game_state.px;
+                vfocus_z = game_state.pz;
+            }
+            let vstreamed = voxels.update(vfocus_x, vfocus_z, 1, 2);
         }
         // keep the sky made around whoever is looking (the player, or the camera in free-fly): a few columns and meshes a frame, nearest first
         if islands_mode {
@@ -1767,7 +2058,7 @@ fn main() {
 
         // --- Render Foreground Cube ---
         var far_plane = 100.0f;
-        if islands_mode { far_plane = 400.0f; }
+        if sky_mode { far_plane = 400.0f; }
         let projection = Mat4::perspective(fov * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, far_plane);
         let target = eye.add(&front);
         let view = Mat4::look_at(&eye, &target, &up_world);
@@ -1780,11 +2071,21 @@ fn main() {
         cube_shader.set_vec3("uLightDir", &light_dir);
         cube_shader.set_vec3("uLightColor", &light_color);
         // the islands have no walls or ceiling to shade the underside: a strong, slightly violet fill light keeps it from going black
-        if islands_mode { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.42f, y: 0.38f, z: 0.52f }); }
+        if sky_mode {
+            // (the blocks are paler than the smooth islands, so a dimmer fill light)
+            if voxel_mode { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.30f, y: 0.27f, z: 0.38f }); } else { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.42f, y: 0.38f, z: 0.52f }); }
+        }
         cube_shader.set_vec3("uViewPos", &eye);
         // (the tint stays whatever the last system drew with, so set it: this is the plain white cube in the middle)
         cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
-        if islands_mode {
+        if voxel_mode {
+            // the block world: vertices are in world coordinates too
+            cube_shader.set_mat4("uMVP", &projection.multiply(&view));
+            cube_shader.set_mat4("uModel", &Mat4::identity());
+            block_texture.bind();
+            voxels.draw();
+            if vox_aim { draw_block_frame(&cube_shader, &cube, &projection.multiply(&view), vox_x, vox_y, vox_z); }
+        } else if islands_mode {
             // the islands: vertices are already in world coordinates, so the model matrix is the identity
             cube_shader.set_mat4("uMVP", &projection.multiply(&view));
             cube_shader.set_mat4("uModel", &Mat4::identity());
@@ -1820,6 +2121,7 @@ fn main() {
         coin_instances.clear();
         world.set_resource(Batch { instances: instances });
         world.set_resource(Terr { field: islands, active: islands_mode });
+        world.set_resource(Vox { world: voxels, active: voxel_mode });
         world.set_resource(CoinBatch { instances: coin_instances });
         // Either way the world is emptied and the level's scene file loaded again, so crates and coins are back where they began.
         if reload_request > 0 {
@@ -1957,13 +2259,26 @@ fn main() {
         }
         hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
         hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
-        if islands_mode {
+        if sky_mode {
             hud.draw("WASD move   Space jump (twice)   Shift dash   F dig   G build   R respawn   C camera   Esc menu", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         } else {
             hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         }
         var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
+        if voxel_mode { score_line = "block islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}"; }
         if islands_mode { score_line = "endless islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   coins {game_state.coins_taken} / {game_state.coins_total}"; }
+        if voxel_mode {
+            // what you carry, the chosen block marked
+            var pockets = "";
+            var bi = 1;
+            while bi <= 6 {
+                var mark = " ";
+                if bi == selected_block { mark = ">"; }
+                pockets = "{pockets}{mark}{bi} {voxel_block_name(bi)} {inventory.get(bi)}  ";
+                bi = bi + 1;
+            }
+            hud.draw(pockets, 8.0f, 556.0f, 1.0f, 1.0f, 0.85f, 0.3f, 1.0f);
+        }
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
             hud.draw(ouch_line, (800.0f - hud.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
@@ -2133,6 +2448,9 @@ fn main() {
     print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
     if islands_mode && terrain_edited {
         if islands_save(&islands, islands_seed) { print("terrain saved to {islands_save_path(islands_seed)}"); }
+    }
+    if voxel_mode && terrain_edited {
+        if voxels_save(&voxels, islands_seed, &inventory) { print("blocks saved to {voxels_save_path(islands_seed)}"); }
     }
     print("Marshmallow closed cleanly.");
 }
