@@ -16,6 +16,10 @@ pub fn run_starter() {
     eng.fx.vignette = 0.5f;
     eng.fx.grain = 0.04f;
 
+    // shadows from the sun over 16 units round the player; the coins glow (a point light each, below)
+    eng.enable_shadows(2048, 16.0f);
+    eng.ambient = Vec3 { x: 0.3f, y: 0.28f, z: 0.4f };
+
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
     sparks.gravity_y = -9.0f;
@@ -70,19 +74,37 @@ pub fn run_starter() {
         }
         sparks.update(eng.dt);
 
-        // ---- 3D ----
-        let cam = Camera3::look(px * 0.5f, 11.0f, pz * 0.5f + 13.0f, px * 0.5f, 0.0f, pz * 0.5f);
-        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
-        eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
-        eng.draw_box(px, 0.5f, pz, 0.4f, 0.5f, 0.4f, 0.49f, 0.34f, 0.75f);
+        // ---- 3D: the same boxes twice, first from the sun's side for the shadows, then from the camera ----
         c = 0;
         while c < 8 {
-            let bob = (Math::sin((eng.time * 3.0f + (c as Float)) as Double) as Float) * 0.12f;
-            eng.draw_box(coin_x[c], 0.7f + bob, coin_z[c], 0.22f, 0.22f, 0.22f, 0.96f, 0.76f, 0.24f);
+            eng.add_light(coin_x[c], 0.9f, coin_z[c], 2.6f, 1.0f, 0.75f, 0.25f);
             c = c + 1;
         }
-        sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
-        eng.end_3d();
+        let cam = Camera3::look(px * 0.5f, 11.0f, pz * 0.5f + 13.0f, px * 0.5f, 0.0f, pz * 0.5f);
+        var stage = 0;
+        while stage < 2 {
+            var drawing = true;
+            if stage == 0 { drawing = eng.begin_shadow(px, 0.0f, pz); } else { eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f); }
+            if drawing {
+                eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
+                eng.draw_box(px, 0.5f, pz, 0.4f, 0.5f, 0.4f, 0.49f, 0.34f, 0.75f);
+                eng.draw_box(-4.0f, 1.5f, -5.0f, 0.5f, 1.5f, 0.5f, 0.76f, 0.72f, 0.84f);
+                eng.draw_box(5.0f, 1.0f, 3.0f, 1.2f, 1.0f, 0.4f, 0.76f, 0.72f, 0.84f);
+                c = 0;
+                while c < 8 {
+                    let bob = (Math::sin((eng.time * 3.0f + (c as Float)) as Double) as Float) * 0.12f;
+                    eng.draw_box(coin_x[c], 0.7f + bob, coin_z[c], 0.22f, 0.22f, 0.22f, 0.96f, 0.76f, 0.24f);
+                    c = c + 1;
+                }
+            }
+            if stage == 0 {
+                if drawing { eng.end_shadow(); }
+            } else {
+                sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
+                eng.end_3d();
+            }
+            stage = stage + 1;
+        }
 
         // ---- 2D ----
         eng.begin_2d();
