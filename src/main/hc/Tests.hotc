@@ -808,6 +808,33 @@ fn tests_audio_fx() {
     assets2.shutdown();
     am.close();
 
+    // Ogg Vorbis: the same sound as the WAV, compressed
+    var om = Mixer::open(44100, 50);
+    let ogg = om.load_stereo("assets/test_stereo.ogg");
+    let ogg_mono = om.load("assets/test_stereo.ogg");
+    let wav = om.load_stereo("assets/test_stereo.wav");
+    let od = om.samples.get(ogg);
+    let wd = om.samples.get(wav);
+    check("an ogg decodes to the length of the wav (within the codec's padding)", od.data.length > 0 && iabs(od.data.length - wd.data.length) < 200 && od.right.length == od.data.length);
+    check("an ogg loaded as mono has one side", om.samples.get(ogg_mono).right.length == 0 && om.samples.get(ogg_mono).data.length == od.data.length);
+    var close_sum = 0.0f;
+    var o = 1000;
+    while o < 7000 {
+        close_sum = close_sum + (od.data[o] - wd.data[o]) * (od.data[o] - wd.data[o]) + (od.right[o] - wd.right[o]) * (od.right[o] - wd.right[o]);
+        o = o + 1;
+    }
+    check("and sounds like it: the waveforms agree", close_sum / 6000.0f < 0.0005f);
+    var ogg_left = 0.0f;
+    var ogg_right = 0.0f;
+    var og = 0;
+    while og < od.data.length {
+        if od.data[og] > ogg_left { ogg_left = od.data[og]; }
+        if od.right[og] > ogg_right { ogg_right = od.right[og]; }
+        og = og + 1;
+    }
+    check("the ogg sides differ: 0.5 and 0.25", near(ogg_left, 0.5f, 0.04f) && near(ogg_right, 0.25f, 0.04f));
+    om.close();
+
     // zones carry their own effects
     var zm = Mixer::open(44100, 50);
     var scape = Soundscape::new();

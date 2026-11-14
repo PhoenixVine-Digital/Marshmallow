@@ -19,3 +19,15 @@ with wave.open(path, 'wb') as w:
         data += struct.pack('<hh', int(0.5 * math.sin(2 * math.pi * 440 * t) * 32767), int(0.25 * math.sin(2 * math.pi * 880 * t) * 32767))
     w.writeframes(bytes(data))
 print('wrote', os.path.normpath(path))
+
+# the same sound as an Ogg Vorbis file (needs `pip install soundfile`)
+try:
+    import numpy as np
+    import soundfile as sf
+    t = np.arange(frames) / rate
+    both = np.stack([0.5 * np.sin(2 * np.pi * 440 * t), 0.25 * np.sin(2 * np.pi * 880 * t)], axis=1)
+    ogg = os.path.join(here, '..', 'assets', 'test_stereo.ogg')
+    sf.write(ogg, both, rate, format='OGG', subtype='VORBIS')
+    print('wrote', os.path.normpath(ogg))
+except ImportError:
+    print('soundfile is not installed: test_stereo.ogg was not made')
