@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""The engine's test runner.
+
+    python tests/run.py                 unit tests, then every golden picture
+    python tests/run.py unit            only the unit tests (the animation maths, inverse kinematics, voxel world, loaders: src/main/hc/Tests.hotc)
+    python tests/run.py golden [names]  only the golden pictures (all, or the ones named)
+    python tests/run.py perf            frame times against tests/perf_baseline.json
+    python tests/run.py golden --update          take new golden pictures (after a change you meant to make)
+    python tests/run.py perf --update            take a new frame time baseline
+
+A golden test runs a demo with fixed time and takes a picture (ENGINE_SNAPSHOT) and compares it with tests/golden/<name>.png. They are pictures from this machine's graphics
+card, so a different card or driver may differ in a few pixels: the tolerances are loose enough for noise (a few pixels a fraction of a colour step off) and tight enough to
+catch a thing drawn in the wrong place, a missing effect, a wrong colour. A failing comparison writes tests/out/<name>.png and tests/out/<name>_diff.png (the differing pixels
+in red, over a dimmed copy of the picture).
+
+Exit code 0 if everything passed, 1 if not. Standard library only."""
+import json, os, struct, subprocess, sys, time, zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MM = os.path.abspath(os.path.join(HERE, '..'))
+HF = os.path.abspath(os.path.join(HERE, '..', '..', 'HarmonicFoundry'))
+GOLDEN = os.path.join(HERE, 'golden')
+OUT = os.path.join(HERE, 'out')
+BASELINE = os.path.join(HERE, 'perf_baseline.json')
+GRADLEW = 'gradlew.bat' if os.name == 'nt' else 'gradlew'
+
+
+def gradle(project):
+    """the Gradle wrapper of a project, by its full path"""
+    return os.path.join(project, GRADLEW)
+
+# name: (project, environment, snapshot frame, share of pixels allowed to differ, mean difference allowed)
+GOLDEN_CASES = {
+    'starter': (MM, {'MARSHMALLOW_STARTER': '1'}, 40, 0.006, 1.5),
+    'starter_robot': (MM, {'MARSHMALLOW_STARTER': '1', 'MODEL': 'assets/models/robot.bbmodel', 'MODEL_HEIGHT': '3'}, 30, 0.006, 1.5),
+    'showcase': (MM, {'MARSHMALLOW_SHOWCASE': '1'}, 120, 0.01, 2.0),
+    'level1': (MM, {'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
+    'voxels': (MM, {'MARSHMALLOW_VOXELS': '1', 'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
+    'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),
+    'pause': (MM, {'MARSHMALLOW_AUTOPAUSE_FRAME': '40', 'MARSHMALLOW_MUTE': '1'}, 70, 0.02, 3.0),
+    'foundry_demo': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 150, 0.03, 4.0),
+    'foundry_walk': (HF, {'HF_WALK': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 90, 0.04, 4.0),
+}
+
+# name: (project, environment): frame times are read from the engine's own statistics at the end of the run
+PERF_CASES = {
+    'starter': (MM, {'MARSHMALLOW_STARTER': '1'}),
+    'showcase': (MM, {'MARSHMALLOW_SHOWCASE': '1'}),
+    'foundry_demo': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}),
+}
+
+
+# ---- pictures ----
+
+def read_png(path):
+    """(width, height, rows of RGB bytes) of an 8-bit RGB or RGBA PNG, with the filters undone"""
+    d = open(path, 'rb').read()
+    pos, idat, w, h, ctype = 8, b'', 0, 0, 2
+    while pos < len(d):
+        n = struct.unpack('>I', d[pos:pos + 4])[0]
+        tag = d[pos + 4:pos + 8]
+        if tag == b'IHDR':
+            w, h, depth, ctype = struct.unpack('>IIBB', d[pos + 8:pos + 18])
+            assert depth == 8 and ctype in (2, 6), 'only 8-bit RGB / RGBA pictures'
+        elif tag == b'IDAT':
+            idat += d[pos + 8:pos + 8 + n]
+        pos += 12 + n
+    bpp = 3 if ctype == 2 else 4
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    rows, prev = [], bytearray(stride)
+    at = 0
+    for _ in range(h):
+        f = raw[at]
+        line = bytearray(raw[at + 1:at + 1 + stride])
+        at += 1 + stride
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + ((a + b) >> 1)) & 255
+            elif f == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                line[i] = (line[i] + pred) & 255
+        prev = line
+        rows.append(bytes(line[i] for i in range(stride) if bpp == 3 or i % 4 != 3))
+    return w, h, rows
+
+
+def write_png(path, w, h, rows):
+    raw = b''.join(b'\x00' + r for r in rows)
+
+    def chunk(tag, data):
+        c = struct.pack('>I', len(data)) + tag + data
+        return c + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+    open(path, 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b''))
+
+
+def compare(a, b, step=24):
+    """(share of pixels differing by more than `step` in some colour, mean absolute difference, a picture of the differences)"""
+    (w, h, ra), (w2, h2, rb) = a, b
+    assert (w, h) == (w2, h2), 'the pictures are different sizes: %dx%d and %dx%d' % (w, h, w2, h2)
+    differing, total_diff, diff_rows = 0, 0, []
+    for ya, yb in zip(ra, rb):
+        out = bytearray()
+        for x in range(w):
+            i = x * 3
+            d = max(abs(ya[i] - yb[i]), abs(ya[i + 1] - yb[i + 1]), abs(ya[i + 2] - yb[i + 2]))
+            total_diff += abs(ya[i] - yb[i]) + abs(ya[i + 1] - yb[i + 1]) + abs(ya[i + 2] - yb[i + 2])
+            if d > step:
+                differing += 1
+                out += bytes((255, 0, 0))
+            else:
+                out += bytes((ya[i] // 3, ya[i + 1] // 3, ya[i + 2] // 3))
+        diff_rows.append(bytes(out))
+    return differing / (w * h), total_diff / (w * h * 3), diff_rows
+
+
+# ---- running games ----
+
+def run_game(project, env, extra_env, timeout=240):
+    e = dict(os.environ)
+    e.update({'ENGINE_MUTE': '1', 'ENGINE_AUTOCLOSE': '14'})
+    e.update(env)
+    e.update(extra_env)
+    t0 = time.time()
+    r = subprocess.run([gradle(project), 'run', '-q'], cwd=project, env=e, capture_output=True, text=True, timeout=timeout, shell=(os.name == 'nt'))
+    return r, time.time() - t0
+
+
+def unit_tests():
+    print('== unit tests')
+    e = dict(os.environ)
+    e['MARSHMALLOW_TESTS'] = '1'
+    r = subprocess.run([gradle(MM), 'run', '-q'], cwd=MM, env=e, capture_output=True, text=True, timeout=600, shell=(os.name == 'nt'))
+    lines = [l for l in r.stdout.splitlines() if l.startswith('FAIL') or l.startswith('TESTS') or l.startswith('tests:')]
+    for l in lines:
+        print('  ' + l)
+    summary = [l for l in lines if l.startswith('TESTS')]
+    ok = bool(summary) and ' 0 failed' in summary[-1]
+    if not summary:
+        print('  the tests did not finish:\n' + (r.stdout + r.stderr)[-1500:])
+    print('  ' + ('passed' if ok else 'FAILED'))
+    return ok
+
+
+def golden_tests(names, update):
+    os.makedirs(GOLDEN, exist_ok=True)
+    os.makedirs(OUT, exist_ok=True)
+    print('== golden pictures' + (' (updating)' if update else ''))
+    all_ok = True
+    for name, (project, env, frame, share_ok, mean_ok) in GOLDEN_CASES.items():
+        if names and name not in names:
+            continue
+        out = os.path.join(OUT, name + '.png')
+        if os.path.exists(out):
+            os.remove(out)
+        r, secs = run_game(project, env, {'ENGINE_SNAPSHOT': out, 'ENGINE_SNAPSHOT_FRAME': str(frame)})
+        if not os.path.exists(out):
+            print('  %-14s FAILED: no picture was written (%s)' % (name, ((r.stdout + r.stderr).strip().splitlines() or ['no output'])[-1][:100]))
+            all_ok = False
+            continue
+        golden = os.path.join(GOLDEN, name + '.png')
+        if update:
+            open(golden, 'wb').write(open(out, 'rb').read())
+            print('  %-14s updated' % name)
+            continue
+        if not os.path.exists(golden):
+            print('  %-14s FAILED: no golden picture yet (python tests/run.py golden --update)' % name)
+            all_ok = False
+            continue
+        try:
+            share, mean, diff = compare(read_png(golden), read_png(out))
+        except AssertionError as err:
+            print('  %-14s FAILED: %s' % (name, err))
+            all_ok = False
+            continue
+        ok = share <= share_ok and mean <= mean_ok
+        print('  %-14s %s  %.2f%% of pixels differ (allowed %.1f%%), mean difference %.2f (allowed %.1f)  [%.0fs]' % (name, 'ok    ' if ok else 'FAILED', share * 100, share_ok * 100, mean, mean_ok, secs))
+        if not ok:
+            all_ok = False
+            w, h, _ = read_png(out)
+            write_png(os.path.join(OUT, name + '_diff.png'), w, h, diff)
+            print('                 see tests/out/%s.png and tests/out/%s_diff.png' % (name, name))
+    return all_ok
+
+
+def perf_tests(update, slack=1.5):
+    print('== frame times (vsync off, average over a few seconds)' + (' (updating)' if update else ''))
+    base = json.load(open(BASELINE)) if os.path.exists(BASELINE) else {}
+    result, all_ok = {}, True
+    for name, (project, env) in PERF_CASES.items():
+        r, secs = run_game(project, env, {'ENGINE_VSYNC': '0', 'ENGINE_STATS': '1', 'ENGINE_AUTOCLOSE': '9', 'MARSHMALLOW_VSYNC': '0'})
+        ms = None
+        for l in (r.stdout + r.stderr).splitlines():
+            if 'ms (' in l and 'fps' in l:
+                try:
+                    ms = float(l.split('ms (')[0].split()[-1])
+                except ValueError:
+                    pass
+        if ms is None:
+            print('  %-14s FAILED: no frame time in the output' % name)
+            all_ok = False
+            continue
+        result[name] = ms
+        if update or name not in base:
+            print('  %-14s %.1f ms' % (name, ms))
+            continue
+        ok = ms <= base[name] * slack
+        print('  %-14s %s  %.1f ms (baseline %.1f, allowed up to %.1f)' % (name, 'ok    ' if ok else 'FAILED', ms, base[name], base[name] * slack))
+        all_ok = all_ok and ok
+    if update or not base:
+        json.dump({**base, **result}, open(BASELINE, 'w'), indent=1)
+        print('  baseline written to tests/perf_baseline.json')
+    return all_ok
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    update = '--update' in sys.argv
+    what = args[0] if args else 'all'
+    names = args[1:]
+    ok = True
+    if what in ('all', 'unit'):
+        ok = unit_tests() and ok
+    if what in ('all', 'golden'):
+        ok = golden_tests(names, update) and ok
+    if what == 'perf':
+        ok = perf_tests(update) and ok
+    print('\nALL PASSED' if ok else '\nSOME FAILED')
+    sys.exit(0 if ok else 1)
+
+
+main()

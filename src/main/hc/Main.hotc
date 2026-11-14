@@ -1262,6 +1262,10 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
 }
 
 fn main() {
+    if EnvM::getenv("MARSHMALLOW_TESTS") != null {
+        run_tests();
+        return;
+    }
     if EnvM::getenv("MARSHMALLOW_STARTER") != null {
         run_starter();
         return;
@@ -1640,7 +1644,9 @@ fn main() {
     var music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
 
     while eng.begin_frame() {
-        let sim_steps = clock.tick();
+        // (a snapshot run steps the simulation evenly, one step a frame, so a picture comes out the same every time)
+        var sim_steps = 0;
+        if snapshot_path != null { sim_steps = clock.advance(1.0f / 60.0f); } else { sim_steps = clock.tick(); }
         eng.stats.begin("input");
         eng.window.clear(0.02f, 0.02f, 0.05f);
 

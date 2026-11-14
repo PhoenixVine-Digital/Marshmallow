@@ -8,6 +8,16 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 ./gradlew run
 ```
 
+## Tests
+
+`python tests/run.py` runs everything and exits 1 if anything fails:
+
+* **Unit tests** (`MARSHMALLOW_TESTS=1 ./gradlew run`, `src/main/hc/Tests.hotc`): about a hundred checks of the animation maths (poses, blending, masks, layers, the animator, foot sync), inverse kinematics, cameras, the voxel world, sound zones and every model loader against the files in `assets/models`. A small window opens for a moment (the loaders need a graphics context).
+* **Golden pictures** (`python tests/run.py golden`): nine demos run with fixed time and compared to `tests/golden/*.png` (the starter, the model viewer, the showcase, the original game's level, block islands, UI demo and pause menu, Harmonic Foundry's factory and its walking character). A failure writes `tests/out/<name>.png` and `tests/out/<name>_diff.png` (differences in red). After a change you meant to make, `python tests/run.py golden --update` takes new pictures. The pictures are from this machine's graphics card: another card may need its own.
+* **Frame times** (`python tests/run.py perf`): the starter, showcase and Foundry with vsync off against `tests/perf_baseline.json` (a run may be up to 1.5 times the baseline); `perf --update` takes a new baseline.
+
+Snapshot runs (`ENGINE_SNAPSHOT`) step time evenly (the engine, the original game's simulation, Foundry's factory clock), so the same picture comes out every run.
+
 ## Models
 
 Blockbench (`.bbmodel`, or its glTF export) for low poly and Blender (glTF / glb) for higher poly: see [MODELS.md](MODELS.md). `MODEL=path MARSHMALLOW_STARTER=1 ./gradlew run` is a viewer for a model file (it turns in the middle of the starter and prints what was loaded).

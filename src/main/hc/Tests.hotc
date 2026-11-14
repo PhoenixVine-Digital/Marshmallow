@@ -1,0 +1,343 @@
+// The engine's own tests: `MARSHMALLOW_TESTS=1 ./gradlew run` (or `python tests/run.py`, which also runs the golden pictures).
+//
+// What they cover: the animation maths (poses, blending, masks, layers, the animator, foot sync), inverse kinematics, the voxel world, cameras, the model
+// loaders (OBJ, glTF, glb, Blockbench: against the files in assets/models), and sound zones. The loader tests need a graphics context to make meshes, so a small
+// window opens for a moment. Every check prints nothing when it passes and `FAIL <name>` when it does not; the last line says how many ran and how many
+// failed, and the exit code is 1 if any failed.
+use model;
+use voxel;
+use terrain;
+use audio;
+
+extern class JSystemTest = "java.lang.System" {
+    static fn exit(code: Int) -> Unit;
+}
+
+pub static TESTS_RUN: Int = 0;
+pub static TESTS_FAILED: Int = 0;
+
+fn check(name: String, ok: Bool) {
+    TESTS_RUN = TESTS_RUN + 1;
+    if !ok {
+        TESTS_FAILED = TESTS_FAILED + 1;
+        print("FAIL {name}");
+    }
+}
+
+fn near(a: Float, b: Float, eps: Float) -> Bool {
+    var d = a - b;
+    if d < 0.0f { d = 0.0f - d; }
+    return d <= eps;
+}
+
+fn tnode(name: String, parent: Int, x: Float, y: Float, z: Float) -> ModelNode {
+    return ModelNode { name: name, parent: parent, has_matrix: false, matrix: Mat4::identity(), tx: x, ty: y, tz: z, rx: 0.0f, ry: 0.0f, rz: 0.0f, rw: 1.0f, sx: 1.0f, sy: 1.0f, sz: 1.0f };
+}
+
+// A model with no meshes and a skeleton: root 0, hip 1 at (0, 2, 0), knee 2 at (0, 1, 0), ankle 3 at (0, 0, 0), and another branch 4 off the root.
+fn test_leg(anims: Vec<ModelAnim>) -> Model {
+    var nodes = Vec<ModelNode> { data: [], len: 0 };
+    nodes.push(tnode("root", 0 - 1, 0.0f, 0.0f, 0.0f));
+    nodes.push(tnode("hip", 0, 0.0f, 2.0f, 0.0f));
+    nodes.push(tnode("knee", 1, 0.0f, 0.0f - 1.0f, 0.0f));
+    nodes.push(tnode("ankle", 2, 0.0f, 0.0f - 1.0f, 0.0f));
+    nodes.push(tnode("other", 0, 1.0f, 0.0f, 0.0f));
+    return Model {
+        parts: Vec<ModelPart> { data: [], len: 0 }, nodes: nodes, anims: anims, skins: Vec<ModelSkin> { data: [], len: 0 }, textured: false, ok: true, triangles: 0,
+        min_x: 0.0f, min_y: 0.0f, min_z: 0.0f, max_x: 0.0f, max_y: 0.0f, max_z: 0.0f, size_x: 0.0f, size_y: 0.0f, size_z: 0.0f,
+    };
+}
+
+// An animation turning `node` about z from 0 to `degrees` over `duration` seconds (linear), with a stride.
+fn turn_anim(name: String, node: Int, degrees: Float, duration: Float, stride: Float) -> ModelAnim {
+    var a = ModelAnim {
+        name: name, duration: duration, stride: stride,
+        ch_node: Vec<Int> { data: [], len: 0 }, ch_path: Vec<Int> { data: [], len: 0 }, ch_interp: Vec<Int> { data: [], len: 0 },
+        ch_t_off: Vec<Int> { data: [], len: 0 }, ch_t_len: Vec<Int> { data: [], len: 0 }, ch_v_off: Vec<Int> { data: [], len: 0 },
+        times: Vec<Float> { data: [], len: 0 }, vals: Vec<Float> { data: [], len: 0 },
+    };
+    a.ch_node.push(node); a.ch_path.push(1); a.ch_interp.push(0);
+    a.ch_t_off.push(0); a.ch_t_len.push(2); a.ch_v_off.push(0);
+    a.times.push(0.0f); a.times.push(duration);
+    let half = degrees * 0.0087266463f;
+    a.vals.push(0.0f); a.vals.push(0.0f); a.vals.push(0.0f); a.vals.push(1.0f);
+    a.vals.push(0.0f); a.vals.push(0.0f); a.vals.push(Math::sin(half as Double) as Float); a.vals.push(Math::cos(half as Double) as Float);
+    return a;
+}
+
+fn tests_animation() {
+    var anims = Vec<ModelAnim> { data: [], len: 0 };
+    anims.push(turn_anim("turn", 1, 90.0f, 1.0f, 2.0f));
+    anims.push(turn_anim("quick", 1, 90.0f, 0.5f, 1.0f));
+    anims.push(turn_anim("flat", 1, 0.0f, 1.0f, 0.0f));
+    let m = test_leg(anims);
+
+    // the rest pose: the ankle at the origin, the hip two up
+    let rest = m.pose(0 - 1, 0.0f);
+    check("rest ankle", near(m.node_position(&rest, 3).y, 0.0f, 0.0001f) && near(m.node_position(&rest, 3).x, 0.0f, 0.0001f));
+    check("rest hip", near(m.node_position(&rest, 1).y, 2.0f, 0.0001f));
+    check("animation by name", m.animation("quick") == 1 && m.animation("nope") == 0 - 1);
+    check("animation length", near(m.animation_length(0), 1.0f, 0.0001f) && m.animation_length(0 - 1) == 0.0f);
+
+    // a linear turn: half way through is half the angle (a turn about z by 45 degrees has sin 0.7071 in matrix cell m10)
+    let half = m.pose(0, 0.5f);
+    check("linear half way", near(half.world.get(1).m10, 0.70710678f, 0.002f) && near(half.world.get(1).m00, 0.70710678f, 0.002f));
+    check("linear start", near(m.pose(0, 0.0f).world.get(1).m10, 0.0f, 0.001f));
+    check("loops", near(m.pose(0, 1.25f).world.get(1).m10, m.pose(0, 0.25f).world.get(1).m10, 0.002f));
+    check("the ankle swings with the hip", m.node_position(&half, 3).x > 0.5f);
+
+    // blending: all of one, all of the other, half
+    // (the animation loops, so "the end" is just before 1 second: at exactly 1 it has started over)
+    let b0 = m.pose_blend(2, 0.0f, 0, 0.99999f, 0.0f);
+    let b1 = m.pose_blend(2, 0.0f, 0, 0.99999f, 1.0f);
+    let bh = m.pose_blend(2, 0.0f, 0, 0.99999f, 0.5f);
+    check("blend 0", near(b0.world.get(1).m10, 0.0f, 0.001f));
+    check("blend 1", near(b1.world.get(1).m10, 1.0f, 0.001f));
+    check("blend half is half the angle", near(bh.world.get(1).m10, 0.70710678f, 0.002f));
+
+    // masks
+    let mask = m.mask_below("knee");
+    check("mask below", mask.get(0) == 0.0f && mask.get(1) == 0.0f && mask.get(2) == 1.0f && mask.get(3) == 1.0f && mask.get(4) == 0.0f);
+    check("mask of a name that is not there is empty", m.mask_below("nobody").get(2) == 0.0f);
+    let both = m.mask_union(&m.mask_below("knee"), &m.mask_below("other"));
+    check("mask union", both.get(2) == 1.0f && both.get(4) == 1.0f && both.get(1) == 0.0f);
+
+    // a layer over the knee and ankle only: it turns the ankle (a node under the mask) but not the hip
+    var anims2 = Vec<ModelAnim> { data: [], len: 0 };
+    var two = turn_anim("both", 1, 90.0f, 1.0f, 0.0f);
+    two.ch_node.push(3); two.ch_path.push(1); two.ch_interp.push(0);
+    two.ch_t_off.push(two.times.length()); two.ch_t_len.push(2); two.ch_v_off.push(two.vals.length());
+    two.times.push(0.0f); two.times.push(1.0f);
+    two.vals.push(0.0f); two.vals.push(0.0f); two.vals.push(0.0f); two.vals.push(1.0f);
+    two.vals.push(0.0f); two.vals.push(0.0f); two.vals.push(0.70710678f); two.vals.push(0.70710678f);
+    anims2.push(two);
+    let m2 = test_leg(anims2);
+    var layer = Layer::new(m2.mask_below("knee"));
+    var layers = Vec<Layer> { data: [], len: 0 };
+    layer.start(0, 0.0f);
+    layer.update(0.5f);
+    layers.push(layer);
+    let base = Animator::new();
+    let lp = m2.pose_layers(&base, &layers);
+    check("layer weight", near(layers.get(0).weight, 1.0f, 0.001f));
+    check("layer leaves the hip alone", near(lp.world.get(1).m10, 0.0f, 0.001f));
+    check("layer turns the masked ankle", near(lp.world.get(3).m10, 0.70710678f, 0.003f));
+    var off = Layer::new(m2.mask_below("knee"));
+    var none = Vec<Layer> { data: [], len: 0 };
+    none.push(off);
+    check("a layer with no weight does nothing", near(m2.pose_layers(&base, &none).world.get(3).m10, 0.0f, 0.001f));
+
+    // the animator: a fade, a no-op repeat, and the number from `trs`
+    var an = Animator::new();
+    an.play(0, 0.2f);
+    check("first play is not a fade", !an.fading());
+    an.update(0.3f);
+    an.play(1, 0.2f);
+    check("a change fades", an.fading());
+    an.update(0.1f);
+    check("still fading", an.fading());
+    an.update(0.15f);
+    check("fade ends", !an.fading());
+    an.play(1, 0.2f);
+    check("playing what is playing is a no-op", !an.fading());
+    // phase matching: 'turn' is 1 s with a stride, 'quick' is 0.5 s: a quarter of the way through one is a quarter of the way through the other
+    var sync = Animator::new();
+    sync.play(0, 0.0f);
+    sync.update(0.25f);
+    sync.play_in(&m, 1, 0.1f);
+    check("phase matched start", near(sync.time, 0.125f, 0.001f));
+    // foot sync: a stride of 2 per 1 s loop at 4 units a second plays at twice normal speed; a cap of 1.5 loops a second limits it
+    var mover = Animator::new();
+    mover.play(0, 0.0f);
+    mover.match_speed(&m, 4.0f, 1.7f);
+    check("match speed", near(mover.speed, 2.0f, 0.001f));
+    mover.max_cadence = 1.5f;
+    mover.match_speed(&m, 4.0f, 1.7f);
+    check("cadence cap", near(mover.speed, 1.5f, 0.001f));
+    mover.play(2, 0.0f);
+    mover.match_speed(&m, 4.0f, 1.7f);
+    check("an animation without a stride plays at normal speed", near(mover.speed, 1.0f, 0.001f));
+}
+
+fn tests_ik() {
+    let m = test_leg(Vec<ModelAnim> { data: [], len: 0 });
+    // a reachable target: the ankle gets there, the bones keep their lengths, the knee bends toward +z
+    var p = m.pose(0 - 1, 0.0f);
+    m.ik_two_bone(&mut p, 1, 2, 3, 0.5f, 0.4f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    let ankle = m.node_position(&p, 3);
+    let knee = m.node_position(&p, 2);
+    let hip = m.node_position(&p, 1);
+    check("ik reaches", near(ankle.x, 0.5f, 0.005f) && near(ankle.y, 0.4f, 0.005f) && near(ankle.z, 0.0f, 0.005f));
+    check("ik keeps the thigh length", near(knee.sub(&hip).length(), 1.0f, 0.005f));
+    check("ik keeps the shin length", near(ankle.sub(&knee).length(), 1.0f, 0.005f));
+    check("ik bends toward the pole", knee.z > 0.2f);
+    // the other way: a pole behind makes it bend backward
+    var q = m.pose(0 - 1, 0.0f);
+    m.ik_two_bone(&mut q, 1, 2, 3, 0.5f, 0.4f, 0.0f, 0.0f, 1.0f, 0.0f - 1.0f, 1.0f);
+    check("ik bends the other way", m.node_position(&q, 2).z < 0.0f - 0.2f);
+    // out of reach: the leg straightens toward the target
+    var r = m.pose(0 - 1, 0.0f);
+    m.ik_two_bone(&mut r, 1, 2, 3, 0.0f, 0.0f - 3.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+    check("ik stretches straight", near(m.node_position(&r, 3).sub(&m.node_position(&r, 1)).length(), 2.0f, 0.01f));
+    // weight 0 changes nothing, weight a half goes half way
+    var z = m.pose(0 - 1, 0.0f);
+    m.ik_two_bone(&mut z, 1, 2, 3, 0.5f, 0.4f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f);
+    check("ik weight 0", near(m.node_position(&z, 3).y, 0.0f, 0.001f) && near(m.node_position(&z, 3).x, 0.0f, 0.001f));
+    var h = m.pose(0 - 1, 0.0f);
+    m.ik_two_bone(&mut h, 1, 2, 3, 0.5f, 0.4f, 0.0f, 0.0f, 1.0f, 1.0f, 0.5f);
+    check("ik weight half", near(m.node_position(&h, 3).x, 0.25f, 0.01f));
+    // the other branch is untouched
+    check("ik leaves other nodes alone", near(m.node_position(&p, 4).x, 1.0f, 0.0001f) && near(m.node_position(&p, 4).y, 0.0f, 0.0001f));
+    // the rotation between two directions
+    let rot = model_rotation_between(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }, &Vec3 { x: 1.0f, y: 0.0f, z: 0.0f });
+    check("rotation between up and right", near(rot.m00 * 0.0f + rot.m01 * 1.0f, 1.0f, 0.001f));
+    let flip = model_rotation_between(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }, &Vec3 { x: 0.0f, y: 0.0f - 1.0f, z: 0.0f });
+    check("rotation between opposites", near(flip.m11, 0.0f - 1.0f, 0.001f));
+}
+
+fn tests_camera() {
+    let cam = Camera3::look(0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f);
+    let centre = cam.ray(800.0f, 600.0f, 400.0f, 300.0f);
+    check("centre ray points forward", near(centre.dz, 0.0f - 1.0f, 0.001f) && near(centre.dx, 0.0f, 0.001f) && near(centre.dy, 0.0f, 0.001f));
+    let right = cam.ray(800.0f, 600.0f, 800.0f, 300.0f);
+    check("right edge ray points right", right.dx > 0.1f && near(right.dy, 0.0f, 0.001f));
+    let top = cam.ray(800.0f, 600.0f, 400.0f, 0.0f);
+    check("top edge ray points up", top.dy > 0.1f);
+    let orbit = Camera3::orbit(1.0f, 2.0f, 3.0f, 0.0f, 0.0f, 5.0f);
+    check("orbit sits the distance away", near(orbit.eye().sub(&Vec3 { x: 1.0f, y: 2.0f, z: 3.0f }).length(), 5.0f, 0.001f));
+}
+
+fn tests_voxel() {
+    var w = voxel_world_new(777, 2);
+    // (changes are made to columns that are loaded: load the ones round the middle)
+    w.update(0.0f, 0.0f, 100000, 100000);
+    var w2 = voxel_world_new(777, 2);
+    var other = voxel_world_new(778, 2);
+    check("voxel world is the same for the same seed", w.get(5, 20, 7) == w2.get(5, 20, 7) && w.get(40, 28, 3) == w2.get(40, 28, 3));
+    var differ = false;
+    var x = 0;
+    while x < 60 { if w.get(x, 28, 5) != other.get(x, 28, 5) { differ = true; } x = x + 1; }
+    check("a different seed is a different world", differ);
+    // set and get
+    w.set(3, 50, 3, 3);
+    check("set then get", w.get(3, 50, 3) == 3 && w.is_solid(3, 50, 3));
+    w.set(3, 50, 3, 0);
+    check("break", w.get(3, 50, 3) == 0 && !w.is_solid(3, 50, 3));
+    // a ray straight down hits the top of the highest block of an island column
+    let isle = terrain_island_params(777, 0, 0);
+    let cx = isle.get(0) as Int;
+    let cz = isle.get(2) as Int;
+    let top = w.surface_y(cx, cz);
+    check("the first island has ground", top > 0);
+    let hit = w.raycast((cx as Float) + 0.5f, 60.0f, (cz as Float) + 0.5f, 0.0f, 0.0f - 1.0f, 0.0f, 80.0f);
+    check("a ray down finds the surface", hit.hit && hit.y == top - 1 && hit.ny == 1);
+    // water is not solid and the sea has some
+    var water = 0;
+    var wx = 0;
+    while wx < 48 {
+        var wz = 0;
+        while wz < 48 {
+            if w.get(wx, 5, wz) == 11 { water = water + 1; }
+            wz = wz + 1;
+        }
+        wx = wx + 1;
+    }
+    check("there is sea", water > 100);
+    check("water is not solid", !w.is_solid(0, 0, 0) || w.get(0, 0, 0) != 11);
+    // biomes cover only the three kinds, and trees and ore exist somewhere
+    var kinds = [0; 3];
+    var bx = 0;
+    while bx < 200 { kinds[voxel_biome(bx * 7, bx * 3, 777)] = 1; bx = bx + 1; }
+    check("all three biomes occur", kinds[0] + kinds[1] + kinds[2] == 3);
+    check("block names", voxel_block_name(11) == "water" && voxel_block_name(5) == "resonite");
+}
+
+fn tests_audio() {
+    let zone = Zone { x: 10.0f, y: 5.0f, z: 10.0f, hx: 8.0f, hy: 4.0f, hz: 8.0f, fade: 6.0f, bus: 2, active: true, gain: 0.0f };
+    check("zone full inside", zone.gain_for(10.0f, 5.0f, 10.0f) == 1.0f);
+    check("zone fades outside", zone.gain_for(20.0f, 5.0f, 10.0f) < 1.0f && zone.gain_for(20.0f, 5.0f, 10.0f) > 0.0f);
+    check("zone silent far away", zone.gain_for(100.0f, 5.0f, 100.0f) == 0.0f);
+    check("zone contains", zone.contains(12.0f, 5.0f, 10.0f) && !zone.contains(30.0f, 5.0f, 10.0f));
+}
+
+fn expect_model(name: String, path: String, triangles: Int, parts: Int, textured: Bool) -> Model {
+    let m = model_load(path);
+    check("{name} loads", m.ok);
+    check("{name} triangles", m.triangles == triangles);
+    check("{name} parts", m.parts.length() == parts);
+    check("{name} textured", m.textured == textured);
+    return m;
+}
+
+fn tests_loaders() {
+    // OBJ
+    let crate = expect_model("crate.obj", "assets/models/crate.obj", 12, 1, true);
+    check("crate is a box", near(crate.size_x, 1.0f, 0.01f) && near(crate.size_y, 1.0f, 0.01f) && near(crate.size_z, 1.0f, 0.01f));
+    expect_model("tree.obj", "assets/models/tree.obj", 68, 1, false);
+    expect_model("crystal.obj", "assets/models/crystal.obj", 24, 1, false);
+    expect_model("vase.obj", "assets/models/vase.obj", 1736, 1, true);
+    // glTF and glb: the same lantern, a file and a single file
+    let lantern = expect_model("lantern.gltf", "assets/models/lantern.gltf", 48, 4, true);
+    let lantern_glb = expect_model("lantern.glb", "assets/models/lantern.glb", 48, 4, true);
+    check("the two lanterns agree", near(lantern.size_y, lantern_glb.size_y, 0.001f) && near(lantern.size_y, 2.38f, 0.01f));
+    // animation and skins
+    let windmill = model_load("assets/models/windmill.gltf");
+    check("windmill loads", windmill.ok && windmill.anims.length() == 1 && near(windmill.animation_length(0), 4.0f, 0.001f) && windmill.skins.length() == 0);
+    let tentacle = model_load("assets/models/tentacle.glb");
+    check("tentacle skin", tentacle.ok && tentacle.skins.length() == 1 && tentacle.skins.get(0).joints.length() == 3 && tentacle.anims.length() == 1);
+    check("a skinned part knows its skin", tentacle.parts.get(0).skin == 0);
+    // the puppet: 12 nodes (7 joints, 2 knees, 2 ankles, the mesh), seven animations, strides on the walk and run
+    let puppet = model_load("assets/models/puppet.glb");
+    check("puppet loads", puppet.ok && puppet.nodes.length() == 12 && puppet.anims.length() == 7 && puppet.skins.length() == 1);
+    check("puppet animations by name", puppet.animation("walk") >= 0 && puppet.animation("run") >= 0 && puppet.animation("idle") >= 0 && puppet.animation("wave") >= 0
+        && puppet.animation("jump") >= 0 && puppet.animation("dig") >= 0 && puppet.animation("place") >= 0);
+    check("puppet strides", puppet.anims.get(puppet.animation("walk")).stride > 1.0f && puppet.anims.get(puppet.animation("run")).stride > puppet.anims.get(puppet.animation("walk")).stride
+        && puppet.anims.get(puppet.animation("idle")).stride == 0.0f);
+    check("puppet height", near(puppet.size_y, 2.14f, 0.03f));
+    check("puppet node names", puppet.node("knee left") == 7 && puppet.node("ankle right") == 10 && puppet.node("arm right") == 4);
+    // the walk: a foot swings forward and back, the planted foot sweeps back at the stride's speed
+    let walk = puppet.animation("walk");
+    let p0 = puppet.pose(walk, 0.0f);
+    let p5 = puppet.pose(walk, 0.5f);
+    check("walk swings the feet", puppet.node_position(&p0, 9).z != puppet.node_position(&p5, 9).z);
+    check("walk is symmetrical", near(puppet.node_position(&p0, 9).z, puppet.node_position(&p5, 10).z, 0.02f));
+    // the puppet's foot sync at game speed: strides a second in a sensible range
+    var mover = Animator::new();
+    mover.play(walk, 0.0f);
+    mover.match_speed(&puppet, 6.0f, 1.7f);
+    let cadence = mover.speed / puppet.animation_length(walk);
+    check("walking cadence is sensible", cadence > 1.5f && cadence < 3.5f);
+    // Blockbench
+    let robot = expect_model("robot.bbmodel", "assets/models/robot.bbmodel", 120, 7, true);
+    check("robot nodes", robot.nodes.length() == 8 && robot.node("head") >= 0 && robot.node("antenna") >= 0);
+    check("robot size", near(robot.size_y, 2.0625f, 0.01f));
+    // models that are not there, and the empty model
+    check("a missing file is not ok", !model_load("assets/models/none.glb").ok && !model_load("assets/models/none.obj").ok && !model_load("assets/models/none.bbmodel").ok);
+    check("model_empty", !model_empty().ok && model_empty().triangles == 0);
+}
+
+// Runs every test; exits with 1 if any failed.
+pub fn run_tests() {
+    if !GLFW::glfwInit() {
+        print("FAIL could not start GLFW");
+        JSystemTest::exit(1);
+        return;
+    }
+    // a small window, only so there is a graphics context for the loaders to make meshes with
+    let window = Window::new(64, 64, "tests");
+    print("tests: animation");
+    tests_animation();
+    print("tests: inverse kinematics");
+    tests_ik();
+    print("tests: cameras");
+    tests_camera();
+    print("tests: voxel world");
+    tests_voxel();
+    print("tests: audio zones");
+    tests_audio();
+    print("tests: model loaders");
+    tests_loaders();
+    window.close();
+    print("TESTS: {TESTS_RUN} run, {TESTS_FAILED} failed");
+    if TESTS_FAILED > 0 { JSystemTest::exit(1); }
+}

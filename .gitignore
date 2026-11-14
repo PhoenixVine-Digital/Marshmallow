@@ -6,3 +6,5 @@ out/
 .intellijPlatform/
 controls.json
 saves/
+
+tests/out/
