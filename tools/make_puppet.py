@@ -11,9 +11,16 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets', '
 # the length of the legs (a person's are close to half their height: this puppet's were 0.8 of 1.98, which at game speeds made the legs cycle too fast)
 LEG = 0.95
 # joints: name, parent, position in the rest pose (in the model's space)
+# The legs have a knee and an ankle: thigh and shin are separate bones, so inverse kinematics can bend them to reach the ground. The two ankle nodes (the last
+# two) are not in the skin: they are only marks of where a foot is, for the kinematics.
+KNEE = LEG / 2
+ANKLE = 0.05
 JOINTS = [('hips', -1, (0.0, LEG, 0.0)), ('spine', 0, (0.0, LEG, 0.0)), ('head', 1, (0.0, LEG + 0.7, 0.0)), ('arm left', 1, (-0.4, LEG + 0.6, 0.0)),
-          ('arm right', 1, (0.4, LEG + 0.6, 0.0)), ('leg left', 0, (-0.15, LEG, 0.0)), ('leg right', 0, (0.15, LEG, 0.0))]
-HIPS, SPINE, HEAD, ARM_L, ARM_R, LEG_L, LEG_R = range(7)
+          ('arm right', 1, (0.4, LEG + 0.6, 0.0)), ('leg left', 0, (-0.15, LEG, 0.0)), ('leg right', 0, (0.15, LEG, 0.0)),
+          ('knee left', 5, (-0.15, KNEE, 0.0)), ('knee right', 6, (0.15, KNEE, 0.0)),
+          ('ankle left', 7, (-0.15, ANKLE, 0.0)), ('ankle right', 8, (0.15, ANKLE, 0.0))]
+HIPS, SPINE, HEAD, ARM_L, ARM_R, LEG_L, LEG_R, KNEE_L, KNEE_R, ANKLE_L, ANKLE_R = range(11)
+SKINNED = 9   # the joints that move the mesh: the first nine
 
 # body parts: material, joint, centre, size
 SKIN, SHIRT, PANTS, INK = range(4)
@@ -23,7 +30,10 @@ PARTS = [
     (SHIRT, SPINE, (0.0, LEG + 0.35, 0.0), (0.6, 0.7, 0.3)),
     (SHIRT, ARM_L, (-0.4, LEG + 0.275, 0.0), (0.18, 0.65, 0.2)), (SHIRT, ARM_R, (0.4, LEG + 0.275, 0.0), (0.18, 0.65, 0.2)),
     (SKIN, ARM_L, (-0.4, LEG - 0.08, 0.0), (0.16, 0.12, 0.18)), (SKIN, ARM_R, (0.4, LEG - 0.08, 0.0), (0.16, 0.12, 0.18)),
-    (PANTS, LEG_L, (-0.15, LEG / 2, 0.0), (0.22, LEG, 0.24)), (PANTS, LEG_R, (0.15, LEG / 2, 0.0), (0.22, LEG, 0.24)),
+    # thighs hang on the hip joints, shins and feet on the knees
+    (PANTS, LEG_L, (-0.15, (LEG + KNEE) / 2, 0.0), (0.22, LEG - KNEE, 0.24)), (PANTS, LEG_R, (0.15, (LEG + KNEE) / 2, 0.0), (0.22, LEG - KNEE, 0.24)),
+    (PANTS, KNEE_L, (-0.15, (KNEE + 0.1) / 2, 0.0), (0.2, KNEE - 0.1, 0.22)), (PANTS, KNEE_R, (0.15, (KNEE + 0.1) / 2, 0.0), (0.2, KNEE - 0.1, 0.22)),
+    (INK, KNEE_L, (-0.15, ANKLE, 0.07), (0.2, 0.1, 0.34)), (INK, KNEE_R, (0.15, ANKLE, 0.07), (0.2, 0.1, 0.34)),
 ]
 COLORS = {SKIN: [0.95, 0.78, 0.64, 1.0], SHIRT: [0.49, 0.34, 0.75, 1.0], PANTS: [0.30, 0.38, 0.50, 1.0], INK: [0.15, 0.11, 0.20, 1.0]}
 NAMES = {SKIN: 'skin', SHIRT: 'shirt', PANTS: 'pants', INK: 'ink'}
@@ -92,8 +102,8 @@ def main():
         a_idx = b.acc(struct.pack('<%dH' % len(idx), *idx), 5123, len(idx), 'SCALAR', None, 34963)
         prims.append({'attributes': {'POSITION': a_pos, 'NORMAL': a_nrm, 'JOINTS_0': a_jnt, 'WEIGHTS_0': a_wgt}, 'indices': a_idx, 'material': material})
     # the matrices that undo the rest shape: a joint at p moves everything by -p (column by column)
-    ibm = b''.join(struct.pack('<16f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -p[0], -p[1], -p[2], 1) for _, _, p in JOINTS)
-    a_ibm = b.acc(ibm, 5126, len(JOINTS), 'MAT4')
+    ibm = b''.join(struct.pack('<16f', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -p[0], -p[1], -p[2], 1) for _, _, p in JOINTS[:SKINNED])
+    a_ibm = b.acc(ibm, 5126, SKINNED, 'MAT4')
 
     nodes = []
     for name, parent, p in JOINTS:
@@ -121,29 +131,35 @@ def main():
     swing = [45, 0, -45, 0, 45]
     track(LEG_L, 'rotation', t5, [quat_x(a) for a in swing], 'VEC4')
     track(LEG_R, 'rotation', t5, [quat_x(-a) for a in swing], 'VEC4')
+    track(KNEE_L, 'rotation', t5, [quat_x(a) for a in (0, 62, 0, 0, 0)], 'VEC4')
+    track(KNEE_R, 'rotation', t5, [quat_x(a) for a in (0, 0, 0, 62, 0)], 'VEC4')
     track(ARM_L, 'rotation', t5, [quat_x(-a * 0.9) for a in swing], 'VEC4')
     track(ARM_R, 'rotation', t5, [quat_x(a * 0.9) for a in swing], 'VEC4')
     track(HIPS, 'translation', t5, [(0.0, LEG + h, 0.0) for h in (0.0, 0.05, 0.0, 0.05, 0.0)], 'VEC3')
     track(SPINE, 'rotation', t5, [quat_x(a) for a in (4, 4, 4, 4, 4)], 'VEC4')
-    # the stride: the legs are LEG long and swing 45 degrees each way (65 for the run) in four quarter-cycles, so a foot moves back through the stance at 4 * LEG * 45 degrees a
+    # the stride: the legs are LEG - ANKLE long (hip to ankle) and swing 45 degrees each way (65 for the run) in four quarter-cycles, so a foot moves back through the stance at 4 * LEG * 45 degrees a
     # loop: that distance (in the model's units) is what a loop covers when the feet stay planted
-    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * LEG * math.radians(45), 4)}})
+    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * (LEG - ANKLE) * math.radians(45), 4)}})
     # run: a quicker, wider stride, 0.6 seconds, leaning forward
     samplers, channels = [], []
     tr = [0.0, 0.15, 0.3, 0.45, 0.6]
     swing = [65, 0, -65, 0, 65]
     track(LEG_L, 'rotation', tr, [quat_x(a) for a in swing], 'VEC4')
     track(LEG_R, 'rotation', tr, [quat_x(-a) for a in swing], 'VEC4')
+    track(KNEE_L, 'rotation', tr, [quat_x(a) for a in (0, 85, 0, 0, 0)], 'VEC4')
+    track(KNEE_R, 'rotation', tr, [quat_x(a) for a in (0, 0, 0, 85, 0)], 'VEC4')
     track(ARM_L, 'rotation', tr, [quat_x(-a * 1.1) for a in swing], 'VEC4')
     track(ARM_R, 'rotation', tr, [quat_x(a * 1.1) for a in swing], 'VEC4')
     track(HIPS, 'translation', tr, [(0.0, LEG + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
-    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * LEG * math.radians(65), 4)}})
+    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * (LEG - ANKLE) * math.radians(65), 4)}})
     # jump: the pose in the air, arms thrown up and legs apart, a little flutter, looping over 0.8 seconds
     samplers, channels = [], []
     tj = [0.0, 0.4, 0.8]
     track(LEG_L, 'rotation', tj, [quat_x(a) for a in (28, 14, 28)], 'VEC4')
     track(LEG_R, 'rotation', tj, [quat_x(a) for a in (-22, -10, -22)], 'VEC4')
+    track(KNEE_L, 'rotation', tj, [quat_x(a) for a in (35, 55, 35)], 'VEC4')
+    track(KNEE_R, 'rotation', tj, [quat_x(a) for a in (50, 30, 50)], 'VEC4')
     track(ARM_L, 'rotation', tj, [quat_z(-a) for a in (125, 140, 125)], 'VEC4')
     track(ARM_R, 'rotation', tj, [quat_z(a) for a in (125, 140, 125)], 'VEC4')
     track(HIPS, 'translation', tj, [(0.0, LEG, 0.0), (0.0, LEG + 0.03, 0.0), (0.0, LEG, 0.0)], 'VEC3')
@@ -180,7 +196,7 @@ def main():
         'scene': 0, 'scenes': [{'nodes': [0, mesh_node]}],
         'nodes': nodes, 'meshes': [{'name': 'puppet', 'primitives': prims}],
         'materials': [{'name': NAMES[k], 'pbrMetallicRoughness': {'baseColorFactor': COLORS[k]}} for k in (SKIN, SHIRT, PANTS, INK)],
-        'skins': [{'joints': list(range(len(JOINTS))), 'inverseBindMatrices': a_ibm, 'skeleton': 0}],
+        'skins': [{'joints': list(range(SKINNED)), 'inverseBindMatrices': a_ibm, 'skeleton': 0}],
         'animations': animations,
         'accessors': b.accessors, 'bufferViews': b.views, 'buffers': [{'byteLength': len(b.data)}],
     }
