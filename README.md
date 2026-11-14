@@ -8,9 +8,14 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 ./gradlew run
 ```
 
-## Engine showcase
+## The engine shell
 
-`MARSHMALLOW_SHOWCASE=1 ./gradlew run` runs one scene using the 3D and 2D sides together and timing each part: the block world drawn only where the camera looks, 3D particles, post effects (fog, ink outlines, vignette, grain, big pixels: keys 1 to 5), an instanced 2D sprite layer (`MARSHMALLOW_SPRITES=n`, Up / Down) and a 2D particle trail. `MARSHMALLOW_VSYNC=0` turns vsync off for measuring. See `src/main/hc/Showcase.hotc`.
+New games start from `use engine;` (the stdlib `engine` topic): one `Engine` object owns the window, input, frame timing, a 3D camera with lit drawing and post effects, a 2D sprite batch and text, and gives every game the same test hooks (`ENGINE_VSYNC=0`, `ENGINE_AUTOCLOSE=s`, `ENGINE_SNAPSHOT=file.png`, `ENGINE_POST=off`, `ENGINE_STATS=1`).
+
+- **Starter** (`MARSHMALLOW_STARTER=1 ./gradlew run`, `src/main/hc/Starter.hotc`): the smallest whole game on the shell, about 90 lines: walk a box, collect coins, sparks on pickup. Copy it to begin a game.
+- **Showcase** (`MARSHMALLOW_SHOWCASE=1 ./gradlew run`, `src/main/hc/Showcase.hotc`): the block world drawn only where the camera looks, 3D particles, post effects (fog, ink outlines, vignette, grain, big pixels: keys 1 to 5), an instanced 2D sprite layer (`MARSHMALLOW_SPRITES=n`, Up / Down) and a 2D particle trail, each part timed on screen.
+
+The original game below (levels, block islands) predates the shell and still runs its own loop with the `MARSHMALLOW_*` hooks.
 
 ## Controls
 

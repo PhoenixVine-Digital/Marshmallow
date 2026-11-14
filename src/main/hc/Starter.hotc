@@ -1,0 +1,91 @@
+// The starter: the smallest whole game on the engine shell (`use engine;`). `MARSHMALLOW_STARTER=1 ./gradlew run`.
+//
+// Walk a box round a floor (W A S D or the arrows), pick up the coins; each pickup throws sparks. It is here to be copied: everything a game needs from the
+// engine is used once -- the frame loop, input, a 3D camera and lit boxes, particles, post effects, the 2D layer and text.
+use engine;
+use particles;
+
+pub fn run_starter() {
+    var eng = Engine::start("Marshmallow starter", 1280, 720);
+    // the look: a light haze, ink outlines, darker corners, a little paper grain
+    eng.fx.fog_density = 0.012f;
+    eng.fx.fog_start = 14.0f;
+    eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
+    eng.fx.outline = 0.8f;
+    eng.fx.outline_width = 1.5f;
+    eng.fx.vignette = 0.5f;
+    eng.fx.grain = 0.04f;
+
+    let dot = sprite_dot_texture(32);
+    var sparks = Particles::new(2000);
+    sparks.gravity_y = -9.0f;
+
+    var px = 0.0f;
+    var pz = 0.0f;
+    var score = 0;
+    // eight coins in a ring; a taken coin comes back somewhere else
+    var coin_x = [0.0f; 8];
+    var coin_z = [0.0f; 8];
+    var c = 0;
+    while c < 8 {
+        coin_x[c] = (Math::cos(((c as Float) * 0.785f) as Double) as Float) * 6.0f;
+        coin_z[c] = (Math::sin(((c as Float) * 0.785f) as Double) as Float) * 6.0f;
+        c = c + 1;
+    }
+
+    while eng.begin_frame() {
+        if eng.key_down(256) { eng.quit(); }
+        var mx = 0.0f;
+        var mz = 0.0f;
+        if eng.key_down(87) || eng.key_down(265) { mz = mz - 1.0f; }
+        if eng.key_down(83) || eng.key_down(264) { mz = mz + 1.0f; }
+        if eng.key_down(65) || eng.key_down(263) { mx = mx - 1.0f; }
+        if eng.key_down(68) || eng.key_down(262) { mx = mx + 1.0f; }
+        // (a snapshot run walks by itself, so the picture shows a pickup)
+        if eng.snapshot_path != null { mx = 1.0f; }
+        px = px + mx * 6.0f * eng.dt;
+        pz = pz + mz * 6.0f * eng.dt;
+        if px > 9.0f { px = 9.0f; }
+        if px < -9.0f { px = -9.0f; }
+        if pz > 9.0f { pz = 9.0f; }
+        if pz < -9.0f { pz = -9.0f; }
+
+        c = 0;
+        while c < 8 {
+            let dx = coin_x[c] - px;
+            let dz = coin_z[c] - pz;
+            if dx * dx + dz * dz < 0.8f {
+                score = score + 1;
+                sparks.burst(60, coin_x[c], 0.8f, coin_z[c], 2.0f, 6.0f, 0.4f, 1.0f, 0.3f, 0.02f, 1.0f, 0.85f, 0.3f, 1.0f, 1.0f, 0.4f, 0.2f, 0.0f);
+                coin_x[c] = (sparks.random() - 0.5f) * 16.0f;
+                coin_z[c] = (sparks.random() - 0.5f) * 16.0f;
+            }
+            c = c + 1;
+        }
+        sparks.update(eng.dt);
+
+        // ---- 3D ----
+        let cam = Camera3::look(px * 0.5f, 11.0f, pz * 0.5f + 13.0f, px * 0.5f, 0.0f, pz * 0.5f);
+        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+        eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
+        eng.draw_box(px, 0.5f, pz, 0.4f, 0.5f, 0.4f, 0.49f, 0.34f, 0.75f);
+        c = 0;
+        while c < 8 {
+            let bob = (Math::sin((eng.time * 3.0f + (c as Float)) as Double) as Float) * 0.12f;
+            eng.draw_box(coin_x[c], 0.7f + bob, coin_z[c], 0.22f, 0.22f, 0.22f, 0.96f, 0.76f, 0.24f);
+            c = c + 1;
+        }
+        sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
+        eng.end_3d();
+
+        // ---- 2D ----
+        eng.begin_2d();
+        eng.batch.rect(10.0f, 10.0f, 330.0f, 62.0f, 0.97f, 0.95f, 0.90f, 0.9f);
+        eng.batch.line(10.0f, 72.0f, 340.0f, 72.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
+        eng.end_2d();
+        eng.text("coins {score}", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{eng.fps()} fps   W A S D to walk, Esc quits", 20.0f, 42.0f, 0.36f, 0.22f, 0.62f);
+        eng.end_frame();
+    }
+    eng.stop();
+}

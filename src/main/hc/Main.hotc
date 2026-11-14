@@ -1308,6 +1308,10 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
 }
 
 fn main() {
+    if EnvM::getenv("MARSHMALLOW_STARTER") != null {
+        run_starter();
+        return;
+    }
     if EnvM::getenv("MARSHMALLOW_SHOWCASE") != null {
         run_showcase();
         return;

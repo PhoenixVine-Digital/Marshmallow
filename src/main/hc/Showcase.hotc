@@ -1,24 +1,21 @@
-// The engine showcase: `MARSHMALLOW_SHOWCASE=1 ./gradlew run`.
+// The engine showcase: `MARSHMALLOW_SHOWCASE=1 ./gradlew run`. Built on the engine shell (`use engine;`).
 //
 // One scene that uses the 3D and the 2D side of the engine together, and measures them:
-//   - an endless block world (stdlib `voxel`), drawn only where the camera looks, into a render target
+//   - an endless block world (stdlib `voxel`), drawn only where the camera looks, with its own shader
 //   - 3D particles in that world (`particles`): a fountain of sparks and drifting motes
-//   - post effects over the 3D picture (`postfx`): distance fog, ink outlines, a vignette, paper grain, big pixels
-//   - a 2D layer over it (`sprite`): spinning sprites cut from one atlas in one draw call (try MARSHMALLOW_SPRITES=20000), and a 2D particle trail
-//   - text (`text`) with the frame time and what each part cost
+//   - post effects over the 3D picture (`postfx`, through `eng.fx`): distance fog, ink outlines, a vignette, paper grain, big pixels
+//   - a 2D layer over it (`sprite`, through `eng.batch`): spinning sprites cut from one atlas in one draw call (try MARSHMALLOW_SPRITES=20000), and a 2D
+//     particle trail
+//   - text with the frame time and what each part cost
 //
 // Keys: 1 fog, 2 outlines, 3 vignette, 4 grain, 5 big pixels, 6 sprites on/off, Up / Down more / fewer sprites, Esc quits.
-// Hooks: MARSHMALLOW_SPRITES=n (400), MARSHMALLOW_VSYNC=0, MARSHMALLOW_AUTOCLOSE=s, MARSHMALLOW_SNAPSHOT=file.png (frame MARSHMALLOW_SNAPSHOT_FRAME, 90),
-// MARSHMALLOW_FX=off (start with every effect off).
-
-use sprite;
+// Hooks: MARSHMALLOW_SPRITES=n (400), MARSHMALLOW_FX=off (start with every effect off), and the engine's own: ENGINE_VSYNC=0, ENGINE_AUTOCLOSE=s,
+// ENGINE_SNAPSHOT=file.png (frame ENGINE_SNAPSHOT_FRAME), ENGINE_STATS=1.
+use engine;
 use particles;
-use postfx;
 
 extern class EnvShow = "java.lang.System" {
     static fn getenv(name: String) -> String;
-    static fn nanoTime() -> Long;
-    static fn currentTimeMillis() -> Long;
 }
 
 extern class JIntegerShow = "java.lang.Integer" {
@@ -34,6 +31,30 @@ struct Swarm {
     vy: [Float],
     rot: [Float],
     kind: [Int],
+}
+
+fn swarm_new(max: Int, w: Float, h: Float) -> Swarm {
+    var x = [0.0f; max];
+    var y = [0.0f; max];
+    var vx = [0.0f; max];
+    var vy = [0.0f; max];
+    var kind = [0; max];
+    var rnd = 99;
+    var i = 0;
+    while i < max {
+        rnd = rnd * 1103515245 + 12345;
+        x[i] = (((rnd >> 8) & 65535) as Float) / 65536.0f * w;
+        rnd = rnd * 1103515245 + 12345;
+        y[i] = (((rnd >> 8) & 65535) as Float) / 65536.0f * h;
+        rnd = rnd * 1103515245 + 12345;
+        vx[i] = ((((rnd >> 8) & 65535) as Float) / 65536.0f - 0.5f) * 240.0f;
+        rnd = rnd * 1103515245 + 12345;
+        vy[i] = ((((rnd >> 8) & 65535) as Float) / 65536.0f - 0.5f) * 240.0f;
+        rnd = rnd * 1103515245 + 12345;
+        kind[i] = ((rnd >> 8) & 65535) % 30;
+        i = i + 1;
+    }
+    return Swarm { x: x, y: y, vx: vx, vy: vy, rot: [0.0f; max], kind: kind };
 }
 
 impl Swarm {
@@ -67,17 +88,11 @@ impl Swarm {
 }
 
 pub fn run_showcase() {
-    if !GLFW::glfwInit() {
-        print("could not start GLFW");
-        return;
-    }
-    let win_w = 1280;
-    let win_h = 720;
-    let window = Window::new(win_w, win_h, "Marshmallow engine showcase");
-    if EnvShow::getenv("MARSHMALLOW_VSYNC") != null { GLFW::glfwSwapInterval(0); }
-    var input = Input::new();
-    let text = TextRenderer::new(16, win_w, win_h);
-    var stats = FrameStats::new(240);
+    var eng = Engine::start("Marshmallow engine showcase", 1280, 720);
+    let w = eng.width as Float;
+    let h = eng.height as Float;
+    eng.light_color = Vec3 { x: 0.88f, y: 0.85f, z: 0.80f };
+    eng.ambient = Vec3 { x: 0.34f, y: 0.31f, z: 0.44f };
 
     // the 3D world
     let seed = 1234;
@@ -92,11 +107,6 @@ pub fn run_showcase() {
     atlas.set_nearest();
     print("showcase: world of {made} columns and meshes, {world.triangle_count()} triangles in {world.piece_count()} pieces");
 
-    // post effects
-    let target = RenderTarget::new(win_w, win_h);
-    var fx = PostFx::new();
-    fx.near = 0.1f;
-    fx.far = 400.0f;
     var fog_on = true;
     var outline_on = true;
     var vignette_on = true;
@@ -105,6 +115,9 @@ pub fn run_showcase() {
     if EnvShow::getenv("MARSHMALLOW_FX") != null {
         fog_on = false; outline_on = false; vignette_on = false; grain_on = false;
     }
+    eng.fx.fog_start = 18.0f;
+    eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f;
+    eng.fx.outline_width = 1.5f;
 
     // particles in the world: sparks (additive) and motes (plain)
     let dot = sprite_dot_texture(32);
@@ -116,175 +129,107 @@ pub fn run_showcase() {
     motes.drag = 0.6f;
 
     // the 2D layer
-    var batch = SpriteBatch::new(20000);
     var sprite_count = 400;
     let sprites_text = EnvShow::getenv("MARSHMALLOW_SPRITES");
     if sprites_text != null { sprite_count = JIntegerShow::parseInt(sprites_text); }
     let sprite_max = 100000;
-    var sx = [0.0f; sprite_max];
-    var sy = [0.0f; sprite_max];
-    var svx = [0.0f; sprite_max];
-    var svy = [0.0f; sprite_max];
-    var srot = [0.0f; sprite_max];
-    var skind = [0; sprite_max];
-    var rnd = 99;
-    var i = 0;
-    while i < sprite_max {
-        rnd = rnd * 1103515245 + 12345;
-        sx[i] = (((rnd >> 8) & 65535) as Float) / 65536.0f * (win_w as Float);
-        rnd = rnd * 1103515245 + 12345;
-        sy[i] = (((rnd >> 8) & 65535) as Float) / 65536.0f * (win_h as Float);
-        rnd = rnd * 1103515245 + 12345;
-        svx[i] = ((((rnd >> 8) & 65535) as Float) / 65536.0f - 0.5f) * 240.0f;
-        rnd = rnd * 1103515245 + 12345;
-        svy[i] = ((((rnd >> 8) & 65535) as Float) / 65536.0f - 0.5f) * 240.0f;
-        rnd = rnd * 1103515245 + 12345;
-        skind[i] = ((rnd >> 8) & 65535) % 30;
-        i = i + 1;
-    }
-    var swarm = Swarm { x: sx, y: sy, vx: svx, vy: svy, rot: srot, kind: skind };
+    var swarm = swarm_new(sprite_max, w, h);
     var trail = Particles::new(3000);
     trail.gravity_y = 60.0f;
     trail.drag = 0.8f;
     var sprites_on = true;
-
-    let snapshot_path = EnvShow::getenv("MARSHMALLOW_SNAPSHOT");
-    var snapshot_frame = 90;
-    let snapshot_frame_text = EnvShow::getenv("MARSHMALLOW_SNAPSHOT_FRAME");
-    if snapshot_frame_text != null { snapshot_frame = JIntegerShow::parseInt(snapshot_frame_text); }
-    var autoclose_ms = 0L;
-    let autoclose_text = EnvShow::getenv("MARSHMALLOW_AUTOCLOSE");
-    if autoclose_text != null { autoclose_ms = (JIntegerShow::parseInt(autoclose_text) as Long) * 1000L; }
-    let started_ms = EnvShow::currentTimeMillis();
-    var last_ns = EnvShow::nanoTime();
-    var time = 0.0f;
-    var frame_no = 0;
-    var last_report = "";
     var pieces_drawn = 0;
+    // emitters put out particles by time, not by frame, so a fast machine does not get more of them
+    var spark_due = 0.0f;
 
-    while !window.should_close() {
-        stats.begin_frame();
-        let now_ns = EnvShow::nanoTime();
-        var dt = ((now_ns - last_ns) as Float) / 1000000000.0f;
-        last_ns = now_ns;
-        if dt > 0.05f { dt = 0.05f; }
-        // (a snapshot run steps time evenly, so its picture is the same every run)
-        if snapshot_path != null { dt = 0.016f; }
-        time = time + dt;
-
-        if input.just_pressed(&window, 49) { fog_on = !fog_on; }
-        if input.just_pressed(&window, 50) { outline_on = !outline_on; }
-        if input.just_pressed(&window, 51) { vignette_on = !vignette_on; }
-        if input.just_pressed(&window, 52) { grain_on = !grain_on; }
-        if input.just_pressed(&window, 53) { pixel_on = !pixel_on; }
-        if input.just_pressed(&window, 54) { sprites_on = !sprites_on; }
-        if window.is_key_down(265) { sprite_count = sprite_count + 100; }
-        if window.is_key_down(264) { sprite_count = sprite_count - 100; }
+    while eng.begin_frame() {
+        let dt = eng.dt;
+        let time = eng.time;
+        if eng.key_pressed(49) { fog_on = !fog_on; }
+        if eng.key_pressed(50) { outline_on = !outline_on; }
+        if eng.key_pressed(51) { vignette_on = !vignette_on; }
+        if eng.key_pressed(52) { grain_on = !grain_on; }
+        if eng.key_pressed(53) { pixel_on = !pixel_on; }
+        if eng.key_pressed(54) { sprites_on = !sprites_on; }
+        if eng.key_down(265) { sprite_count = sprite_count + 100; }
+        if eng.key_down(264) { sprite_count = sprite_count - 100; }
         if sprite_count < 0 { sprite_count = 0; }
         if sprite_count > sprite_max { sprite_count = sprite_max; }
-        if window.is_key_down(256) { window.request_close(); }
+        if eng.key_down(256) { eng.quit(); }
 
         // ---- simulate ----
-        stats.begin("simulate");
-        // the fountain on the island, and motes rising all round it
-        sparks.spray(6, cx, ground + 0.5f, cz, 0.0f, 1.0f, 0.0f, 0.35f, 6.0f, 9.5f, 0.9f, 1.8f, 0.34f, 0.05f, 1.0f, 0.85f, 0.45f, 1.0f, 0.75f, 0.3f, 0.85f, 0.0f);
-        let ma = motes.random() * 6.2831853f;
-        let mr = 3.0f + motes.random() * 14.0f;
-        motes.emit(cx + (Math::cos(ma as Double) as Float) * mr, ground + motes.random() * 5.0f, cz + (Math::sin(ma as Double) as Float) * mr,
-            0.0f, 0.2f, 0.0f, 5.0f, 0.1f, 0.28f, 1.0f, 1.0f, 0.95f, 0.0f, 0.95f, 0.9f, 1.0f, 0.75f);
+        eng.stats.begin("simulate");
+        spark_due = spark_due + dt * 60.0f;
+        while spark_due >= 1.0f {
+            spark_due = spark_due - 1.0f;
+            // the fountain on the island, motes rising all round it, and a 2D trail behind a point that swings round the window
+            sparks.spray(6, cx, ground + 0.5f, cz, 0.0f, 1.0f, 0.0f, 0.35f, 6.0f, 9.5f, 0.9f, 1.8f, 0.34f, 0.05f, 1.0f, 0.85f, 0.45f, 1.0f, 0.75f, 0.3f, 0.85f, 0.0f);
+            let ma = motes.random() * 6.2831853f;
+            let mr = 3.0f + motes.random() * 14.0f;
+            motes.emit(cx + (Math::cos(ma as Double) as Float) * mr, ground + motes.random() * 5.0f, cz + (Math::sin(ma as Double) as Float) * mr,
+                0.0f, 0.2f, 0.0f, 5.0f, 0.1f, 0.28f, 1.0f, 1.0f, 0.95f, 0.0f, 0.95f, 0.9f, 1.0f, 0.75f);
+            let tx = w * 0.5f + (Math::cos((time * 1.3f) as Double) as Float) * 420.0f;
+            let ty = h * 0.5f + (Math::sin((time * 2.1f) as Double) as Float) * 200.0f;
+            trail.spray(4, tx, ty, 0.0f, 0.0f, -1.0f, 0.0f, 0.9f, 20.0f, 90.0f, 0.5f, 1.1f, 22.0f, 4.0f, 0.75f, 0.5f, 1.0f, 0.35f, 0.3f, 0.6f, 0.9f, 0.0f);
+        }
         sparks.update(dt);
         motes.update(dt);
-        // the sprites bounce round the window
-        swarm.step(sprite_count, dt, win_w as Float, win_h as Float);
-        // a 2D trail behind a point that swings round the window
-        let tx = (win_w as Float) * 0.5f + (Math::cos((time * 1.3f) as Double) as Float) * 420.0f;
-        let ty = (win_h as Float) * 0.5f + (Math::sin((time * 2.1f) as Double) as Float) * 200.0f;
-        trail.spray(4, tx, ty, 0.0f, 0.0f, -1.0f, 0.0f, 0.9f, 20.0f, 90.0f, 0.5f, 1.1f, 22.0f, 4.0f, 0.75f, 0.5f, 1.0f, 0.35f, 0.3f, 0.6f, 0.9f, 0.0f);
         trail.update(dt);
-        stats.end("simulate");
+        swarm.step(sprite_count, dt, w, h);
+        eng.stats.end("simulate");
 
-        // ---- the 3D picture, into the render target ----
-        stats.begin("world");
-        let eye = Vec3 { x: cx + (Math::cos((time * 0.15f) as Double) as Float) * 30.0f, y: ground + 14.0f, z: cz + (Math::sin((time * 0.15f) as Double) as Float) * 30.0f };
-        let view = Mat4::look_at(&eye, &Vec3 { x: cx, y: ground + 1.0f, z: cz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
-        let projection = Mat4::perspective(0.87f, (win_w as Float) / (win_h as Float), 0.1f, 400.0f);
-        let vp = projection.multiply(&view);
-        target.begin(0.84f, 0.81f, 0.89f);
-        GL11::glEnable(GL11::GL_DEPTH_TEST);
-        ao.use_program();
-        ao.set_mat4("uMVP", &vp);
-        ao.set_mat4("uModel", &Mat4::identity());
-        ao.set_vec3("uLightDir", &Vec3 { x: -0.4f, y: -1.0f, z: -0.3f });
-        ao.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
-        ao.set_vec3("uViewPos", &eye);
+        // ---- the 3D picture ----
+        eng.stats.begin("world");
+        eng.fx.fog_density = 0.0f;
+        if fog_on { eng.fx.fog_density = 0.016f; }
+        eng.fx.outline = 0.0f;
+        if outline_on { eng.fx.outline = 0.75f; }
+        eng.fx.vignette = 0.0f;
+        if vignette_on { eng.fx.vignette = 0.55f; }
+        eng.fx.grain = 0.0f;
+        if grain_on { eng.fx.grain = 0.045f; }
+        eng.fx.pixel_size = 1.0f;
+        if pixel_on { eng.fx.pixel_size = 4.0f; }
+        let cam = Camera3::orbit(cx, ground + 1.0f, cz, time * 0.15f, 0.42f, 33.0f);
+        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+        eng.use_shader(&ao);
         ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
-        ao.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
         atlas.bind();
-        pieces_drawn = world.draw_visible(&vp);
-        stats.end("world");
-        stats.begin("particles");
-        motes.draw_3d(&view, &projection, &dot, false);
-        sparks.draw_3d(&view, &projection, &dot, true);
-        stats.end("particles");
-        target.end(win_w, win_h);
-
-        // ---- the effects, onto the window ----
-        stats.begin("post");
-        fx.fog_density = 0.0f;
-        if fog_on { fx.fog_density = 0.016f; }
-        fx.fog_start = 18.0f;
-        fx.fog_r = 0.84f; fx.fog_g = 0.81f; fx.fog_b = 0.89f;
-        fx.outline = 0.0f;
-        if outline_on { fx.outline = 0.75f; }
-        fx.outline_width = 1.5f;
-        fx.vignette = 0.0f;
-        if vignette_on { fx.vignette = 0.55f; }
-        fx.grain = 0.0f;
-        if grain_on { fx.grain = 0.045f; }
-        fx.pixel_size = 1.0f;
-        if pixel_on { fx.pixel_size = 4.0f; }
-        fx.time = time;
-        window.clear(0.84f, 0.81f, 0.89f);
-        fx.draw(&target);
-        stats.end("post");
+        pieces_drawn = world.draw_visible(&eng.view_projection);
+        eng.stats.end("world");
+        eng.stats.begin("particles");
+        motes.draw_3d(&eng.view, &eng.projection, &dot, false);
+        sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
+        eng.stats.end("particles");
+        eng.stats.begin("post");
+        eng.end_3d();
+        eng.stats.end("post");
 
         // ---- the 2D layer ----
-        stats.begin("sprites");
-        batch.begin(win_w, win_h);
-        if sprites_on {
-            swarm.draw(sprite_count, &mut batch, &atlas);
-        }
-        stats.end("sprites");
-        stats.begin("sprites send");
-        batch.set_additive(true);
-        trail.draw_2d(&mut batch, &dot);
-        batch.set_additive(false);
+        eng.stats.begin("sprites");
+        eng.begin_2d();
+        if sprites_on { swarm.draw(sprite_count, &mut eng.batch, &atlas); }
+        eng.batch.set_additive(true);
+        trail.draw_2d(&mut eng.batch, &dot);
+        eng.batch.set_additive(false);
         // a plate behind the text
-        batch.rect(10.0f, 10.0f, 640.0f, 118.0f, 0.97f, 0.95f, 0.90f, 0.88f);
-        batch.line(10.0f, 128.0f, 650.0f, 128.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
-        batch.end();
-        let calls = batch.draw_calls;
-        let drawn = batch.sprites_drawn;
-        stats.end("sprites send");
+        eng.batch.rect(10.0f, 10.0f, 640.0f, 118.0f, 0.97f, 0.95f, 0.90f, 0.88f);
+        eng.batch.line(10.0f, 128.0f, 650.0f, 128.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
+        eng.end_2d();
+        let calls = eng.batch.draw_calls;
+        let drawn = eng.batch.sprites_drawn;
+        eng.stats.end("sprites");
 
-        stats.begin("text");
-        if frame_no % 30 == 0 { last_report = stats.report(); }
-        text.draw("Marshmallow engine showcase", 20.0f, 16.0f, 1.0f, 0.15f, 0.11f, 0.2f, 1.0f);
-        text.draw("{ft_fmt1(stats.avg_ms())} ms  {ft_fmt1(stats.fps())} fps   worst {ft_fmt1(stats.max_ms())} ms", 20.0f, 38.0f, 1.0f, 0.36f, 0.22f, 0.62f, 1.0f);
-        text.draw("world {pieces_drawn}/{world.piece_count()} pieces   particles {sparks.count + motes.count} 3D, {trail.count} 2D", 20.0f, 60.0f, 1.0f, 0.15f, 0.11f, 0.2f, 1.0f);
-        text.draw("2D: {drawn} quads in {calls} draw calls   ({sprite_count} sprites: Up / Down)", 20.0f, 82.0f, 1.0f, 0.15f, 0.11f, 0.2f, 1.0f);
-        text.draw("1 fog  2 outlines  3 vignette  4 grain  5 pixels  6 sprites", 20.0f, 104.0f, 1.0f, 0.36f, 0.22f, 0.62f, 1.0f);
-        stats.end("text");
-
-        frame_no = frame_no + 1;
-        if snapshot_path != null && frame_no == snapshot_frame { save_snapshot(snapshot_path, win_w, win_h); }
-        stats.begin("present");
-        window.present();
-        stats.end("present");
-        stats.end_frame();
-        if autoclose_ms > 0L && EnvShow::currentTimeMillis() - started_ms > autoclose_ms { window.request_close(); }
+        eng.stats.begin("text");
+        eng.text("Marshmallow engine showcase", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{ft_fmt1(eng.frame_ms())} ms  {eng.fps()} fps   worst {ft_fmt1(eng.stats.max_ms())} ms", 20.0f, 38.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("world {pieces_drawn}/{world.piece_count()} pieces   particles {sparks.count + motes.count} 3D, {trail.count} 2D", 20.0f, 60.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("2D: {drawn} quads in {calls} draw calls   ({sprite_count} sprites: Up / Down)", 20.0f, 82.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("1 fog  2 outlines  3 vignette  4 grain  5 pixels  6 sprites", 20.0f, 104.0f, 0.36f, 0.22f, 0.62f);
+        eng.stats.end("text");
+        eng.end_frame();
     }
-    print("showcase: {stats.report()}");
+    print("showcase: {eng.stats.report()}");
     print("showcase: {sprite_count} sprites, {sparks.count + motes.count} 3D particles, {trail.count} 2D particles, world {pieces_drawn}/{world.piece_count()} pieces");
-    window.close();
+    eng.stop();
 }
