@@ -8,6 +8,10 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 ./gradlew run
 ```
 
+## Models
+
+Blockbench (`.bbmodel`, or its glTF export) for low poly and Blender (glTF / glb) for higher poly: see [MODELS.md](MODELS.md). `MODEL=path MARSHMALLOW_STARTER=1 ./gradlew run` is a viewer for a model file (it turns in the middle of the starter and prints what was loaded).
+
 ## The engine shell
 
 New games start from `use engine;` (the stdlib `engine` topic): one `Engine` object owns the window, input, frame timing, a 3D camera with lit drawing and post effects, a 2D sprite batch and text, sound (a mixer kept fed for you, sounds placed in the world) and the paper and ink panels, and gives every game the same test hooks (`ENGINE_MUTE=1`, `ENGINE_VSYNC=0`, `ENGINE_AUTOCLOSE=s`, `ENGINE_SNAPSHOT=file.png`, `ENGINE_POST=off`, `ENGINE_STATS=1`).

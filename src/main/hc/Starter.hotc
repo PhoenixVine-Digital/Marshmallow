@@ -6,6 +6,10 @@ use engine;
 use particles;
 use model;
 
+extern class JIntegerStarter = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
 extern class MathStarter = "java.lang.Math" {
     static fn atan2(y: Double, x: Double) -> Double;
 }
@@ -66,6 +70,23 @@ pub fn run_starter() {
     print("animated: windmill {windmill.anims.length()} animation of {windmill.animation_length(0)} s, tentacle {tentacle.anims.length()} animation, {tentacle.skins.length()} skin");
     print("models: tree {tree.triangles}, crystal {crystal.triangles}, vase {vase.triangles} (textured: {vase.textured}), crate {crate.triangles} (textured: {crate.textured})");
 
+    // MODEL=path: also show that model (OBJ, glTF, GLB or Blockbench) in the middle of the arena, turning, playing its first animation if it has one, with what the
+    // loader found printed: a viewer for checking a model you made
+    let show_path = EnvM::getenv("MODEL");
+    var shown = model_load("assets/models/crate.obj");
+    var show_height = 2.5f;
+    if show_path != null {
+        let t0 = Env::currentTimeMillis();
+        shown = model_load(show_path);
+        print("model {show_path}: {shown.triangles} triangles in {shown.parts.length()} parts, {shown.nodes.length()} nodes, {shown.anims.length()} animations, {shown.skins.length()} skins, size {shown.size_x} x {shown.size_y} x {shown.size_z}, loaded in {Env::currentTimeMillis() - t0} ms");
+        var an = 0;
+        while an < shown.anims.length() {
+            print("  animation {an}: {shown.anims.get(an).name}, {shown.anims.get(an).duration} s");
+            an = an + 1;
+        }
+        let height_text = EnvM::getenv("MODEL_HEIGHT");
+        if height_text != null { show_height = JIntegerStarter::parseInt(height_text) as Float; }
+    }
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
     sparks.gravity_y = -9.0f;
@@ -204,6 +225,9 @@ pub fn run_starter() {
                 eng.draw_model(&tree, 6.0f, 0.0f, -2.0f, 2.4f, 1.0f, 0.5f, 0.74f, 0.55f);
                 eng.draw_model(&crystal, 5.0f, 0.0f, 3.0f, 2.0f, eng.time * 0.6f, 0.65f, 0.55f, 0.95f);
                 eng.draw_model(&vase, -6.0f, 0.0f, 3.0f, 1.8f, 0.0f, 1.0f, 1.0f, 1.0f);
+                if show_path != null && shown.ok {
+                    eng.draw_model_pose(&shown, &shown.pose(0, eng.time), 0.0f, 0.0f, -3.0f, show_height, eng.time * 0.5f, 1.0f, 1.0f, 1.0f);
+                }
                 var stair = 1;
                 while stair <= 5 {
                     let x0 = 2.0f + ((stair - 1) as Float) * 0.9f;
