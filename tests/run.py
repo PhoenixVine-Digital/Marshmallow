@@ -37,6 +37,7 @@ GOLDEN_CASES = {
     'showcase_fx': (MM, {'MARSHMALLOW_SHOWCASE': '1', 'MARSHMALLOW_SSAO': '1', 'MARSHMALLOW_BLOOM': '1'}, 120, 0.01, 2.0),
     'starter_glass': (MM, {'MARSHMALLOW_STARTER': '1', 'MODEL': 'assets/models/glass.glb', 'MODEL_HEIGHT': '3'}, 30, 0.006, 1.5),
     'starter_bumpy': (MM, {'MARSHMALLOW_STARTER': '1', 'MODEL': 'assets/models/bumpy.glb', 'MODEL_HEIGHT': '3'}, 30, 0.006, 1.5),
+    'starter_forest': (MM, {'MARSHMALLOW_STARTER': '1', 'FOREST': '600'}, 30, 0.006, 1.5),
     'level1': (MM, {'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'voxels': (MM, {'MARSHMALLOW_VOXELS': '1', 'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),

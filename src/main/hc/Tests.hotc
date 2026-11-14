@@ -503,6 +503,33 @@ fn tests_loaders() {
     check("model_empty", !model_empty().ok && model_empty().triangles == 0);
 }
 
+fn tests_culling() {
+    // a camera at the origin looking down -z, square picture
+    let cam = Camera3::look(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f - 1.0f);
+    let vp = cam.projection(1.0f).multiply(&cam.view());
+    let planes = frustum_planes(&vp);
+    check("a frustum has six planes", planes.length() == 24);
+    var unit = true;
+    var i = 0;
+    while i < 6 {
+        let l = planes.get(i * 4) * planes.get(i * 4) + planes.get(i * 4 + 1) * planes.get(i * 4 + 1) + planes.get(i * 4 + 2) * planes.get(i * 4 + 2);
+        if !near(l, 1.0f, 0.001f) { unit = false; }
+        i = i + 1;
+    }
+    check("the planes are normalised", unit);
+    check("straight ahead is seen", frustum_sphere_visible(&planes, 0.0f, 0.0f, 0.0f - 10.0f, 1.0f));
+    check("behind the camera is not", !frustum_sphere_visible(&planes, 0.0f, 0.0f, 10.0f, 1.0f));
+    check("far to the side is not", !frustum_sphere_visible(&planes, 60.0f, 0.0f, 0.0f - 10.0f, 1.0f));
+    check("far above is not", !frustum_sphere_visible(&planes, 0.0f, 60.0f, 0.0f - 10.0f, 1.0f));
+    check("beyond the far plane is not", !frustum_sphere_visible(&planes, 0.0f, 0.0f, 0.0f - 500.0f, 1.0f));
+    check("a big sphere that reaches into the view is seen", frustum_sphere_visible(&planes, 9.0f, 0.0f, 0.0f - 10.0f, 4.0f));
+    // the half width of the view 10 away, from the projection itself
+    let half = 10.0f / cam.projection(1.0f).m00;
+    check("just outside the edge but reaching in is kept", frustum_sphere_visible(&planes, half + 0.5f, 0.0f, 0.0f - 10.0f, 1.0f));
+    check("just outside the edge and not reaching in is not", !frustum_sphere_visible(&planes, half + 3.0f, 0.0f, 0.0f - 10.0f, 1.0f));
+    check("without planes everything is kept", frustum_sphere_visible(&Vec<Float> { data: [], len: 0 }, 1000.0f, 0.0f, 0.0f, 1.0f));
+}
+
 // A 3 by 3 columns copy of nothing but air, with `id` put at (x, y, z) of the middle column (x and z 0 to 15).
 fn air_with(id: Int, x: Int, y: Int, z: Int, id2: Int, y2: Int) -> VLocal {
     var b = [0; 48 * 64 * 48];
@@ -950,6 +977,8 @@ pub fn run_tests() {
     tests_assets();
     print("tests: input and actions");
     tests_input();
+    print("tests: culling");
+    tests_culling();
     print("tests: water mesh");
     tests_water();
     print("tests: audio zones");
