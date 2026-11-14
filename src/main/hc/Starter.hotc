@@ -25,7 +25,8 @@ pub fn run_starter() {
     let tree = model_load("assets/models/tree.obj");
     let crystal = model_load("assets/models/crystal.obj");
     let vase = model_load("assets/models/vase.obj");
-    print("models: tree {tree.triangles}, crystal {crystal.triangles}, vase {vase.triangles} triangles");
+    let crate = model_load("assets/models/crate.obj");
+    print("models: tree {tree.triangles}, crystal {crystal.triangles}, vase {vase.triangles} (textured: {vase.textured}), crate {crate.triangles} (textured: {crate.textured})");
 
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
@@ -98,7 +99,9 @@ pub fn run_starter() {
                 eng.draw_model(&tree, -4.0f, 0.0f, -5.0f, 3.2f, 0.0f, 0.45f, 0.7f, 0.5f);
                 eng.draw_model(&tree, 6.0f, 0.0f, -2.0f, 2.4f, 1.0f, 0.5f, 0.74f, 0.55f);
                 eng.draw_model(&crystal, 5.0f, 0.0f, 3.0f, 2.0f, eng.time * 0.6f, 0.65f, 0.55f, 0.95f);
-                eng.draw_model(&vase, -6.0f, 0.0f, 3.0f, 1.8f, 0.0f, 0.9f, 0.7f, 0.6f);
+                eng.draw_model(&vase, -6.0f, 0.0f, 3.0f, 1.8f, 0.0f, 1.0f, 1.0f, 1.0f);
+                eng.draw_model(&crate, 2.0f, 0.0f, -6.0f, 1.4f, 0.5f, 1.0f, 1.0f, 1.0f);
+                eng.draw_model(&crate, 3.4f, 0.0f, -6.2f, 1.0f, -0.3f, 1.0f, 1.0f, 1.0f);
                 c = 0;
                 while c < 8 {
                     let bob = (Math::sin((eng.time * 3.0f + (c as Float)) as Double) as Float) * 0.12f;
