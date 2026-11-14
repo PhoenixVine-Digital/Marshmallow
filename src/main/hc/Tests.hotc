@@ -8,6 +8,8 @@ use model;
 use voxel;
 use terrain;
 use audio;
+use input;
+use actions;
 
 extern class JSystemTest = "java.lang.System" {
     static fn exit(code: Int) -> Unit;
@@ -491,6 +493,143 @@ fn tests_loaders() {
     check("model_empty", !model_empty().ok && model_empty().triangles == 0);
 }
 
+// Builds one frame of input by hand: the key codes held, the mouse bits and a controller (buttons bits, left stick x/y, triggers).
+fn frame_of(keys: Vec<Int>, mouse: Int, buttons: Int, lx: Float, ly: Float, lt: Float) -> InputFrame {
+    return InputFrame { keys: keys, mouse: mouse,
+        pad: PadState { connected: true, buttons: buttons, lx: lx, ly: ly, rx: 0.0f, ry: 0.0f, lt: lt, rt: 0.0f } };
+}
+
+fn keys_of(a: Int, b: Int) -> Vec<Int> {
+    var v = Vec<Int> { data: [], len: 0 };
+    if a >= 0 { v.push(a); }
+    if b >= 0 { v.push(b); }
+    return v;
+}
+
+fn tests_input() {
+    var map = ActionMap::new();
+    let jump = map.add("jump");
+    let move_x = map.add("move_x");
+    let fire = map.add("fire");
+    check("actions are numbered in order", jump == 0 && move_x == 1 && fire == 2 && map.count() == 3);
+    check("adding a name again finds it", map.add("jump") == 0 && map.count() == 3 && map.id("fire") == 2 && map.id("nope") == 0 - 1);
+    map.bind_key(jump, 32);
+    map.bind_pad_button(jump, PAD_A);
+    map.bind_key_axis(move_x, 68, 65);
+    map.bind_pad_axis(move_x, PAD_AXIS_LX, 1);
+    map.bind_mouse(fire, 0);
+    map.bind_pad_axis(fire, PAD_AXIS_LT, 1);
+
+    // a key
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("nothing held", !map.down(jump) && map.value(move_x) == 0.0f && !map.pressed(jump));
+    map.update(&frame_of(keys_of(32, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("key down: pressed once", map.down(jump) && map.pressed(jump) && !map.released(jump));
+    map.update(&frame_of(keys_of(32, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("key held: down but not pressed again", map.down(jump) && !map.pressed(jump));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("key up: released once", !map.down(jump) && map.released(jump));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("released only for one frame", !map.released(jump));
+
+    // a controller button does the same
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 1 << PAD_A, 0.0f, 0.0f, 0.0f));
+    check("pad button presses the same action", map.pressed(jump));
+    // either at once is still one action, not two presses
+    map.update(&frame_of(keys_of(32, 0 - 1), 0, 1 << PAD_A, 0.0f, 0.0f, 0.0f));
+    check("key and button together are one held action", map.down(jump) && !map.pressed(jump));
+
+    // an axis from two keys
+    map.update(&frame_of(keys_of(68, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("positive key", near(map.value(move_x), 1.0f, 0.001f));
+    map.update(&frame_of(keys_of(65, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("negative key", near(map.value(move_x), 0.0f - 1.0f, 0.001f));
+    map.update(&frame_of(keys_of(65, 68), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("both keys cancel", near(map.value(move_x), 0.0f, 0.001f));
+
+    // a stick: dead zone, then the rest of the travel runs 0 to 1
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.15f, 0.0f, 0.0f));
+    check("inside the dead zone is nothing", map.value(move_x) == 0.0f);
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.55f, 0.0f, 0.0f));
+    check("past the dead zone is rescaled", near(map.value(move_x), 0.4375f, 0.001f) && map.down(move_x) == false);
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 1.0f, 0.0f, 0.0f));
+    check("full tilt is 1", near(map.value(move_x), 1.0f, 0.001f) && map.down(move_x));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f - 1.0f, 0.0f, 0.0f));
+    check("a stick gives its tilt the other way too", near(map.value(move_x), 0.0f - 1.0f, 0.001f));
+    map.bind_pad_axis(jump, PAD_AXIS_LY, -1);
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f - 1.0f, 0.0f));
+    check("a sign of -1 turns the axis over (stick up is -1)", near(map.value(jump), 1.0f, 0.001f));
+    map.clear_bindings(jump);
+    map.bind_key(jump, 32);
+    map.bind_pad_button(jump, PAD_A);
+    map.update(&frame_of(keys_of(68, 0 - 1), 0, 0, 1.0f, 0.0f, 0.0f));
+    check("key and stick are kept to 1", near(map.value(move_x), 1.0f, 0.001f));
+
+    // the mouse and a trigger
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 1, 0, 0.0f, 0.0f, 0.0f));
+    check("mouse button", map.pressed(fire));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.9f));
+    check("trigger counts as down", map.down(fire) && map.pressed(fire));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.3f));
+    check("a half-pulled trigger is not yet down", !map.down(fire));
+
+    // which keys the map needs to look at
+    let polled = map.poll_keys();
+    check("poll keys lists each bound key once", polled.length() == 3);
+
+    // words for the menu
+    check("describe", map.describe(jump) == "Space / A" && map.describe(fire) == "Mouse 1 / Left trigger +");
+    check("key names", input_key_name(65) == "A" && input_key_name(340) == "Left Shift" && input_key_name(294) == "F5" && input_key_name(48) == "0");
+
+    // rebinding: the next press replaces the first binding of jump
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    map.start_capture(jump, 0);
+    check("capturing polls every key", map.capturing() && map.poll_keys().length() > 300);
+    // a key still held when the rebind starts does not count
+    map.update(&frame_of(keys_of(81, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("still waiting after the first frame", map.capturing());
+    map.update(&frame_of(keys_of(81, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("a key already held is ignored", map.capturing());
+    map.update(&frame_of(keys_of(81, 70), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("the new press is bound", !map.capturing() && map.describe(jump) == "F / A");
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    map.update(&frame_of(keys_of(70, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("the new key works and the old one does not", map.down(jump));
+    map.update(&frame_of(keys_of(32, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("the old key is gone", !map.down(jump));
+
+    // escape cancels
+    map.start_capture(jump, 1);
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    map.update(&frame_of(keys_of(256, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    check("escape cancels a rebind", !map.capturing() && map.describe(jump) == "F / A");
+    // a pad button is captured too, and a slot past the end adds
+    map.start_capture(jump, 5);
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 0, 0.0f, 0.0f, 0.0f));
+    map.update(&frame_of(keys_of(0 - 1, 0 - 1), 0, 1 << PAD_Y, 0.0f, 0.0f, 0.0f));
+    check("a pad button can be captured and a new slot adds", map.describe(jump) == "F / A / Y");
+
+    // save and load
+    let saved = map.save_text();
+    var other = ActionMap::new();
+    let o_jump = other.add("jump");
+    let o_move = other.add("move_x");
+    other.bind_key(o_jump, 90);
+    let loaded = other.load_text(saved);
+    check("loading reads every binding of the actions it knows", loaded == 6 && other.describe(o_jump) == "F / A / Y");
+    check("actions are loaded with all their bindings", other.describe(o_move) == "D / A / Left stick x +");
+    var third = ActionMap::new();
+    let t_fire = third.add("fire");
+    third.bind_key(t_fire, 90);
+    check("lines for other actions and bad lines are skipped", third.load_text("jump 0 1 1\nfire x y z\nfire 2 3 1\nnonsense\n") == 1 && third.describe(t_fire) == "Y");
+
+    // pad state helpers
+    let ps = PadState { connected: true, buttons: (1 << PAD_B) | (1 << PAD_LEFT), lx: 0.1f, ly: 0.2f, rx: 0.3f, ry: 0.4f, lt: 0.5f, rt: 0.6f };
+    check("pad buttons", ps.button(PAD_B) && ps.button(PAD_LEFT) && !ps.button(PAD_A));
+    check("pad axes", near(ps.axis(PAD_AXIS_RY), 0.4f, 0.0001f) && near(ps.axis(PAD_AXIS_RT), 0.6f, 0.0001f) && ps.axis(9) == 0.0f);
+}
+
 // Runs every test; exits with 1 if any failed.
 pub fn run_tests() {
     if !GLFW::glfwInit() {
@@ -512,6 +651,8 @@ pub fn run_tests() {
     tests_async();
     print("tests: asset loading");
     tests_assets();
+    print("tests: input and actions");
+    tests_input();
     print("tests: audio zones");
     tests_audio();
     print("tests: model loaders");
