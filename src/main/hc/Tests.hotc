@@ -447,6 +447,12 @@ fn expect_model(name: String, path: String, triangles: Int, parts: Int, textured
 }
 
 fn tests_loaders() {
+    // see-through materials (glTF alphaMode BLEND and the base colour's alpha)
+    let glass = model_load("assets/models/glass.glb");
+    check("glass model has four parts", glass.parts.length() == 4);
+    check("the panes are blended and 45 percent opaque", glass.parts.get(0).blend && glass.parts.get(1).blend && glass.parts.get(2).blend && near(glass.parts.get(0).alpha, 0.45f, 0.001f));
+    check("the cube is solid", !glass.parts.get(3).blend && near(glass.parts.get(3).alpha, 1.0f, 0.001f));
+    check("a part knows its middle", near(glass.parts.get(3).cx, 0.0f, 0.01f) && near(glass.parts.get(3).cy, 0.0f, 0.01f));
     // OBJ
     let crate = expect_model("crate.obj", "assets/models/crate.obj", 12, 1, true);
     check("crate is a box", near(crate.size_x, 1.0f, 0.01f) && near(crate.size_y, 1.0f, 0.01f) && near(crate.size_z, 1.0f, 0.01f));

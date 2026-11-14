@@ -253,6 +253,12 @@ pub fn run_starter() {
             if stage == 0 {
                 if drawing { eng.end_shadow(); }
             } else {
+                // the see-through parts of the shown model (glass), after everything solid, farthest first
+                if show_path != null && shown.ok {
+                    eng.begin_blend(false);
+                    eng.draw_model_pose(&shown, &shown.pose(0, eng.time), 0.0f, 0.0f, -3.0f, show_height, eng.time * 0.5f, 1.0f, 1.0f, 1.0f);
+                    eng.end_blend();
+                }
                 sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
                 eng.end_3d();
             }
