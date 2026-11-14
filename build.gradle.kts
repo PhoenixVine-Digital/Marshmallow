@@ -18,7 +18,14 @@ hotChocolate {
 // would mean picking the right classifier at build/run time instead of hardcoding one, worth
 // doing the moment this actually needs to run somewhere else.
 val lwjglVersion = "3.4.3"
-val lwjglNatives = "natives-windows"
+// the natives for the machine building the game: Windows, Linux or macOS (Intel or Apple silicon). Only Windows is tested.
+val osName = System.getProperty("os.name").lowercase()
+val osArch = System.getProperty("os.arch").lowercase()
+val lwjglNatives = when {
+    osName.contains("win") -> "natives-windows"
+    osName.contains("mac") -> if (osArch.contains("aarch64") || osArch.contains("arm")) "natives-macos-arm64" else "natives-macos"
+    else -> "natives-linux"
+}
 
 dependencies {
     implementation(platform("org.lwjgl:lwjgl-bom:$lwjglVersion"))
@@ -46,5 +53,6 @@ application {
     mainClass.set("hc")
     // HotSpot refuses to JIT-compile any method over 8000 bytes of bytecode, and a game's `main` (setup plus the whole frame loop) easily is:
     // without this it runs in the interpreter for the life of the program.
-    applicationDefaultJvmArgs = listOf("-XX:-DontCompileHugeMethods")
+    // macOS needs GLFW on the first thread
+    applicationDefaultJvmArgs = listOf("-XX:-DontCompileHugeMethods") + (if (osName.contains("mac")) listOf("-XstartOnFirstThread") else listOf())
 }

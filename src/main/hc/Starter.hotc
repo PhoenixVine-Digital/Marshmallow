@@ -268,7 +268,7 @@ pub fn run_starter() {
         eng.text("{eng.fps()} fps   W A S D walk, Shift runs, Space waves", 20.0f, 42.0f, 0.36f, 0.22f, 0.62f);
 
         // ---- a panel (drawn last, over everything) ----
-        eng.ui.begin_panel("Options", 1020.0f, 12.0f, 248.0f, 170.0f);
+        eng.ui.begin_panel("Options", (eng.width as Float) - 260.0f, 12.0f, 248.0f, 170.0f);
         volume = eng.ui.slider("Volume", volume, 0.0f, 1.0f);
         haze = eng.ui.checkbox("Haze", haze);
         outlines = eng.ui.checkbox("Ink outlines", outlines);

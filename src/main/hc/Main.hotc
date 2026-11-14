@@ -1273,6 +1273,9 @@ fn main() {
     print("Marshmallow booting with Galaxy background...");
     // the engine shell: the window, input, frame timing, text, panels and sound (see `stdlib/engine.hotc`)
     var eng = Engine::start_font("Marshmallow", 800, 600, 14);
+    // (this game is laid out for one size and draws straight to the window: no dragging the edges, and no 3D picture of the engine's to smooth)
+    eng.set_resizable(false);
+    eng.set_msaa(0);
 
     run_gpu_smoke_test();
     if EnvM::getenv("MARSHMALLOW_VSYNC") != null { GLFW::glfwSwapInterval(0); }
