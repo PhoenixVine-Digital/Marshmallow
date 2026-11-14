@@ -96,6 +96,10 @@ pub fn run_starter() {
     let forest_inst = ModelInstances::new(forest_n + 1);
     var forest_side = 1;
     while forest_side * forest_side < forest_n { forest_side = forest_side + 1; }
+    let point_shadow_on = EnvM::getenv("POINTSHADOW") != null;
+    if point_shadow_on { eng.enable_point_shadows(512, 14.0f); }
+    // POINTSHADOW=lit: the lamp, but with its shadows turned off (to compare)
+    if point_shadow_on && EnvM::getenv("POINTSHADOW") == "lit" { eng.ps_strength = 0.0f; }
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
     sparks.gravity_y = -9.0f;
@@ -218,15 +222,25 @@ pub fn run_starter() {
 
         // ---- 3D: the same boxes twice, first from the sun's side for the shadows, then from the camera ----
         c = 0;
-        while c < 8 {
+        // POINTSHADOW=1: a lamp over the crates that casts shadows all round it (light number 0), and the coins' lights after it
+        if point_shadow_on { eng.add_light(0.2f, 1.6f, -5.5f, 9.0f, 1.0f, 0.78f, 0.5f); }
+        while c < 8 && eng.light_count < 8 {
             eng.add_light(coin_x[c], 0.9f, coin_z[c], 2.6f, 1.0f, 0.75f, 0.25f);
             c = c + 1;
         }
         let cam = Camera3::look(px * 0.5f, 11.0f, pz * 0.5f + 13.0f, px * 0.5f, 0.0f, pz * 0.5f);
+        // the stages: 0 the sun's shadow, 1 to 6 the six faces of the lamp's shadow (when it is on), 7 the picture
         var stage = 0;
-        while stage < 2 {
+        while stage < 8 {
             var drawing = true;
-            if stage == 0 { drawing = eng.begin_shadow(px, 0.0f, pz); } else { eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f); }
+            if stage == 0 {
+                drawing = eng.begin_shadow(px, 0.0f, pz);
+            } else if stage <= 6 {
+                drawing = false;
+                if point_shadow_on { drawing = eng.begin_point_shadow(stage - 1, 0); }
+            } else {
+                eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+            }
             if drawing {
                 eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
                 eng.draw_model_pose(&puppet, &hero_pose, px, hero_y + hero_drop, pz, 1.7f, facing, 1.0f, 1.0f, 1.0f);
@@ -278,6 +292,8 @@ pub fn run_starter() {
             }
             if stage == 0 {
                 if drawing { eng.end_shadow(); }
+            } else if stage <= 6 {
+                if drawing { eng.end_point_shadow(); }
             } else {
                 // the see-through parts of the shown model (glass), after everything solid, farthest first
                 if show_path != null && shown.ok {
