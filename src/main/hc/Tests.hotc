@@ -851,6 +851,24 @@ fn tests_audio_fx() {
     check("and keeps its two sides: 0.5 and 0.25", near(mp3_left, 0.5f, 0.08f) && near(mp3_right, 0.25f, 0.08f));
     mm.close();
 
+    // MP4 / M4A (AAC audio)
+    var am4 = Mixer::open(44100, 50);
+    let m4a = am4.load_stereo("assets/test_stereo.m4a");
+    let mp4 = am4.load_stereo("assets/test_stereo.mp4");
+    let ad = am4.samples.get(m4a);
+    var aac_left = 0.0f;
+    var aac_right = 0.0f;
+    var aq = 0;
+    while aq < ad.data.length {
+        if ad.data[aq] > aac_left { aac_left = ad.data[aq]; }
+        if ad.right.length > 0 && ad.right[aq] > aac_right { aac_right = ad.right[aq]; }
+        aq = aq + 1;
+    }
+    check("an m4a decodes to about the length of the wav", ad.data.length > 7000 && ad.data.length < 15000 && ad.right.length == ad.data.length);
+    check("and keeps its two sides: 0.5 and 0.25", near(aac_left, 0.5f, 0.08f) && near(aac_right, 0.25f, 0.08f));
+    check("an .mp4 file reads the same", am4.samples.get(mp4).data.length == ad.data.length);
+    am4.close();
+
     // zones carry their own effects
     var zm = Mixer::open(44100, 50);
     var scape = Soundscape::new();

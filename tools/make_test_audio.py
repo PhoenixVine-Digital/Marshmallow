@@ -34,3 +34,6 @@ try:
     print('wrote', os.path.normpath(mp3))
 except ImportError:
     print('soundfile is not installed: test_stereo.ogg was not made')
+
+# the .m4a / .mp4 test files need ffmpeg (pip install imageio-ffmpeg), e.g.:
+#   ffmpeg -i assets/test_stereo.wav -c:a aac -b:a 128k assets/test_stereo.m4a   (and a copy named test_stereo.mp4)

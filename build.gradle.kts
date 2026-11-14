@@ -39,6 +39,8 @@ dependencies {
     runtimeOnly("org.lwjgl", "lwjgl-stb", classifier = lwjglNatives)
     // MP3 files: Java's own sound system reads them once this reader is on the class path
     runtimeOnly("com.googlecode.soundlibs:mp3spi:1.9.5.4")
+    // MP4 / M4A files (AAC audio), the same way
+    runtimeOnly("com.tianscar.javasound:javasound-aac:0.9.8")
 }
 
 // `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` -- extra JVM flags for the game, for profiling runs
