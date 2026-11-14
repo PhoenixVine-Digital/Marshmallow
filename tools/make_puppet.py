@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes a simple rigged character into ../assets/models/puppet.glb for the stdlib `model` topic: a blocky puppet on seven joints (hips, spine, head, two
-arms, two legs), four coloured materials, and two animations, "idle" (a slow breath, arms swaying) and "walk" (legs and arms swinging, a bob). Standard
+arms, two legs), four coloured materials, and three animations, "idle" (a slow breath, arms swaying), "walk" (legs and arms swinging, a bob) and "run" (a quicker, wider stride). Standard
 library only.
 
     python tools/make_puppet.py"""
@@ -124,6 +124,17 @@ def main():
     track(HIPS, 'translation', t5, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.05, 0.0, 0.05, 0.0)], 'VEC3')
     track(SPINE, 'rotation', t5, [quat_x(a) for a in (4, 4, 4, 4, 4)], 'VEC4')
     animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels})
+    # run: a quicker, wider stride, 0.6 seconds, leaning forward
+    samplers, channels = [], []
+    tr = [0.0, 0.15, 0.3, 0.45, 0.6]
+    swing = [55, 0, -55, 0, 55]
+    track(LEG_L, 'rotation', tr, [quat_x(a) for a in swing], 'VEC4')
+    track(LEG_R, 'rotation', tr, [quat_x(-a) for a in swing], 'VEC4')
+    track(ARM_L, 'rotation', tr, [quat_x(-a * 1.1) for a in swing], 'VEC4')
+    track(ARM_R, 'rotation', tr, [quat_x(a * 1.1) for a in swing], 'VEC4')
+    track(HIPS, 'translation', tr, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
+    track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
+    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels})
     # idle: a breath and loose arms over two seconds
     samplers, channels = [], []
     t3 = [0.0, 1.0, 2.0]
