@@ -1,7 +1,7 @@
 // The starter: the smallest whole game on the engine shell (`use engine;`). `MARSHMALLOW_STARTER=1 ./gradlew run`.
 //
 // Walk a box round a floor (W A S D or the arrows), pick up the coins; each pickup throws sparks. It is here to be copied: everything a game needs from the
-// engine is used once -- the frame loop, input, a 3D camera and lit boxes, particles, post effects, the 2D layer and text.
+// engine is used once -- the frame loop, input, a 3D camera and lit boxes, particles, post effects, the 2D layer, text, sound and a panel.
 use engine;
 use particles;
 
@@ -19,6 +19,11 @@ pub fn run_starter() {
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
     sparks.gravity_y = -9.0f;
+
+    let ping = eng.load_sound("assets/beep.wav");
+    var volume = eng.mixer.volume;
+    var haze = true;
+    var outlines = true;
 
     var px = 0.0f;
     var pz = 0.0f;
@@ -56,6 +61,7 @@ pub fn run_starter() {
             let dz = coin_z[c] - pz;
             if dx * dx + dz * dz < 0.8f {
                 score = score + 1;
+                eng.play_at(ping, coin_x[c], 0.8f, coin_z[c], 0.9f);
                 sparks.burst(60, coin_x[c], 0.8f, coin_z[c], 2.0f, 6.0f, 0.4f, 1.0f, 0.3f, 0.02f, 1.0f, 0.85f, 0.3f, 1.0f, 1.0f, 0.4f, 0.2f, 0.0f);
                 coin_x[c] = (sparks.random() - 0.5f) * 16.0f;
                 coin_z[c] = (sparks.random() - 0.5f) * 16.0f;
@@ -85,6 +91,18 @@ pub fn run_starter() {
         eng.end_2d();
         eng.text("coins {score}", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
         eng.text("{eng.fps()} fps   W A S D to walk, Esc quits", 20.0f, 42.0f, 0.36f, 0.22f, 0.62f);
+
+        // ---- a panel (drawn last, over everything) ----
+        eng.ui.begin_panel("Options", 1020.0f, 12.0f, 248.0f, 170.0f);
+        volume = eng.ui.slider("Volume", volume, 0.0f, 1.0f);
+        haze = eng.ui.checkbox("Haze", haze);
+        outlines = eng.ui.checkbox("Ink outlines", outlines);
+        eng.ui.end_panel();
+        eng.mixer.set_volume(volume);
+        eng.fx.fog_density = 0.0f;
+        if haze { eng.fx.fog_density = 0.012f; }
+        eng.fx.outline = 0.0f;
+        if outlines { eng.fx.outline = 0.8f; }
         eng.end_frame();
     }
     eng.stop();
