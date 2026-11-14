@@ -1308,6 +1308,10 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
 }
 
 fn main() {
+    if EnvM::getenv("MARSHMALLOW_SHOWCASE") != null {
+        run_showcase();
+        return;
+    }
     if !GLFW::glfwInit() {
         print("GLFW init failed");
         return;
@@ -1316,6 +1320,8 @@ fn main() {
     let window = Window::new(800, 600, "Marshmallow");
 
     run_gpu_smoke_test();
+    if EnvM::getenv("MARSHMALLOW_VSYNC") != null { GLFW::glfwSwapInterval(0); }
+    print("renderer: {GL11Info::glGetString(7937)} | {GL11Info::glGetString(7936)} | GL {GL11Info::glGetString(7938)}");
 
     GL11Ext::glEnable(GL11Ext::GL_DEPTH_TEST);
 
@@ -2091,7 +2097,7 @@ fn main() {
             voxel_shader.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
             voxel_shader.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
             block_texture.bind();
-            voxels.draw();
+            let pieces_seen = voxels.draw_visible(&projection.multiply(&view));
             cube_shader.use_program();
             if vox_aim { draw_block_frame(&cube_shader, &cube, &projection.multiply(&view), vox_x, vox_y, vox_z); }
         } else if islands_mode {
@@ -2462,4 +2468,14 @@ fn main() {
         if voxels_save(&voxels, islands_seed, &inventory) { print("blocks saved to {voxels_save_path(islands_seed)}"); }
     }
     print("Marshmallow closed cleanly.");
+}
+
+extern class GL11Info = "org.lwjgl.opengl.GL11" {
+    static fn glGetString(name: Int) -> String;
+    static fn glFinish() -> Unit;
+    static fn glEnable(cap: Int) -> Unit;
+    static fn glDisable(cap: Int) -> Unit;
+}
+extern class EnvM = "java.lang.System" {
+    static fn getenv(name: String) -> String;
 }

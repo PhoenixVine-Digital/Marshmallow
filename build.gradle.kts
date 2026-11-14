@@ -44,4 +44,7 @@ application {
     // compiles name the entry class after the FILE instead, which is the more intuitive
     // convention most examples show.
     mainClass.set("hc")
+    // HotSpot refuses to JIT-compile any method over 8000 bytes of bytecode, and a game's `main` (setup plus the whole frame loop) easily is:
+    // without this it runs in the interpreter for the life of the program.
+    applicationDefaultJvmArgs = listOf("-XX:-DontCompileHugeMethods")
 }

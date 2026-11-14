@@ -8,6 +8,10 @@ It builds against the HotChocolate checkout next to it (`../HotChocolate`, compi
 ./gradlew run
 ```
 
+## Engine showcase
+
+`MARSHMALLOW_SHOWCASE=1 ./gradlew run` runs one scene using the 3D and 2D sides together and timing each part: the block world drawn only where the camera looks, 3D particles, post effects (fog, ink outlines, vignette, grain, big pixels: keys 1 to 5), an instanced 2D sprite layer (`MARSHMALLOW_SPRITES=n`, Up / Down) and a 2D particle trail. `MARSHMALLOW_VSYNC=0` turns vsync off for measuring. See `src/main/hc/Showcase.hotc`.
+
 ## Controls
 
 | Key | |
