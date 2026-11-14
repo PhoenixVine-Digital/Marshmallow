@@ -8,7 +8,7 @@
 //     particle trail
 //   - text with the frame time and what each part cost
 //
-// Keys: 1 fog, 2 outlines, 3 vignette, 4 grain, 5 big pixels, 6 sprites on/off, Up / Down more / fewer sprites, Esc quits.
+// Keys: 1 fog, 2 outlines, 3 vignette, 4 grain, 5 big pixels, 6 sprites on/off, 7 ambient occlusion, 8 bloom, Up / Down more / fewer sprites, Esc quits.
 // Hooks: MARSHMALLOW_SPRITES=n (400), MARSHMALLOW_FX=off (start with every effect off), and the engine's own: ENGINE_VSYNC=0, ENGINE_AUTOCLOSE=s,
 // ENGINE_SNAPSHOT=file.png (frame ENGINE_SNAPSHOT_FRAME), ENGINE_STATS=1.
 use engine;
@@ -112,6 +112,9 @@ pub fn run_showcase() {
     var vignette_on = true;
     var grain_on = true;
     var pixel_on = false;
+    // ambient occlusion and bloom (keys 7 and 8; MARSHMALLOW_SSAO / MARSHMALLOW_BLOOM start with them on)
+    var ssao_on = EnvShow::getenv("MARSHMALLOW_SSAO") != null;
+    var bloom_on = EnvShow::getenv("MARSHMALLOW_BLOOM") != null;
     if EnvShow::getenv("MARSHMALLOW_FX") != null {
         fog_on = false; outline_on = false; vignette_on = false; grain_on = false;
     }
@@ -150,6 +153,8 @@ pub fn run_showcase() {
         if eng.key_pressed(51) { vignette_on = !vignette_on; }
         if eng.key_pressed(52) { grain_on = !grain_on; }
         if eng.key_pressed(53) { pixel_on = !pixel_on; }
+        if eng.key_pressed(55) { ssao_on = !ssao_on; }
+        if eng.key_pressed(56) { bloom_on = !bloom_on; }
         if eng.key_pressed(54) { sprites_on = !sprites_on; }
         if eng.key_down(265) { sprite_count = sprite_count + 100; }
         if eng.key_down(264) { sprite_count = sprite_count - 100; }
@@ -190,6 +195,10 @@ pub fn run_showcase() {
         if grain_on { eng.fx.grain = 0.045f; }
         eng.fx.pixel_size = 1.0f;
         if pixel_on { eng.fx.pixel_size = 4.0f; }
+        eng.fx.ssao = 0.0f;
+        if ssao_on { eng.fx.ssao = 1.6f; eng.fx.ssao_radius = 0.9f; }
+        eng.fx.bloom = 0.0f;
+        if bloom_on { eng.fx.bloom = 0.4f; eng.fx.bloom_threshold = 0.85f; }
         let cam = Camera3::orbit(cx, ground + 1.0f, cz, time * 0.15f, 0.42f, 33.0f);
         eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
         eng.use_shader(&ao);
@@ -225,7 +234,7 @@ pub fn run_showcase() {
         eng.text("{ft_fmt1(eng.frame_ms())} ms  {eng.fps()} fps   worst {ft_fmt1(eng.stats.max_ms())} ms", 20.0f, 38.0f, 0.36f, 0.22f, 0.62f);
         eng.text("world {pieces_drawn}/{world.piece_count()} pieces   particles {sparks.count + motes.count} 3D, {trail.count} 2D", 20.0f, 60.0f, 0.15f, 0.11f, 0.2f);
         eng.text("2D: {drawn} quads in {calls} draw calls   ({sprite_count} sprites: Up / Down)", 20.0f, 82.0f, 0.15f, 0.11f, 0.2f);
-        eng.text("1 fog  2 outlines  3 vignette  4 grain  5 pixels  6 sprites", 20.0f, 104.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("1 fog  2 outlines  3 vignette  4 grain  5 pixels  6 sprites  7 ao  8 bloom", 20.0f, 104.0f, 0.36f, 0.22f, 0.62f);
         eng.stats.end("text");
         eng.end_frame();
     }

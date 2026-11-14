@@ -34,6 +34,7 @@ GOLDEN_CASES = {
     'starter': (MM, {'MARSHMALLOW_STARTER': '1'}, 40, 0.006, 1.5),
     'starter_robot': (MM, {'MARSHMALLOW_STARTER': '1', 'MODEL': 'assets/models/robot.bbmodel', 'MODEL_HEIGHT': '3'}, 30, 0.006, 1.5),
     'showcase': (MM, {'MARSHMALLOW_SHOWCASE': '1'}, 120, 0.01, 2.0),
+    'showcase_fx': (MM, {'MARSHMALLOW_SHOWCASE': '1', 'MARSHMALLOW_SSAO': '1', 'MARSHMALLOW_BLOOM': '1'}, 120, 0.01, 2.0),
     'level1': (MM, {'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'voxels': (MM, {'MARSHMALLOW_VOXELS': '1', 'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),
