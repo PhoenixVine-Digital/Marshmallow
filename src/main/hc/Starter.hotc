@@ -4,6 +4,7 @@
 // engine is used once -- the frame loop, input, a 3D camera and lit boxes, particles, post effects, the 2D layer, text, sound and a panel.
 use engine;
 use particles;
+use model;
 
 pub fn run_starter() {
     var eng = Engine::start("Marshmallow starter", 1280, 720);
@@ -19,6 +20,12 @@ pub fn run_starter() {
     // shadows from the sun over 16 units round the player; the coins glow (a point light each, below)
     eng.enable_shadows(2048, 16.0f);
     eng.ambient = Vec3 { x: 0.3f, y: 0.28f, z: 0.4f };
+
+    // models from OBJ files (`python tools/make_models.py` writes these)
+    let tree = model_load("assets/models/tree.obj");
+    let crystal = model_load("assets/models/crystal.obj");
+    let vase = model_load("assets/models/vase.obj");
+    print("models: tree {tree.triangles}, crystal {crystal.triangles}, vase {vase.triangles} triangles");
 
     let dot = sprite_dot_texture(32);
     var sparks = Particles::new(2000);
@@ -88,8 +95,10 @@ pub fn run_starter() {
             if drawing {
                 eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
                 eng.draw_box(px, 0.5f, pz, 0.4f, 0.5f, 0.4f, 0.49f, 0.34f, 0.75f);
-                eng.draw_box(-4.0f, 1.5f, -5.0f, 0.5f, 1.5f, 0.5f, 0.76f, 0.72f, 0.84f);
-                eng.draw_box(5.0f, 1.0f, 3.0f, 1.2f, 1.0f, 0.4f, 0.76f, 0.72f, 0.84f);
+                eng.draw_model(&tree, -4.0f, 0.0f, -5.0f, 3.2f, 0.0f, 0.45f, 0.7f, 0.5f);
+                eng.draw_model(&tree, 6.0f, 0.0f, -2.0f, 2.4f, 1.0f, 0.5f, 0.74f, 0.55f);
+                eng.draw_model(&crystal, 5.0f, 0.0f, 3.0f, 2.0f, eng.time * 0.6f, 0.65f, 0.55f, 0.95f);
+                eng.draw_model(&vase, -6.0f, 0.0f, 3.0f, 1.8f, 0.0f, 0.9f, 0.7f, 0.6f);
                 c = 0;
                 while c < 8 {
                     let bob = (Math::sin((eng.time * 3.0f + (c as Float)) as Double) as Float) * 0.12f;
