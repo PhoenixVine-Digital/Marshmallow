@@ -14,7 +14,7 @@ catch a thing drawn in the wrong place, a missing effect, a wrong colour. A fail
 in red, over a dimmed copy of the picture).
 
 Exit code 0 if everything passed, 1 if not. Standard library only."""
-import json, os, struct, subprocess, sys, time, zlib
+import json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MM = os.path.abspath(os.path.join(HERE, '..'))
@@ -126,12 +126,17 @@ def compare(a, b, step=24):
 # ---- running games ----
 
 def run_game(project, env, extra_env, timeout=240):
+    # every run gets a fresh, empty folder for save files and controls: a test never reads or changes a real save, and does not depend on what an earlier run left
+    saves = tempfile.mkdtemp(prefix='engine_test_saves_')
     e = dict(os.environ)
-    e.update({'ENGINE_MUTE': '1', 'ENGINE_AUTOCLOSE': '14'})
+    e.update({'ENGINE_MUTE': '1', 'ENGINE_AUTOCLOSE': '14', 'MARSHMALLOW_SAVES': saves, 'HF_SAVES': saves})
     e.update(env)
     e.update(extra_env)
     t0 = time.time()
-    r = subprocess.run([gradle(project), 'run', '-q'], cwd=project, env=e, capture_output=True, text=True, timeout=timeout, shell=(os.name == 'nt'))
+    try:
+        r = subprocess.run([gradle(project), 'run', '-q'], cwd=project, env=e, capture_output=True, text=True, timeout=timeout, shell=(os.name == 'nt'))
+    finally:
+        shutil.rmtree(saves, ignore_errors=True)
     return r, time.time() - t0
 
 

@@ -11,6 +11,18 @@ use audio;
 
 extern class JSystemTest = "java.lang.System" {
     static fn exit(code: Int) -> Unit;
+    static fn currentTimeMillis() -> Long;
+    static fn nanoTime() -> Long;
+    static fn getenv(name: String) -> String;
+}
+
+extern class JThreadTest = "java.lang.Thread" {
+    static fn sleep(millis: Long) -> Unit;
+}
+
+extern class JRuntimeTest = "java.lang.Runtime" {
+    static fn getRuntime() -> JRuntimeTest;
+    fn availableProcessors(&self) -> Int;
 }
 
 pub static TESTS_RUN: Int = 0;
@@ -260,6 +272,98 @@ fn tests_audio() {
     check("zone contains", zone.contains(12.0f, 5.0f, 10.0f) && !zone.contains(30.0f, 5.0f, 10.0f));
 }
 
+// Waits (up to a few seconds) for a world with workers to finish what it was asked for: keeps collecting and handing out until a round makes nothing new.
+fn settle(w: &mut VoxelWorld, px: Float, pz: Float) {
+    var quiet = 0;
+    var rounds = 0;
+    while quiet < 30 && rounds < 4000 {
+        let got = w.update(px, pz, 8, 8);
+        if got == 0 { quiet = quiet + 1; } else { quiet = 0; }
+        JThreadTest::sleep(2L);
+        rounds = rounds + 1;
+    }
+}
+
+// The same world made with workers and without must come out the same: the same columns, meshes and triangles, at the start, after moving, and after an edit.
+fn tests_async() {
+    var sync_world = voxel_world_new(4242, 3);
+    sync_world.update(8.0f, 8.0f, 100000, 100000);
+    var fast = voxel_world_new(4242, 3);
+    fast.enable_threads(4);
+    fast.preload(8.0f, 8.0f);
+    check("preload makes the same pieces", fast.piece_count() == sync_world.piece_count() && fast.piece_count() > 20);
+    check("preload makes the same triangles", fast.triangle_count() == sync_world.triangle_count() && fast.triangle_count() > 1000);
+    check("preload makes the same blocks", fast.get(9, 25, 11) == sync_world.get(9, 25, 11) && fast.get(30, 20, 5) == sync_world.get(30, 20, 5));
+    // streaming: move on 3 columns and let the workers catch up, against a world that was loaded there outright
+    fast.update(60.0f, 8.0f, 8, 8);
+    settle(&mut fast, 60.0f, 8.0f);
+    // (the same journey without workers: columns left behind stay loaded in both)
+    var there = voxel_world_new(4242, 3);
+    there.update(8.0f, 8.0f, 100000, 100000);
+    there.update(60.0f, 8.0f, 100000, 100000);
+    check("streaming reaches the same pieces", fast.piece_count() == there.piece_count());
+    check("streaming reaches the same triangles", fast.triangle_count() == there.triangle_count());
+    // an edit is meshed in the background, and the result matches the same edit made without workers
+    let top = fast.surface_y(60, 8);
+    fast.set(60, top - 1, 8, 0);
+    there.set(60, top - 1, 8, 0);
+    there.update(60.0f, 8.0f, 100000, 100000);
+    settle(&mut fast, 60.0f, 8.0f);
+    check("an edit gives the same triangles", fast.triangle_count() == there.triangle_count());
+    check("the edit is in the blocks", fast.get(60, top - 1, 8) == 0);
+    fast.shutdown();
+}
+
+// Timings: loading everything round the start (radius 5) with and without workers. `MARSHMALLOW_BENCH=1`.
+pub fn run_bench() {
+    if !GLFW::glfwInit() {
+        return;
+    }
+    let window = Window::new(64, 64, "bench");
+    let cores = JRuntimeTest::getRuntime().availableProcessors();
+    print("bench: {cores} processors");
+    var sync_world = voxel_world_new(1234, 5);
+    let t0 = JSystemTest::currentTimeMillis();
+    sync_world.update(0.0f, 0.0f, 100000, 100000);
+    print("bench: radius 5 loaded without workers in {JSystemTest::currentTimeMillis() - t0} ms ({sync_world.piece_count()} pieces, {sync_world.triangle_count()} triangles)");
+    var n = 2;
+    while n <= cores && n <= 16 {
+        var w = voxel_world_new(1234, 5);
+        w.enable_threads(n);
+        let t1 = JSystemTest::currentTimeMillis();
+        w.preload(0.0f, 0.0f);
+        print("bench: radius 5 loaded with {n} workers in {JSystemTest::currentTimeMillis() - t1} ms");
+        w.shutdown();
+        n = n * 2;
+    }
+    // flying on: 400 frames moving 4 units a frame (a column every four frames), the time each `update` call takes on this thread, and how much of the world
+    // within the radius is made when the flight ends
+    var mode = 0;
+    while mode < 2 {
+        var w = voxel_world_new(1234, 5);
+        var label = "without workers (1 column and 2 meshes a frame)";
+        if mode == 1 { w.enable_threads(6); label = "with 6 workers (up to 6 column and 6 mesh jobs at once)"; }
+        w.preload(0.0f, 0.0f);
+        var worst = 0L;
+        var total = 0L;
+        var frame = 0;
+        while frame < 400 {
+            let before = JSystemTest::nanoTime();
+            if mode == 0 { w.update(4.0f * (frame as Float), 0.0f, 1, 2); } else { w.update(4.0f * (frame as Float), 0.0f, 6, 6); }
+            let took = JSystemTest::nanoTime() - before;
+            total = total + took;
+            if took > worst { worst = took; }
+            // (a frame of work for the game: 5 ms)
+            JThreadTest::sleep(5L);
+            frame = frame + 1;
+        }
+        print("bench: flying on, {label}: update call mean {total / 400L / 1000L} us, worst {worst / 1000L} us, {w.piece_count()} pieces made");
+        w.shutdown();
+        mode = mode + 1;
+    }
+    window.close();
+}
+
 fn expect_model(name: String, path: String, triangles: Int, parts: Int, textured: Bool) -> Model {
     let m = model_load(path);
     check("{name} loads", m.ok);
@@ -333,6 +437,8 @@ pub fn run_tests() {
     tests_camera();
     print("tests: voxel world");
     tests_voxel();
+    print("tests: background loading");
+    tests_async();
     print("tests: audio zones");
     tests_audio();
     print("tests: model loaders");

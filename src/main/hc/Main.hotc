@@ -19,6 +19,7 @@ extern class JProcessMm = "java.lang.Process" {}
 extern class JRuntimeMm = "java.lang.Runtime" {
     static fn getRuntime() -> JRuntimeMm;
     fn exec(&self, command: [String]) -> JProcessMm;
+    fn availableProcessors(&self) -> Int;
 }
 
 fn launch_editor() {
@@ -693,8 +694,16 @@ pub struct LevelInfo {
 // Only the edits are saved: for every column that was carved, the points that differ from what the seed generates, as two lists (point index, density).
 // Loading makes the world from the seed again and the edits are put back as their columns come into range, so the file stays small however far you go.
 // One file per seed.
+// Where the game keeps its save files and its controls: the folder `saves` next to it, or the one named by the environment variable MARSHMALLOW_SAVES (the tests
+// use a fresh one, so they never read or change a real save).
+fn saves_dir() -> String {
+    let dir = EnvM::getenv("MARSHMALLOW_SAVES");
+    if dir != null { return dir; }
+    return "saves";
+}
+
 fn islands_save_path(seed: Int) -> String {
-    return "saves/endless_{seed}.json";
+    return "{saves_dir()}/endless_{seed}.json";
 }
 
 fn islands_save(f: &TerrainWorld, seed: Int) -> Bool {
@@ -723,7 +732,7 @@ fn islands_save(f: &TerrainWorld, seed: Int) -> Bool {
     var doc = json_object();
     json_set(&doc, "seed", json_int(seed));
     json_set(&doc, "columns", columns);
-    let made = fs_create_dirs("saves");
+    let made = fs_create_dirs(saves_dir());
     match fs_write_file(islands_save_path(seed), json_to_string(&doc)) {
         Ok { value: written } => { return true; }
         Err { error: write_error } => {
@@ -785,7 +794,7 @@ fn islands_load(f: &mut TerrainWorld, seed: Int) -> Int {
 //
 // Like the smooth terrain: only the blocks that differ from what the seed generates, per edited column, plus what the player is carrying. One file per seed.
 fn voxels_save_path(seed: Int) -> String {
-    return "saves/blocks_{seed}.json";
+    return "{saves_dir()}/blocks_{seed}.json";
 }
 
 fn voxels_save(f: &VoxelWorld, seed: Int, inventory: &Vec<Int>) -> Bool {
@@ -821,7 +830,7 @@ fn voxels_save(f: &VoxelWorld, seed: Int, inventory: &Vec<Int>) -> Bool {
     json_set(&doc, "seed", json_int(seed));
     json_set(&doc, "columns", columns);
     json_set(&doc, "inventory", carried);
-    let made = fs_create_dirs("saves");
+    let made = fs_create_dirs(saves_dir());
     match fs_write_file(voxels_save_path(seed), json_to_string(&doc)) {
         Ok { value: written } => { return true; }
         Err { error: write_error } => {
@@ -1195,13 +1204,13 @@ fn controls_save(c: &Controls) {
     json_set(&doc, "look", json_num(c.look as Double));
     json_set(&doc, "music", json_num(c.music as Double));
     json_set(&doc, "effects", json_num(c.effects as Double));
-    let saved = fs_write_file("controls.json", json_pretty(&doc, 2));
+    let saved = fs_write_file("{saves_dir()}/controls.json", json_pretty(&doc, 2));
 }
 
 // The saved bindings, or the defaults when there is no file or it does not hold twelve, fourteen or eighteen keys.
 fn controls_load() -> Controls {
     var c = controls_default();
-    match fs_read_file("controls.json") {
+    match fs_read_file("{saves_dir()}/controls.json") {
         Ok { value: text } => {
             match json_parse(text) {
                 Ok { value: doc } => {
@@ -1262,6 +1271,10 @@ fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
 }
 
 fn main() {
+    if EnvM::getenv("MARSHMALLOW_BENCH") != null {
+        run_bench();
+        return;
+    }
     if EnvM::getenv("MARSHMALLOW_TESTS") != null {
         run_tests();
         return;
@@ -1383,6 +1396,13 @@ fn main() {
     if islands_radius_text != null { voxel_radius = islands_radius; }
     if !voxel_mode { voxel_radius = 0; }
     var voxels = voxel_world_new(islands_seed, voxel_radius);
+    // the block world is made and meshed on background threads (not in a snapshot run, which must come out the same every time: there the world is made at once)
+    if voxel_mode && eng.snapshot_path == null {
+        var workers = JRuntimeMm::getRuntime().availableProcessors() - 2;
+        if workers < 2 { workers = 2; }
+        if workers > 8 { workers = 8; }
+        voxels.enable_threads(workers);
+    }
     var inventory = starting_inventory();
     var selected_block = 3;
     var block_cooldown = 0;
@@ -1398,7 +1418,8 @@ fn main() {
         json_set(&spawn_scene, "entities", spawn_list);
         LEVEL_TEXT = json_to_string(&spawn_scene);
         let block_start = Env::currentTimeMillis();
-        let block_made = voxels.update(block_isle.get(0), block_isle.get(2), 100000, 100000);
+        voxels.preload(block_isle.get(0), block_isle.get(2));
+        let block_made = voxels.piece_count();
         print("blocks: seed {islands_seed}, radius {voxel_radius}: {block_made} columns and meshes in {Env::currentTimeMillis() - block_start} ms, {voxels.triangle_count()} triangles");
     }
     let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
@@ -1739,7 +1760,7 @@ fn main() {
                                 voxels.reset_edits();
                                 inventory = starting_inventory();
                                 terrain_edited = !voxels_save(&voxels, islands_seed, &inventory);
-                                let block_remade = voxels.update(game_state.px, game_state.pz, 100000, 100000);
+                                voxels.preload(game_state.px, game_state.pz);
                                 reload_request = 1;
                                 paused = false;
                             }
@@ -1983,7 +2004,11 @@ fn main() {
                 vfocus_x = game_state.px;
                 vfocus_z = game_state.pz;
             }
-            let vstreamed = voxels.update(vfocus_x, vfocus_z, 1, 2);
+            // (with workers the two numbers are how many jobs may run at once; without, how many columns and meshes are made this frame)
+            var column_budget = 1;
+            var mesh_budget = 2;
+            if eng.snapshot_path == null { column_budget = 6; mesh_budget = 6; }
+            let vstreamed = voxels.update(vfocus_x, vfocus_z, column_budget, mesh_budget);
         }
         // keep the sky made around whoever is looking (the player, or the camera in free-fly): a few columns and meshes a frame, nearest first
         if islands_mode {
@@ -2398,6 +2423,7 @@ fn main() {
         angle = angle + 0.01f;
         time = time + 1.0f;
     }
+    voxels.shutdown();
     world.shutdown();
     eng.stop();
     print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
