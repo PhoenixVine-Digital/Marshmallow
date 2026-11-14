@@ -101,7 +101,9 @@ pub fn run_starter() {
             anim = anim_walk;
             if pace > 8.0f { anim = anim_run; }
         }
-        mover.play(anim, 0.25f);
+        // the step matches the speed: walk or run at the pace the puppet really moves, and from the same foot when one changes to the other
+        mover.play_in(&puppet, anim, 0.25f);
+        mover.match_speed(&puppet, pace, 1.7f);
         mover.update(eng.dt);
         // Space waves for the length of the animation; the layer fades in and out
         if eng.key_pressed(32) || (eng.snapshot_path != null && eng.frame == 12) {

@@ -123,7 +123,9 @@ def main():
     track(ARM_R, 'rotation', t5, [quat_x(a * 0.9) for a in swing], 'VEC4')
     track(HIPS, 'translation', t5, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.05, 0.0, 0.05, 0.0)], 'VEC3')
     track(SPINE, 'rotation', t5, [quat_x(a) for a in (4, 4, 4, 4, 4)], 'VEC4')
-    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels})
+    # the stride: the legs are 0.8 long and swing 35 degrees each way in four quarter-cycles, so a foot moves back through the stance at 4 * 0.8 * 35 degrees a
+    # loop: that distance (in the model's units) is what a loop covers when the feet stay planted
+    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * 0.8 * math.radians(35), 4)}})
     # run: a quicker, wider stride, 0.6 seconds, leaning forward
     samplers, channels = [], []
     tr = [0.0, 0.15, 0.3, 0.45, 0.6]
@@ -134,7 +136,7 @@ def main():
     track(ARM_R, 'rotation', tr, [quat_x(a * 1.1) for a in swing], 'VEC4')
     track(HIPS, 'translation', tr, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
-    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels})
+    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * 0.8 * math.radians(55), 4)}})
     # jump: the pose in the air, arms thrown up and legs apart, a little flutter, looping over 0.8 seconds
     samplers, channels = [], []
     tj = [0.0, 0.4, 0.8]
