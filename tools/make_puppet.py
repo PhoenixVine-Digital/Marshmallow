@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes a simple rigged character into ../assets/models/puppet.glb for the stdlib `model` topic: a blocky puppet on seven joints (hips, spine, head, two
-arms, two legs), four coloured materials, and four animations, "idle" (a slow breath, arms swaying), "walk" (legs and arms swinging, a bob), "run" (a quicker, wider stride) and "wave" (the right arm up and waving). Standard
+arms, two legs), four coloured materials, and seven animations: "idle" (a slow breath, arms swaying), "walk" (legs and arms swinging, a bob), "run" (a quicker, wider stride), "jump" (the pose in the air), and three for the right arm, made to be layers: "wave", "dig" (a pick stroke, looping) and "place" (a reach forward, once). Standard
 library only.
 
     python tools/make_puppet.py"""
@@ -135,6 +135,26 @@ def main():
     track(HIPS, 'translation', tr, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
     animations.append({'name': 'run', 'samplers': samplers, 'channels': channels})
+    # jump: the pose in the air, arms thrown up and legs apart, a little flutter, looping over 0.8 seconds
+    samplers, channels = [], []
+    tj = [0.0, 0.4, 0.8]
+    track(LEG_L, 'rotation', tj, [quat_x(a) for a in (28, 14, 28)], 'VEC4')
+    track(LEG_R, 'rotation', tj, [quat_x(a) for a in (-22, -10, -22)], 'VEC4')
+    track(ARM_L, 'rotation', tj, [quat_z(-a) for a in (125, 140, 125)], 'VEC4')
+    track(ARM_R, 'rotation', tj, [quat_z(a) for a in (125, 140, 125)], 'VEC4')
+    track(HIPS, 'translation', tj, [(0.0, 0.8, 0.0), (0.0, 0.83, 0.0), (0.0, 0.8, 0.0)], 'VEC3')
+    track(SPINE, 'rotation', tj, [quat_x(a) for a in (-6, -10, -6)], 'VEC4')
+    animations.append({'name': 'jump', 'samplers': samplers, 'channels': channels})
+    # dig: the right arm swings forward and down over and over, a pick stroke every half second (made to be a layer on the arm)
+    samplers, channels = [], []
+    td = [0.0, 0.25, 0.5]
+    track(ARM_R, 'rotation', td, [quat_x(a) for a in (-35, -125, -35)], 'VEC4')
+    animations.append({'name': 'dig', 'samplers': samplers, 'channels': channels})
+    # place: the right arm reaches forward, holds a beat, and comes back, once, over 0.5 seconds (a layer on the arm)
+    samplers, channels = [], []
+    tp = [0.0, 0.14, 0.32, 0.5]
+    track(ARM_R, 'rotation', tp, [quat_x(a) for a in (0, -92, -92, 0)], 'VEC4')
+    animations.append({'name': 'place', 'samplers': samplers, 'channels': channels})
     # wave: the right arm goes up and waves, and the body leans a little into it (the lean is only for the whole-body use: used as a layer on the arm, the
     # mask leaves it out)
     samplers, channels = [], []
