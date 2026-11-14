@@ -2079,6 +2079,12 @@ fn main() {
             voxel_shader.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
             block_texture.bind();
             let pieces_seen = voxels.draw_visible(&projection.multiply(&view));
+            // the water, see-through, after everything solid
+            eng.begin_blend(false);
+            eng.alpha = 0.62f;
+            eng.set_alpha(&voxel_shader, 1.0f);
+            let water_seen = voxels.draw_water(&projection.multiply(&view), eye.x, eye.z);
+            eng.end_blend();
             cube_shader.use_program();
             if vox_aim { draw_block_frame(&cube_shader, &cube, &projection.multiply(&view), vox_x, vox_y, vox_z); }
         } else if islands_mode {

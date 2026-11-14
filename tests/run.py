@@ -41,6 +41,7 @@ GOLDEN_CASES = {
     'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),
     'pause': (MM, {'MARSHMALLOW_AUTOPAUSE_FRAME': '40', 'MARSHMALLOW_MUTE': '1'}, 70, 0.02, 3.0),
     'foundry_demo': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 150, 0.03, 4.0),
+    'foundry_water': (HF, {'HF_WATER': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 60, 0.04, 4.0),
     'foundry_walk': (HF, {'HF_WALK': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 90, 0.04, 4.0),
 }
 

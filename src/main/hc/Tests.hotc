@@ -499,6 +499,38 @@ fn tests_loaders() {
     check("model_empty", !model_empty().ok && model_empty().triangles == 0);
 }
 
+// A 3 by 3 columns copy of nothing but air, with `id` put at (x, y, z) of the middle column (x and z 0 to 15).
+fn air_with(id: Int, x: Int, y: Int, z: Int, id2: Int, y2: Int) -> VLocal {
+    var b = [0; 48 * 64 * 48];
+    b[(y * 48 + z + 16) * 48 + x + 16] = id;
+    if id2 != 0 { b[(y2 * 48 + z + 16) * 48 + x + 16] = id2; }
+    return VLocal { blocks: b };
+}
+
+fn tests_water() {
+    // one water block in the air: six faces, all in the water mesh, none in the solid one
+    let lone = voxel_piece_geometry(&air_with(11, 5, 6, 5, 0, 0), 0, 0, 0);
+    check("water in the air has no solid faces", lone.idx.length == 0);
+    check("water in the air has six faces of its own", lone.widx.length == 36 && lone.wverts.length == 24 * 9);
+    // the surface is a little below the top of the block
+    var top = 0.0f;
+    var i = 0;
+    while i < 24 {
+        let y = lone.wverts[i * 9 + 1];
+        if y > top { top = y; }
+        i = i + 1;
+    }
+    check("the surface sits below the top of its block", near(top, 6.88f, 0.001f));
+    // on stone: the water loses its bottom face and the stone shows its top against it
+    let on_stone = voxel_piece_geometry(&air_with(11, 5, 6, 5, 3, 5), 0, 0, 0);
+    check("water on stone has five faces", on_stone.widx.length == 30);
+    check("the stone shows all six faces (its top against the water)", on_stone.idx.length == 36);
+    // water in water is not drawn between
+    var two = air_with(11, 5, 6, 5, 11, 7);
+    let stacked = voxel_piece_geometry(&two, 0, 0, 0);
+    check("two stacked water blocks have ten faces", stacked.widx.length == 60);
+}
+
 // Builds one frame of input by hand: the key codes held, the mouse bits and a controller (buttons bits, left stick x/y, triggers).
 fn frame_of(keys: Vec<Int>, mouse: Int, buttons: Int, lx: Float, ly: Float, lt: Float) -> InputFrame {
     return InputFrame { keys: keys, mouse: mouse,
@@ -914,6 +946,8 @@ pub fn run_tests() {
     tests_assets();
     print("tests: input and actions");
     tests_input();
+    print("tests: water mesh");
+    tests_water();
     print("tests: audio zones");
     tests_audio();
     print("tests: audio effects and stereo");

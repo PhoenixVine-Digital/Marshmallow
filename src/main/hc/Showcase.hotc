@@ -205,6 +205,12 @@ pub fn run_showcase() {
         ao.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
         atlas.bind();
         pieces_drawn = world.draw_visible(&eng.view_projection);
+        // the water, see-through, after everything solid
+        eng.begin_blend(false);
+        eng.alpha = 0.62f;
+        eng.set_alpha(&ao, 1.0f);
+        let water_seen = world.draw_water(&eng.view_projection, eng.eye.x, eng.eye.z);
+        eng.end_blend();
         eng.stats.end("world");
         eng.stats.begin("particles");
         motes.draw_3d(&eng.view, &eng.projection, &dot, false);
