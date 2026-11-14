@@ -26,6 +26,9 @@ pub fn run_starter() {
     let crystal = model_load("assets/models/crystal.obj");
     let vase = model_load("assets/models/vase.obj");
     let crate = model_load("assets/models/crate.obj");
+    let lantern = model_load("assets/models/lantern.gltf");
+    let lantern_glb = model_load("assets/models/lantern.glb");
+    print("glTF: lantern {lantern.triangles} triangles in {lantern.parts.length()} parts (textured: {lantern.textured}), .glb {lantern_glb.triangles} triangles, height {lantern_glb.size_y}");
     print("models: tree {tree.triangles}, crystal {crystal.triangles}, vase {vase.triangles} (textured: {vase.textured}), crate {crate.triangles} (textured: {crate.textured})");
 
     let dot = sprite_dot_texture(32);
@@ -100,6 +103,8 @@ pub fn run_starter() {
                 eng.draw_model(&tree, 6.0f, 0.0f, -2.0f, 2.4f, 1.0f, 0.5f, 0.74f, 0.55f);
                 eng.draw_model(&crystal, 5.0f, 0.0f, 3.0f, 2.0f, eng.time * 0.6f, 0.65f, 0.55f, 0.95f);
                 eng.draw_model(&vase, -6.0f, 0.0f, 3.0f, 1.8f, 0.0f, 1.0f, 1.0f, 1.0f);
+                eng.draw_model(&lantern, -2.0f, 0.0f, 5.0f, 3.0f, 0.4f, 1.0f, 1.0f, 1.0f);
+                eng.draw_model(&lantern_glb, 1.5f, 0.0f, 6.0f, 2.2f, -0.5f, 1.0f, 1.0f, 1.0f);
                 eng.draw_model(&crate, 2.0f, 0.0f, -6.0f, 1.4f, 0.5f, 1.0f, 1.0f, 1.0f);
                 eng.draw_model(&crate, 3.4f, 0.0f, -6.2f, 1.0f, -0.3f, 1.0f, 1.0f, 1.0f);
                 c = 0;

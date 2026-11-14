@@ -1,0 +1,255 @@
+{
+ "asset": {
+  "version": "2.0",
+  "generator": "make_gltf.py"
+ },
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "name": "lantern",
+   "translation": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "children": [
+    1,
+    2,
+    3
+   ]
+  },
+  {
+   "name": "base",
+   "mesh": 0,
+   "translation": [
+    0.0,
+    0.1,
+    0.0
+   ],
+   "scale": [
+    0.8,
+    0.2,
+    0.8
+   ]
+  },
+  {
+   "name": "pole",
+   "mesh": 0,
+   "translation": [
+    0.0,
+    0.9,
+    0.0
+   ],
+   "scale": [
+    0.12,
+    1.6,
+    0.12
+   ]
+  },
+  {
+   "name": "lamp",
+   "translation": [
+    0.0,
+    1.95,
+    0.0
+   ],
+   "rotation": [
+    0.0,
+    0.3826834323650898,
+    0.0,
+    0.9238795325112867
+   ],
+   "children": [
+    4,
+    5
+   ]
+  },
+  {
+   "name": "glass",
+   "mesh": 1,
+   "scale": [
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "name": "cap",
+   "mesh": 2,
+   "translation": [
+    0.0,
+    0.38,
+    0.0
+   ],
+   "scale": [
+    0.62,
+    0.1,
+    0.62
+   ]
+  }
+ ],
+ "meshes": [
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 0
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 1
+    }
+   ]
+  },
+  {
+   "primitives": [
+    {
+     "attributes": {
+      "POSITION": 0,
+      "NORMAL": 1,
+      "TEXCOORD_0": 2
+     },
+     "indices": 3,
+     "material": 2
+    }
+   ]
+  }
+ ],
+ "materials": [
+  {
+   "name": "iron",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.3,
+     0.24,
+     0.38,
+     1.0
+    ]
+   }
+  },
+  {
+   "name": "glass",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "baseColorTexture": {
+     "index": 0
+    }
+   }
+  },
+  {
+   "name": "cap",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.85,
+     0.5,
+     0.78,
+     1.0
+    ]
+   }
+  }
+ ],
+ "textures": [
+  {
+   "source": 0
+  }
+ ],
+ "images": [
+  {
+   "uri": "lantern_panes.png"
+  }
+ ],
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3",
+   "min": [
+    -0.5,
+    -0.5,
+    -0.5
+   ],
+   "max": [
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5126,
+   "count": 24,
+   "type": "VEC2"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5123,
+   "count": 36,
+   "type": "SCALAR"
+  }
+ ],
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteOffset": 0,
+   "byteLength": 288,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 288,
+   "byteLength": 288,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 576,
+   "byteLength": 192,
+   "target": 34962
+  },
+  {
+   "buffer": 0,
+   "byteOffset": 768,
+   "byteLength": 72,
+   "target": 34963
+  }
+ ],
+ "buffers": [
+  {
+   "uri": "lantern.bin",
+   "byteLength": 840
+  }
+ ]
+}
