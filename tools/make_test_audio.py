@@ -29,5 +29,8 @@ try:
     ogg = os.path.join(here, '..', 'assets', 'test_stereo.ogg')
     sf.write(ogg, both, rate, format='OGG', subtype='VORBIS')
     print('wrote', os.path.normpath(ogg))
+    mp3 = os.path.join(here, '..', 'assets', 'test_stereo.mp3')
+    sf.write(mp3, both, rate, format='MP3')
+    print('wrote', os.path.normpath(mp3))
 except ImportError:
     print('soundfile is not installed: test_stereo.ogg was not made')

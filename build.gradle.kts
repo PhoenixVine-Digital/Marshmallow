@@ -37,6 +37,8 @@ dependencies {
     runtimeOnly("org.lwjgl", "lwjgl-glfw", classifier = lwjglNatives)
     runtimeOnly("org.lwjgl", "lwjgl-opengl", classifier = lwjglNatives)
     runtimeOnly("org.lwjgl", "lwjgl-stb", classifier = lwjglNatives)
+    // MP3 files: Java's own sound system reads them once this reader is on the class path
+    runtimeOnly("com.googlecode.soundlibs:mp3spi:1.9.5.4")
 }
 
 // `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` -- extra JVM flags for the game, for profiling runs

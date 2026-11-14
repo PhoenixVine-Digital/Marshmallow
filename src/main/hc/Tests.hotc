@@ -835,6 +835,22 @@ fn tests_audio_fx() {
     check("the ogg sides differ: 0.5 and 0.25", near(ogg_left, 0.5f, 0.04f) && near(ogg_right, 0.25f, 0.04f));
     om.close();
 
+    // MP3: the same sound again (the encoder adds a little silence at the start and end)
+    var mm = Mixer::open(44100, 50);
+    let mp3 = mm.load_stereo("assets/test_stereo.mp3");
+    let md = mm.samples.get(mp3);
+    var mp3_left = 0.0f;
+    var mp3_right = 0.0f;
+    var mq = 0;
+    while mq < md.data.length {
+        if md.data[mq] > mp3_left { mp3_left = md.data[mq]; }
+        if md.right.length > 0 && md.right[mq] > mp3_right { mp3_right = md.right[mq]; }
+        mq = mq + 1;
+    }
+    check("an mp3 decodes to about the length of the wav", md.data.length > 7000 && md.data.length < 15000 && md.right.length == md.data.length);
+    check("and keeps its two sides: 0.5 and 0.25", near(mp3_left, 0.5f, 0.08f) && near(mp3_right, 0.25f, 0.08f));
+    mm.close();
+
     // zones carry their own effects
     var zm = Mixer::open(44100, 50);
     var scape = Soundscape::new();
