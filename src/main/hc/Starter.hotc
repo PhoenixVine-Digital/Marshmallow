@@ -6,6 +6,10 @@ use engine;
 use particles;
 use model;
 
+extern class MathStarter = "java.lang.Math" {
+    static fn atan2(y: Double, x: Double) -> Double;
+}
+
 pub fn run_starter() {
     var eng = Engine::start("Marshmallow starter", 1280, 720);
     // the look: a light haze, ink outlines, darker corners, a little paper grain
@@ -29,6 +33,13 @@ pub fn run_starter() {
     let lantern = model_load("assets/models/lantern.gltf");
     let lantern_glb = model_load("assets/models/lantern.glb");
     print("glTF: lantern {lantern.triangles} triangles in {lantern.parts.length()} parts (textured: {lantern.textured}), .glb {lantern_glb.triangles} triangles, height {lantern_glb.size_y}");
+    // the player: a rigged puppet with idle and walk animations (`python tools/make_puppet.py`)
+    let puppet = model_load("assets/models/puppet.glb");
+    let anim_idle = puppet.animation("idle");
+    let anim_walk = puppet.animation("walk");
+    var facing = 0.0f;
+    var anim_time = 0.0f;
+    print("puppet: {puppet.parts.length()} parts, {puppet.nodes.length()} nodes, animations idle {anim_idle} and walk {anim_walk}");
     // animated models: a windmill whose hub turns (a node animation) and a tentacle that bends on its joints (a skin)
     let windmill = model_load("assets/models/windmill.gltf");
     let tentacle = model_load("assets/models/tentacle.glb");
@@ -66,13 +77,21 @@ pub fn run_starter() {
         if eng.key_down(65) || eng.key_down(263) { mx = mx - 1.0f; }
         if eng.key_down(68) || eng.key_down(262) { mx = mx + 1.0f; }
         // (a snapshot run walks by itself, so the picture shows a pickup)
-        if eng.snapshot_path != null { mx = 1.0f; }
+        if eng.snapshot_path != null { mz = 1.0f; }
         px = px + mx * 6.0f * eng.dt;
         pz = pz + mz * 6.0f * eng.dt;
         if px > 9.0f { px = 9.0f; }
         if px < -9.0f { px = -9.0f; }
         if pz > 9.0f { pz = 9.0f; }
         if pz < -9.0f { pz = -9.0f; }
+        // the puppet turns to face where it walks, and walks while it does
+        var anim = anim_idle;
+        if mx != 0.0f || mz != 0.0f {
+            facing = MathStarter::atan2(mx as Double, mz as Double) as Float;
+            anim = anim_walk;
+        }
+        anim_time = anim_time + eng.dt;
+        let hero_pose = puppet.pose(anim, anim_time);
 
         c = 0;
         while c < 8 {
@@ -102,7 +121,7 @@ pub fn run_starter() {
             if stage == 0 { drawing = eng.begin_shadow(px, 0.0f, pz); } else { eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f); }
             if drawing {
                 eng.draw_box(0.0f, -0.25f, 0.0f, 10.0f, 0.25f, 10.0f, 0.59f, 0.87f, 0.69f);
-                eng.draw_box(px, 0.5f, pz, 0.4f, 0.5f, 0.4f, 0.49f, 0.34f, 0.75f);
+                eng.draw_model_pose(&puppet, &hero_pose, px, 0.0f, pz, 1.7f, facing, 1.0f, 1.0f, 1.0f);
                 eng.draw_model(&tree, -4.0f, 0.0f, -5.0f, 3.2f, 0.0f, 0.45f, 0.7f, 0.5f);
                 eng.draw_model(&tree, 6.0f, 0.0f, -2.0f, 2.4f, 1.0f, 0.5f, 0.74f, 0.55f);
                 eng.draw_model(&crystal, 5.0f, 0.0f, 3.0f, 2.0f, eng.time * 0.6f, 0.65f, 0.55f, 0.95f);
