@@ -361,7 +361,78 @@ pub fn run_bench() {
         w.shutdown();
         mode = mode + 1;
     }
+    // a big model (BENCH_MODEL=path, for example one made by tools/make_highpoly.py): read and made in one blocking call, or in the background with the frame loop
+    // (here a 5 ms nap and a call to update) going on: how long the main thread is held up
+    let big = JSystemTest::getenv("BENCH_MODEL");
+    if big != null {
+        let t2 = JSystemTest::nanoTime();
+        let direct = model_load(big);
+        print("bench: {big}: {direct.triangles} triangles, blocking load held the main thread for {(JSystemTest::nanoTime() - t2) / 1000000L} ms");
+        var mixer = Mixer::open(44100, 50);
+        var assets = Assets::new(2, mixer.rate);
+        let t3 = JSystemTest::nanoTime();
+        let h = assets.load_model(big);
+        var held = JSystemTest::nanoTime() - t3;
+        var worst = held;
+        var frames = 0;
+        while !assets.is_ready(h) && frames < 2000 {
+            let before = JSystemTest::nanoTime();
+            assets.update(&mut mixer, 2);
+            let took = JSystemTest::nanoTime() - before;
+            held = held + took;
+            if took > worst { worst = took; }
+            JThreadTest::sleep(5L);
+            frames = frames + 1;
+        }
+        print("bench: background load: ready after {(JSystemTest::nanoTime() - t3) / 1000000L} ms ({frames} frames of 5 ms), the main thread was held up {held / 1000000L} ms in all, worst single call {worst / 1000000L} ms");
+        assets.shutdown();
+        mixer.close();
+    }
     window.close();
+}
+
+// Models, pictures and sounds loaded by workers and made on this thread: the same things as loading them directly, the handles ready only after an update, a limit
+// on how many are made at once, a missing file reported.
+fn tests_assets() {
+    var mixer = Mixer::open(44100, 50);
+    var assets = Assets::new(3, mixer.rate);
+    let crate = assets.load_model("assets/models/crate.obj");
+    let lantern = assets.load_model("assets/models/lantern.glb");
+    let puppet = assets.load_model("assets/models/puppet.glb");
+    let robot = assets.load_model("assets/models/robot.bbmodel");
+    let picture = assets.load_texture("assets/models/crate.png");
+    let beep = assets.load_sound("assets/beep.wav");
+    let missing = assets.load_model("assets/models/nothing.glb");
+    check("a missing file fails at once", assets.failed(missing) && !assets.is_ready(missing));
+    check("nothing is made before an update", !assets.is_ready(crate) && !assets.is_ready(beep));
+    check("not ready gives an empty model and no sound", !assets.model(crate).ok && assets.sound(beep) == 0 - 1 && assets.texture(picture).id == 0);
+    // give the workers time, then make them one at a time
+    JThreadTest::sleep(1500L);
+    let first = assets.update(&mut mixer, 1);
+    check("update makes at most what it is allowed", first == 1);
+    check("the rest is still pending", assets.pending() == 5);
+    assets.wait_all(&mut mixer);
+    check("wait_all leaves nothing pending", assets.pending() == 0);
+    check("all arrived", assets.is_ready(crate) && assets.is_ready(lantern) && assets.is_ready(puppet) && assets.is_ready(robot) && assets.is_ready(picture) && assets.is_ready(beep));
+    let direct_lantern = model_load("assets/models/lantern.glb");
+    check("a loaded lantern is the same as a direct one", assets.model(lantern).triangles == direct_lantern.triangles && assets.model(lantern).parts.length() == direct_lantern.parts.length() && assets.model(lantern).textured);
+    check("loaded meshes are on the graphics card", assets.model(lantern).parts.get(0).mesh.vao != 0 && assets.model(puppet).parts.get(0).mesh.vao != 0 && assets.model(crate).parts.get(0).mesh.vao != 0);
+    check("loaded textures are on the graphics card", assets.model(crate).parts.get(0).texture.id != 0 && assets.model(robot).parts.get(0).texture.id != 0);
+    check("the puppet keeps its animations and skin", assets.model(puppet).anims.length() == 7 && assets.model(puppet).skins.length() == 1 && assets.model(puppet).parts.get(0).skin == 0);
+    check("the robot", assets.model(robot).triangles == 120 && assets.model(robot).parts.length() == 7);
+    check("a texture", assets.texture(picture).id != 0 && assets.texture(picture).width == 64 && assets.texture(picture).height == 64);
+    check("a sound", assets.sound(beep) >= 0);
+    // a model that uses one picture on several parts uploads it once: the lantern has one textured part
+    check("model parts have given up their raw data", assets.model(puppet).parts.get(0).verts.length == 0);
+    assets.shutdown();
+    // with no workers a job is read in the call and made at the next update
+    var plain = Assets::new(0, mixer.rate);
+    let h = plain.load_model("assets/models/tree.obj");
+    check("no workers: not made yet", !plain.is_ready(h) && plain.pending() == 1);
+    plain.update(&mut mixer, 5);
+    check("no workers: made by the update", plain.is_ready(h) && plain.model(h).triangles == 68);
+    plain.shutdown();
+    mixer.close();
 }
 
 fn expect_model(name: String, path: String, triangles: Int, parts: Int, textured: Bool) -> Model {
@@ -439,6 +510,8 @@ pub fn run_tests() {
     tests_voxel();
     print("tests: background loading");
     tests_async();
+    print("tests: asset loading");
+    tests_assets();
     print("tests: audio zones");
     tests_audio();
     print("tests: model loaders");
