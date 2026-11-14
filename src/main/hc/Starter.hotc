@@ -40,6 +40,8 @@ pub fn run_starter() {
     let anim_run = puppet.animation("run");
     // the animator changes between them smoothly: a quarter second of mixing
     var mover = Animator::new();
+    // no more than three strides a second, however fast it goes (over that the feet slide a little instead of the legs blurring)
+    mover.max_cadence = 3.0f;
     // a layer: Space waves the right arm over whatever the legs are doing
     let anim_wave = puppet.animation("wave");
     var layers = Vec<Layer> { data: [], len: 0 };

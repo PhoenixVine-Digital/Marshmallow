@@ -8,20 +8,22 @@ import json, math, os, struct
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'assets', 'models')
 
+# the length of the legs (a person's are close to half their height: this puppet's were 0.8 of 1.98, which at game speeds made the legs cycle too fast)
+LEG = 0.95
 # joints: name, parent, position in the rest pose (in the model's space)
-JOINTS = [('hips', -1, (0.0, 0.8, 0.0)), ('spine', 0, (0.0, 0.8, 0.0)), ('head', 1, (0.0, 1.5, 0.0)), ('arm left', 1, (-0.4, 1.4, 0.0)),
-          ('arm right', 1, (0.4, 1.4, 0.0)), ('leg left', 0, (-0.15, 0.8, 0.0)), ('leg right', 0, (0.15, 0.8, 0.0))]
+JOINTS = [('hips', -1, (0.0, LEG, 0.0)), ('spine', 0, (0.0, LEG, 0.0)), ('head', 1, (0.0, LEG + 0.7, 0.0)), ('arm left', 1, (-0.4, LEG + 0.6, 0.0)),
+          ('arm right', 1, (0.4, LEG + 0.6, 0.0)), ('leg left', 0, (-0.15, LEG, 0.0)), ('leg right', 0, (0.15, LEG, 0.0))]
 HIPS, SPINE, HEAD, ARM_L, ARM_R, LEG_L, LEG_R = range(7)
 
 # body parts: material, joint, centre, size
 SKIN, SHIRT, PANTS, INK = range(4)
 PARTS = [
-    (SKIN, HEAD, (0.0, 1.7, 0.0), (0.4, 0.4, 0.4)), (SKIN, HEAD, (0.0, 1.67, 0.22), (0.1, 0.1, 0.1)),
-    (INK, HEAD, (0.0, 1.94, 0.0), (0.44, 0.1, 0.44)), (INK, HEAD, (-0.09, 1.74, 0.205), (0.06, 0.06, 0.02)), (INK, HEAD, (0.09, 1.74, 0.205), (0.06, 0.06, 0.02)),
-    (SHIRT, SPINE, (0.0, 1.15, 0.0), (0.6, 0.7, 0.3)),
-    (SHIRT, ARM_L, (-0.4, 1.075, 0.0), (0.18, 0.65, 0.2)), (SHIRT, ARM_R, (0.4, 1.075, 0.0), (0.18, 0.65, 0.2)),
-    (SKIN, ARM_L, (-0.4, 0.72, 0.0), (0.16, 0.12, 0.18)), (SKIN, ARM_R, (0.4, 0.72, 0.0), (0.16, 0.12, 0.18)),
-    (PANTS, LEG_L, (-0.15, 0.4, 0.0), (0.22, 0.8, 0.24)), (PANTS, LEG_R, (0.15, 0.4, 0.0), (0.22, 0.8, 0.24)),
+    (SKIN, HEAD, (0.0, LEG + 0.9, 0.0), (0.4, 0.4, 0.4)), (SKIN, HEAD, (0.0, LEG + 0.87, 0.22), (0.1, 0.1, 0.1)),
+    (INK, HEAD, (0.0, LEG + 1.14, 0.0), (0.44, 0.1, 0.44)), (INK, HEAD, (-0.09, LEG + 0.94, 0.205), (0.06, 0.06, 0.02)), (INK, HEAD, (0.09, LEG + 0.94, 0.205), (0.06, 0.06, 0.02)),
+    (SHIRT, SPINE, (0.0, LEG + 0.35, 0.0), (0.6, 0.7, 0.3)),
+    (SHIRT, ARM_L, (-0.4, LEG + 0.275, 0.0), (0.18, 0.65, 0.2)), (SHIRT, ARM_R, (0.4, LEG + 0.275, 0.0), (0.18, 0.65, 0.2)),
+    (SKIN, ARM_L, (-0.4, LEG - 0.08, 0.0), (0.16, 0.12, 0.18)), (SKIN, ARM_R, (0.4, LEG - 0.08, 0.0), (0.16, 0.12, 0.18)),
+    (PANTS, LEG_L, (-0.15, LEG / 2, 0.0), (0.22, LEG, 0.24)), (PANTS, LEG_R, (0.15, LEG / 2, 0.0), (0.22, LEG, 0.24)),
 ]
 COLORS = {SKIN: [0.95, 0.78, 0.64, 1.0], SHIRT: [0.49, 0.34, 0.75, 1.0], PANTS: [0.30, 0.38, 0.50, 1.0], INK: [0.15, 0.11, 0.20, 1.0]}
 NAMES = {SKIN: 'skin', SHIRT: 'shirt', PANTS: 'pants', INK: 'ink'}
@@ -116,27 +118,27 @@ def main():
     # walk: one stride a second
     samplers, channels = [], []
     t5 = [0.0, 0.25, 0.5, 0.75, 1.0]
-    swing = [35, 0, -35, 0, 35]
+    swing = [45, 0, -45, 0, 45]
     track(LEG_L, 'rotation', t5, [quat_x(a) for a in swing], 'VEC4')
     track(LEG_R, 'rotation', t5, [quat_x(-a) for a in swing], 'VEC4')
     track(ARM_L, 'rotation', t5, [quat_x(-a * 0.9) for a in swing], 'VEC4')
     track(ARM_R, 'rotation', t5, [quat_x(a * 0.9) for a in swing], 'VEC4')
-    track(HIPS, 'translation', t5, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.05, 0.0, 0.05, 0.0)], 'VEC3')
+    track(HIPS, 'translation', t5, [(0.0, LEG + h, 0.0) for h in (0.0, 0.05, 0.0, 0.05, 0.0)], 'VEC3')
     track(SPINE, 'rotation', t5, [quat_x(a) for a in (4, 4, 4, 4, 4)], 'VEC4')
-    # the stride: the legs are 0.8 long and swing 35 degrees each way in four quarter-cycles, so a foot moves back through the stance at 4 * 0.8 * 35 degrees a
+    # the stride: the legs are LEG long and swing 45 degrees each way (65 for the run) in four quarter-cycles, so a foot moves back through the stance at 4 * LEG * 45 degrees a
     # loop: that distance (in the model's units) is what a loop covers when the feet stay planted
-    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * 0.8 * math.radians(35), 4)}})
+    animations.append({'name': 'walk', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * LEG * math.radians(45), 4)}})
     # run: a quicker, wider stride, 0.6 seconds, leaning forward
     samplers, channels = [], []
     tr = [0.0, 0.15, 0.3, 0.45, 0.6]
-    swing = [55, 0, -55, 0, 55]
+    swing = [65, 0, -65, 0, 65]
     track(LEG_L, 'rotation', tr, [quat_x(a) for a in swing], 'VEC4')
     track(LEG_R, 'rotation', tr, [quat_x(-a) for a in swing], 'VEC4')
     track(ARM_L, 'rotation', tr, [quat_x(-a * 1.1) for a in swing], 'VEC4')
     track(ARM_R, 'rotation', tr, [quat_x(a * 1.1) for a in swing], 'VEC4')
-    track(HIPS, 'translation', tr, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
+    track(HIPS, 'translation', tr, [(0.0, LEG + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
-    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * 0.8 * math.radians(55), 4)}})
+    animations.append({'name': 'run', 'samplers': samplers, 'channels': channels, 'extras': {'stride': round(4 * LEG * math.radians(65), 4)}})
     # jump: the pose in the air, arms thrown up and legs apart, a little flutter, looping over 0.8 seconds
     samplers, channels = [], []
     tj = [0.0, 0.4, 0.8]
@@ -144,7 +146,7 @@ def main():
     track(LEG_R, 'rotation', tj, [quat_x(a) for a in (-22, -10, -22)], 'VEC4')
     track(ARM_L, 'rotation', tj, [quat_z(-a) for a in (125, 140, 125)], 'VEC4')
     track(ARM_R, 'rotation', tj, [quat_z(a) for a in (125, 140, 125)], 'VEC4')
-    track(HIPS, 'translation', tj, [(0.0, 0.8, 0.0), (0.0, 0.83, 0.0), (0.0, 0.8, 0.0)], 'VEC3')
+    track(HIPS, 'translation', tj, [(0.0, LEG, 0.0), (0.0, LEG + 0.03, 0.0), (0.0, LEG, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tj, [quat_x(a) for a in (-6, -10, -6)], 'VEC4')
     animations.append({'name': 'jump', 'samplers': samplers, 'channels': channels})
     # dig: the right arm swings forward and down over and over, a pick stroke every half second (made to be a layer on the arm)
@@ -167,7 +169,7 @@ def main():
     # idle: a breath and loose arms over two seconds
     samplers, channels = [], []
     t3 = [0.0, 1.0, 2.0]
-    track(HIPS, 'translation', t3, [(0.0, 0.8, 0.0), (0.0, 0.815, 0.0), (0.0, 0.8, 0.0)], 'VEC3')
+    track(HIPS, 'translation', t3, [(0.0, LEG, 0.0), (0.0, LEG + 0.015, 0.0), (0.0, LEG, 0.0)], 'VEC3')
     track(ARM_L, 'rotation', t3, [quat_z(a) for a in (4, 9, 4)], 'VEC4')
     track(ARM_R, 'rotation', t3, [quat_z(a) for a in (-4, -9, -4)], 'VEC4')
     track(HEAD, 'rotation', t3, [quat_z(a) for a in (0, 3, 0)], 'VEC4')
