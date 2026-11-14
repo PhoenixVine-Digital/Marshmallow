@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes a simple rigged character into ../assets/models/puppet.glb for the stdlib `model` topic: a blocky puppet on seven joints (hips, spine, head, two
-arms, two legs), four coloured materials, and three animations, "idle" (a slow breath, arms swaying), "walk" (legs and arms swinging, a bob) and "run" (a quicker, wider stride). Standard
+arms, two legs), four coloured materials, and four animations, "idle" (a slow breath, arms swaying), "walk" (legs and arms swinging, a bob), "run" (a quicker, wider stride) and "wave" (the right arm up and waving). Standard
 library only.
 
     python tools/make_puppet.py"""
@@ -135,6 +135,13 @@ def main():
     track(HIPS, 'translation', tr, [(0.0, 0.8 + h, 0.0) for h in (0.0, 0.09, 0.0, 0.09, 0.0)], 'VEC3')
     track(SPINE, 'rotation', tr, [quat_x(a) for a in (14, 14, 14, 14, 14)], 'VEC4')
     animations.append({'name': 'run', 'samplers': samplers, 'channels': channels})
+    # wave: the right arm goes up and waves, and the body leans a little into it (the lean is only for the whole-body use: used as a layer on the arm, the
+    # mask leaves it out)
+    samplers, channels = [], []
+    tw = [0.0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1]
+    track(ARM_R, 'rotation', tw, [quat_z(a) for a in (0, 150, 128, 172, 128, 172, 150, 0)], 'VEC4')
+    track(SPINE, 'rotation', tw, [quat_z(a) for a in (0, 6, 6, 6, 6, 6, 6, 0)], 'VEC4')
+    animations.append({'name': 'wave', 'samplers': samplers, 'channels': channels})
     # idle: a breath and loose arms over two seconds
     samplers, channels = [], []
     t3 = [0.0, 1.0, 2.0]

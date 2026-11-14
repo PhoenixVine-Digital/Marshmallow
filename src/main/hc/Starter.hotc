@@ -40,6 +40,11 @@ pub fn run_starter() {
     let anim_run = puppet.animation("run");
     // the animator changes between them smoothly: a quarter second of mixing
     var mover = Animator::new();
+    // a layer: Space waves the right arm over whatever the legs are doing
+    let anim_wave = puppet.animation("wave");
+    var layers = Vec<Layer> { data: [], len: 0 };
+    layers.push(Layer::new(puppet.mask_below("arm right")));
+    var wave_left = 0.0f;
     var facing = 0.0f;
     print("puppet: {puppet.parts.length()} parts, {puppet.nodes.length()} nodes, animations idle {anim_idle}, walk {anim_walk}, run {anim_run}");
     // animated models: a windmill whose hub turns (a node animation) and a tentacle that bends on its joints (a skin)
@@ -98,7 +103,29 @@ pub fn run_starter() {
         }
         mover.play(anim, 0.25f);
         mover.update(eng.dt);
-        let hero_pose = mover.pose(&puppet);
+        // Space waves for the length of the animation; the layer fades in and out
+        if eng.key_pressed(32) || (eng.snapshot_path != null && eng.frame == 12) {
+            var wave = layers.get(0);
+            wave.start(anim_wave, 0.15f);
+            layers.set(0, wave);
+            wave_left = puppet.animation_length(anim_wave);
+        }
+        if wave_left > 0.0f {
+            wave_left = wave_left - eng.dt;
+            if wave_left <= 0.0f {
+                var wave = layers.get(0);
+                wave.stop(0.25f);
+                layers.set(0, wave);
+            }
+        }
+        var li = 0;
+        while li < layers.length() {
+            var layer = layers.get(li);
+            layer.update(eng.dt);
+            layers.set(li, layer);
+            li = li + 1;
+        }
+        let hero_pose = puppet.pose_layers(&mover, &layers);
 
         c = 0;
         while c < 8 {
@@ -161,7 +188,7 @@ pub fn run_starter() {
         eng.batch.line(10.0f, 72.0f, 340.0f, 72.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
         eng.end_2d();
         eng.text("coins {score}", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
-        eng.text("{eng.fps()} fps   W A S D walk, Shift runs, Esc quits", 20.0f, 42.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("{eng.fps()} fps   W A S D walk, Shift runs, Space waves", 20.0f, 42.0f, 0.36f, 0.22f, 0.62f);
 
         // ---- a panel (drawn last, over everything) ----
         eng.ui.begin_panel("Options", 1020.0f, 12.0f, 248.0f, 170.0f);
