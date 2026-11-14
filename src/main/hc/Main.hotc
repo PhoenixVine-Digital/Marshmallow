@@ -1,3 +1,4 @@
+use engine;
 use graphics;
 use math;
 use ecs;
@@ -14,32 +15,6 @@ use terrain;
 use voxel;
 use ui;
 
-// --- `MARSHMALLOW_SNAPSHOT=<file.png>`: after 90 frames, read the rendered frame back from GL (the game's own framebuffer, nothing else on the
-// screen) and write it as a PNG, so a change to how things are drawn can be checked by looking at the picture. ---
-extern class JByteBufferMm = "java.nio.ByteBuffer" {
-    fn get(&self, index: Int) -> Byte;
-}
-extern class BufferUtilsMm = "org.lwjgl.BufferUtils" {
-    static fn createByteBuffer(size: Int) -> JByteBufferMm;
-}
-extern class GL11Read = "org.lwjgl.opengl.GL11" {
-    static GL_RGBA: Int;
-    static GL_UNSIGNED_BYTE: Int;
-    static fn glReadPixels(x: Int, y: Int, width: Int, height: Int, format: Int, type: Int, pixels: JByteBufferMm) -> Unit;
-}
-extern class JImageMm = "java.awt.image.BufferedImage" {
-    fn new(width: Int, height: Int, type: Int) -> Self;
-    fn setRGB(&self, x: Int, y: Int, rgb: Int) -> Unit;
-}
-extern class JRenderedMm = "java.awt.image.RenderedImage" {}
-extern class JFileMm = "java.io.File" {
-    fn new(path: String) -> Self;
-}
-extern class ImageIOMm = "javax.imageio.ImageIO" {
-    static fn write(image: JRenderedMm, format: String, output: JFileMm) -> Bool;
-}
-
-// Starting another program: the editor, from the pause menu (a separate window; this game goes on being what it is).
 extern class JProcessMm = "java.lang.Process" {}
 extern class JRuntimeMm = "java.lang.Runtime" {
     static fn getRuntime() -> JRuntimeMm;
@@ -51,27 +26,6 @@ fn launch_editor() {
     print("starting the editor (Whisk)...");
 }
 
-fn save_snapshot(path: String, width: Int, height: Int) {
-    let pixels = BufferUtilsMm::createByteBuffer(width * height * 4);
-    GL11Read::glReadPixels(0, 0, width, height, GL11Read::GL_RGBA, GL11Read::GL_UNSIGNED_BYTE, pixels);
-    let image = JImageMm::new(width, height, 1);
-    var y = 0;
-    while y < height {
-        var x = 0;
-        while x < width {
-            // GL's rows run bottom to top
-            let at = ((height - 1 - y) * width + x) * 4;
-            let r = (pixels.get(at) as Int) & 255;
-            let g = (pixels.get(at + 1) as Int) & 255;
-            let b = (pixels.get(at + 2) as Int) & 255;
-            image.setRGB(x, y, (r << 16) | (g << 8) | b);
-            x = x + 1;
-        }
-        y = y + 1;
-    }
-    ImageIOMm::write(image as JRenderedMm, "png", JFileMm::new(path));
-    print("snapshot written: {path}");
-}
 
 extern class MathMm = "java.lang.Math" {
     static fn atan2(y: Double, x: Double) -> Double;
@@ -1316,18 +1270,14 @@ fn main() {
         run_showcase();
         return;
     }
-    if !GLFW::glfwInit() {
-        print("GLFW init failed");
-        return;
-    }
     print("Marshmallow booting with Galaxy background...");
-    let window = Window::new(800, 600, "Marshmallow");
+    // the engine shell: the window, input, frame timing, text, panels and sound (see `stdlib/engine.hotc`)
+    var eng = Engine::start_font("Marshmallow", 800, 600, 14);
 
     run_gpu_smoke_test();
     if EnvM::getenv("MARSHMALLOW_VSYNC") != null { GLFW::glfwSwapInterval(0); }
     print("renderer: {GL11Info::glGetString(7937)} | {GL11Info::glGetString(7936)} | GL {GL11Info::glGetString(7938)}");
 
-    GL11Ext::glEnable(GL11Ext::GL_DEPTH_TEST);
 
     // --- Galaxy Background Setup ---
     // `#version 330 core` -- NOT 150. This driver rejects `layout(location=...)` on a vertex
@@ -1579,22 +1529,16 @@ fn main() {
     var time = 0.0f; var angle = 0.0f;
     // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
     // fps number, which hid exactly the dips worth looking at.
-    var stats = FrameStats::new(240);
     // The simulation runs in fixed steps, 60 a second, whatever the frame rate; drawing blends the last two simulated states (see `Frame`).
     var clock = FixedTimestep::new(60);
     // On-screen text: a status line (refreshed twice a second, it is not worth rebuilding every frame) and the controls.
-    let hud = TextRenderer::new(14, 800, 600);
     var hud_line = "";
     var hud_sections = "";
     // `MARSHMALLOW_AUTOCLOSE=<seconds>` closes the window by itself after that long: for timing runs nobody touches (a window being moved or
     // clicked stalls frames by itself, which would hide what the game does on its own).
-    var autoclose_ms = 0L;
-    let autoclose_text = Env::getenv("MARSHMALLOW_AUTOCLOSE");
-    if autoclose_text != null {
-        autoclose_ms = 1000L * (JIntegerMm::parseInt(autoclose_text) as Long);
-    }
     let started_ms = Env::currentTimeMillis();
-    let snapshot_path = Env::getenv("MARSHMALLOW_SNAPSHOT");
+    // the picture hook is the engine's now: ENGINE_SNAPSHOT=file.png (frame ENGINE_SNAPSHOT_FRAME), and ENGINE_AUTOCLOSE=s closes the window by itself
+    let snapshot_path = eng.snapshot_path;
     // `MARSHMALLOW_SNAPSHOT_FRAME=<n>` takes the snapshot at frame n instead of 90, and `MARSHMALLOW_AUTOWALK=left|right|up|down` holds that arrow
     // key down for the whole run -- so the player's collisions can be checked without a person at the keyboard.
     var snapshot_frame = 90;
@@ -1608,9 +1552,8 @@ fn main() {
     // `MARSHMALLOW_AUTOFLY=1` flies the free-fly camera steadily to the east (a test hook for streaming the sky in).
     let autofly = Env::getenv("MARSHMALLOW_AUTOFLY") != null;
     var autocarve = "";
-    // `MARSHMALLOW_UI=1` draws the UI toolkit's demo panels over the game (see `stdlib/ui.hotc`): click, drag the sliders, drag the panels by their title bars.
+    // `MARSHMALLOW_UI=1` draws the UI toolkit's demo panels over the game (see `stdlib/eng.ui.hotc`): click, drag the sliders, drag the panels by their title bars.
     let ui_demo = Env::getenv("MARSHMALLOW_UI") != null;
-    let ui = Ui::new(14, 800, 600);
     var ui_tab = 0;
     var ui_grid = true;
     var ui_snap = false;
@@ -1672,52 +1615,52 @@ fn main() {
     if frame_sleep_text != null {
         frame_sleep_ms = JIntegerMm::parseInt(frame_sleep_text) as Long;
     }
-    let beep = Sound::load("assets/beep.wav");
-    let jump_sfx = Sound::load("assets/jump.wav");
-    let land_sfx = Sound::load("assets/land.wav");
-    let hit_sfx = Sound::load("assets/hit.wav");
-    let dash_sfx = Sound::load("assets/dash.wav");
-    let win_sfx = Sound::load("assets/win.wav");
+    let beep = eng.load_sound("assets/beep.wav");
+    let jump_sfx = eng.load_sound("assets/jump.wav");
+    let land_sfx = eng.load_sound("assets/land.wav");
+    let hit_sfx = eng.load_sound("assets/hit.wav");
+    let dash_sfx = eng.load_sound("assets/dash.wav");
+    let win_sfx = eng.load_sound("assets/win.wav");
+    // two buses on the mixer: the music and the effects, each with the volume the Controls screen sets
+    let bus_music = eng.mixer.new_bus();
+    let bus_fx = eng.mixer.new_bus();
     // The background tune loops for as long as the game runs, starting over with every level; it is turned down while paused and after a win.
-    let music = Sound::load("assets/music.wav");
+    let music = eng.load_sound("assets/music.wav");
     // `MARSHMALLOW_MUTE=1` silences everything (a test hook: the tests should not make noise).
     var mute = false;
-    if Env::getenv("MARSHMALLOW_MUTE") != null { mute = true; }
+    if Env::getenv("MARSHMALLOW_MUTE") != null || Env::getenv("ENGINE_MUTE") != null { mute = true; }
     // the volumes last handed to the sounds, so they are only set again when they change (-1: never)
     var applied_music = -1.0f;
     var applied_effects = -1.0f;
     // set when the effects slider moves, to play a sample at the new level
     var sound_test = false;
-    music.play_loop();
-    var input = Input::new();
+    var music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
 
-    while !window.should_close() {
-        stats.begin_frame();
+    while eng.begin_frame() {
         let sim_steps = clock.tick();
-        stats.begin("input");
-        window.clear(0.02f, 0.02f, 0.05f);
+        eng.stats.begin("input");
+        eng.window.clear(0.02f, 0.02f, 0.05f);
 
-        // --- Mouse Inputs -- `stdlib/input.hotc`'s own `Input::update_mouse` replaces the
+        // --- Mouse Inputs -- `stdlib/eng.input.hotc`'s own `Input::update_mouse` replaces the
         // first_mouse/last_x/last_y boilerplate this loop used to hand-roll itself.
-        input.update_mouse(&window);
-        let dx = input.mouse_dx * controls.look;
-        let dy = input.mouse_dy * controls.look;
+        let dx = eng.input.mouse_dx * controls.look;
+        let dy = eng.input.mouse_dy * controls.look;
 
         // keys that act once per press, read once per frame (the menu always answers to the arrows and W A S D, whatever they are bound to in the game)
-        let esc_pressed = input.just_pressed(&window, 256) || (autopause_frame > 0 && frame_no == autopause_frame);
-        let enter_pressed = input.just_pressed(&window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame);
-        let up_pressed = input.just_pressed(&window, 265) || input.just_pressed(&window, 87);
-        let down_pressed = input.just_pressed(&window, 264) || input.just_pressed(&window, 83);
-        let left_pressed = input.just_pressed(&window, 263) || input.just_pressed(&window, 65);
-        let right_pressed = input.just_pressed(&window, 262) || input.just_pressed(&window, 68);
-        let clear_pressed = input.just_pressed(&window, 259) || input.just_pressed(&window, 261);
+        let esc_pressed = eng.input.just_pressed(&eng.window, 256) || (autopause_frame > 0 && frame_no == autopause_frame);
+        let enter_pressed = eng.input.just_pressed(&eng.window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame);
+        let up_pressed = eng.input.just_pressed(&eng.window, 265) || eng.input.just_pressed(&eng.window, 87);
+        let down_pressed = eng.input.just_pressed(&eng.window, 264) || eng.input.just_pressed(&eng.window, 83);
+        let left_pressed = eng.input.just_pressed(&eng.window, 263) || eng.input.just_pressed(&eng.window, 65);
+        let right_pressed = eng.input.just_pressed(&eng.window, 262) || eng.input.just_pressed(&eng.window, 68);
+        let clear_pressed = eng.input.just_pressed(&eng.window, 259) || eng.input.just_pressed(&eng.window, 261);
         // the mouse: a click is the left button going down, and the cursor only steers the menu selection when it moves (so the arrow keys still work)
-        let mouse_down = input.mouse_button_down(&window, INPUT_MOUSE_LEFT);
+        let mouse_down = eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT);
         var clicked = mouse_down && !mouse_was_down;
         mouse_was_down = mouse_down;
-        var mouse_moved = input.mouse_dx != 0.0f || input.mouse_dy != 0.0f;
-        var menu_mx = input.mouse_x;
-        var menu_my = input.mouse_y;
+        var mouse_moved = eng.input.mouse_dx != 0.0f || eng.input.mouse_dy != 0.0f;
+        var menu_mx = eng.input.mouse_x;
+        var menu_my = eng.input.mouse_y;
         if fake_mouse {
             menu_mx = fake_mx;
             menu_my = fake_my;
@@ -1747,7 +1690,7 @@ fn main() {
                 var found = -1;
                 var scan = 32;
                 while scan <= 348 {
-                    if scan != 256 && found < 0 && input.just_pressed(&window, scan) { found = scan; }
+                    if scan != 256 && found < 0 && eng.input.just_pressed(&eng.window, scan) { found = scan; }
                     scan = scan + 1;
                 }
                 if found >= 0 {
@@ -1802,7 +1745,7 @@ fn main() {
                         } else if menu_item == 4 {
                             launch_editor();
                         } else {
-                            window.request_close();
+                            eng.window.request_close();
                         }
                     }
                 } else {
@@ -1856,23 +1799,23 @@ fn main() {
         var steps_to_run = sim_steps;
         if paused { steps_to_run = 0; }
 
-        if input.just_pressed(&window, 67) { follow_mode = !follow_mode; }
+        if eng.input.just_pressed(&eng.window, 67) { follow_mode = !follow_mode; }
 
         // 1. Rotate (Left Click)
-        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT) {
             yaw = yaw + dx; pitch = pitch + dy;
             if pitch > 89.0f { pitch = 89.0f; }
             if pitch < -89.0f { pitch = -89.0f; }
         }
 
         if follow_mode {
-            if !paused && input.mouse_button_down(&window, INPUT_MOUSE_LEFT) {
+            if !paused && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT) {
                 orbit_yaw = orbit_yaw - dx;
                 orbit_pitch = orbit_pitch + dy;
                 if orbit_pitch < 10.0f { orbit_pitch = 10.0f; }
                 if orbit_pitch > 80.0f { orbit_pitch = 80.0f; }
             }
-            if !paused && input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
+            if !paused && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT) {
                 follow_dist = follow_dist + dy * 0.1f;
                 if follow_dist < 3.0f { follow_dist = 3.0f; }
                 if follow_dist > 25.0f { follow_dist = 25.0f; }
@@ -1908,12 +1851,12 @@ fn main() {
         let up_cam = right.cross(&front).normalize();
 
         // 2. Zoom / Dolly (Right Click)
-        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_RIGHT) {
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT) {
             eye = eye.add(&front.scale(dy * 0.05f));
         }
 
         // 3. Pan (Middle Click)
-        if !paused && !follow_mode && input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE) {
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_MIDDLE) {
             eye = eye.sub(&right.scale(dx * 0.03f));
             eye = eye.add(&up_cam.scale(dy * 0.03f));
         }
@@ -1927,10 +1870,10 @@ fn main() {
         // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
         if autofly && !follow_mode { eye = eye.add(&Vec3 { x: 0.5f, y: 0.0f, z: 0.0f }); }
         if !follow_mode && !paused {
-            if action_down(&window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
-            if action_down(&window, &controls, 1) { eye = eye.sub(&front.scale(fly)); }
-            if action_down(&window, &controls, 2) { eye = eye.sub(&right.scale(fly)); }
-            if action_down(&window, &controls, 3) { eye = eye.add(&right.scale(fly)); }
+            if action_down(&eng.window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
+            if action_down(&eng.window, &controls, 1) { eye = eye.sub(&front.scale(fly)); }
+            if action_down(&eng.window, &controls, 2) { eye = eye.sub(&right.scale(fly)); }
+            if action_down(&eng.window, &controls, 3) { eye = eye.add(&right.scale(fly)); }
         }
 
         // --- Carving (floating islands): a ray from the player (from the camera in free-fly) along the view direction picks the spot. Dig takes ground away
@@ -1955,8 +1898,8 @@ fn main() {
                 aim_y = aim.y;
                 aim_z = aim.z;
                 var carve = 0.0f;
-                if action_down(&window, &controls, 7) || autocarve == "dig" { carve = -14.0f; }
-                if action_down(&window, &controls, 8) || autocarve == "build" { carve = 14.0f; }
+                if action_down(&eng.window, &controls, 7) || autocarve == "dig" { carve = -14.0f; }
+                if action_down(&eng.window, &controls, 8) || autocarve == "build" { carve = 14.0f; }
                 if carve != 0.0f {
                     var carve_dt = clock.frame_seconds();
                     if carve_dt > 0.05f { carve_dt = 0.05f; }
@@ -1989,12 +1932,12 @@ fn main() {
             }
             var b = 1;
             while b <= 6 {
-                if input.just_pressed(&window, 48 + b) { selected_block = b; }
+                if eng.input.just_pressed(&eng.window, 48 + b) { selected_block = b; }
                 b = b + 1;
             }
             if block_cooldown > 0 { block_cooldown = block_cooldown - 1; }
-            let want_dig = action_down(&window, &controls, 7) || autocarve == "dig";
-            let want_build = action_down(&window, &controls, 8) || autocarve == "build";
+            let want_dig = action_down(&eng.window, &controls, 7) || autocarve == "dig";
+            let want_build = action_down(&eng.window, &controls, 8) || autocarve == "build";
             if vhit.hit && block_cooldown == 0 && want_dig {
                 let broken = voxels.get(vhit.x, vhit.y, vhit.z);
                 voxels.set(vhit.x, vhit.y, vhit.z, 0);
@@ -2044,8 +1987,8 @@ fn main() {
             let streamed = islands.update(focus_x, focus_z, 1, 2);
             if streamed > 0 && DEBUG_PLAYER { print("streamed {streamed} columns and meshes, {islands.triangle_count()} triangles"); }
         }
-        stats.end("input");
-        stats.begin("sky+cube");
+        eng.stats.end("input");
+        eng.stats.begin("sky+cube");
         // --- Render Galaxy Background ---
         GL11Ext::glDepthMask(false);
         sky_shader.use_program();
@@ -2126,15 +2069,15 @@ fn main() {
             cube_texture.bind();
             cube.draw();
         }
-        stats.end("sky+cube");
+        eng.stats.end("sky+cube");
 
         // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it using
         // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
         // this one call.
-        let pause_down = window.is_key_down(80);   // P (the key codes the binding does not name are plain numbers)
+        let pause_down = eng.window.is_key_down(80);   // P (the key codes the binding does not name are plain numbers)
         // Rising-edge only -- `stdlib/audio.hotc`'s own `Sound::play` already rewinds+restarts
         // on every call, so without this it would sound like a continuous buzz, not one beep per
-        // press. `input.just_pressed` (from `stdlib/input.hotc`) replaces the hand-rolled
+        // press. `eng.input.just_pressed` (from `stdlib/eng.input.hotc`) replaces the hand-rolled
         // `space_was_down` local this loop used to track itself.
         instances.clear();
         coin_instances.clear();
@@ -2149,28 +2092,29 @@ fn main() {
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
-            music.play_loop();
+            eng.mixer.stop_voice(music_voice);
+            music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
         }
         let view_proj = projection.multiply(&view);
         world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
         world.set_resource(InputState {
             pause_down: pause_down,
-            jump: (follow_mode && action_down(&window, &controls, 4)) || autojump || (autotaps && (frame_no % 90 < 4 || (frame_no % 90 >= 25 && frame_no % 90 < 29))),
-            up: (follow_mode && action_down(&window, &controls, 0)) || autowalk == "up",
-            down: (follow_mode && action_down(&window, &controls, 1)) || autowalk == "down",
-            left: (follow_mode && action_down(&window, &controls, 2)) || autowalk == "left",
-            right: (follow_mode && action_down(&window, &controls, 3)) || autowalk == "right",
-            reset_down: action_down(&window, &controls, 5),
-            dash: (follow_mode && action_down(&window, &controls, 6)) || (autotaps && frame_no % 90 >= 50 && frame_no % 90 < 54),
-            mouse_left: input.mouse_button_down(&window, INPUT_MOUSE_LEFT),
-            mouse_right: input.mouse_button_down(&window, INPUT_MOUSE_RIGHT),
-            mouse_middle: input.mouse_button_down(&window, INPUT_MOUSE_MIDDLE),
+            jump: (follow_mode && action_down(&eng.window, &controls, 4)) || autojump || (autotaps && (frame_no % 90 < 4 || (frame_no % 90 >= 25 && frame_no % 90 < 29))),
+            up: (follow_mode && action_down(&eng.window, &controls, 0)) || autowalk == "up",
+            down: (follow_mode && action_down(&eng.window, &controls, 1)) || autowalk == "down",
+            left: (follow_mode && action_down(&eng.window, &controls, 2)) || autowalk == "left",
+            right: (follow_mode && action_down(&eng.window, &controls, 3)) || autowalk == "right",
+            reset_down: action_down(&eng.window, &controls, 5),
+            dash: (follow_mode && action_down(&eng.window, &controls, 6)) || (autotaps && frame_no % 90 >= 50 && frame_no % 90 < 54),
+            mouse_left: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT),
+            mouse_right: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT),
+            mouse_middle: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_MIDDLE),
             mouse_dx: dx,
             mouse_dy: dy,
             cam_yaw: orbit_yaw * 3.14159265f / 180.0f,
         });
         // The simulation: once per owed fixed step (usually one; none on a frame faster than 60 Hz, a few after a slow one).
-        stats.begin("sim");
+        eng.stats.begin("sim");
         SIM_PHASE = true;
         DRAW_PHASE = false;
         var step_no = 0;
@@ -2184,7 +2128,7 @@ fn main() {
         if sim_steps > 0 { game_state.restart = false; }
         if game_state.won && !was_won {
             print("won in {ft_fmt1(game_state.elapsed)} s");
-            win_sfx.play();
+            eng.mixer.play_on(bus_fx, win_sfx, eng.mixer.position(), 1.0f, 0.0f);
         }
         was_won = game_state.won;
         // volumes: the music is quieter while paused or after a win; applied only when they change
@@ -2193,59 +2137,54 @@ fn main() {
         var effects_volume = controls.effects;
         if mute { music_volume = 0.0f; effects_volume = 0.0f; }
         if music_volume != applied_music {
-            music.set_volume(music_volume);
+            eng.mixer.set_bus_gain(bus_music, music_volume);
             applied_music = music_volume;
         }
         if effects_volume != applied_effects {
-            beep.set_volume(effects_volume);
-            jump_sfx.set_volume(effects_volume);
-            land_sfx.set_volume(effects_volume);
-            hit_sfx.set_volume(effects_volume);
-            dash_sfx.set_volume(effects_volume);
-            win_sfx.set_volume(effects_volume);
+            eng.mixer.set_bus_gain(bus_fx, effects_volume);
             applied_effects = effects_volume;
         }
         if sound_test {
-            beep.play();
+            eng.mixer.play_on(bus_fx, beep, eng.mixer.position(), 1.0f, 0.0f);
             sound_test = false;
         }
         if game_state.jumped {
-            jump_sfx.play();
+            eng.mixer.play_on(bus_fx, jump_sfx, eng.mixer.position(), 1.0f, 0.0f);
             game_state.jumped = false;
             if DEBUG_PLAYER { print("sfx: jump"); }
         }
         if game_state.dashed {
-            dash_sfx.play();
+            eng.mixer.play_on(bus_fx, dash_sfx, eng.mixer.position(), 1.0f, 0.0f);
             game_state.dashed = false;
             if DEBUG_PLAYER { print("sfx: dash"); }
         }
         if game_state.landed {
-            land_sfx.play();
+            eng.mixer.play_on(bus_fx, land_sfx, eng.mixer.position(), 1.0f, 0.0f);
             game_state.landed = false;
             if DEBUG_PLAYER { print("sfx: land"); }
         }
         if game_state.ouch {
-            hit_sfx.play();
+            eng.mixer.play_on(bus_fx, hit_sfx, eng.mixer.position(), 1.0f, 0.0f);
             game_state.ouch = false;
             print("hit: {game_state.hits}");
         }
         if game_state.beep {
-            beep.play();
+            eng.mixer.play_on(bus_fx, beep, eng.mixer.position(), 1.0f, 0.0f);
             game_state.beep = false;
             print("coin collected: {game_state.coins_taken} of {game_state.coins_total}");
         }
-        stats.end("sim");
+        eng.stats.end("sim");
 
         // Drawing: once per frame, blending previous and current state by how far into the next step this frame is.
-        stats.begin("ecs");
+        eng.stats.begin("ecs");
         SIM_PHASE = false;
         DRAW_PHASE = true;
         world.set_resource(Frame { alpha: clock.alpha() });
         world.run_all();
-        stats.end("ecs");
+        eng.stats.end("ecs");
 
         // One draw for the whole ring: send the collected matrices and draw every copy at once.
-        stats.begin("instanced draw");
+        eng.stats.begin("instanced draw");
         let instance_count = instances.upload();
         instanced_shader.use_program();
         instanced_shader.set_mat4("uViewProj", &view_proj);
@@ -2263,25 +2202,25 @@ fn main() {
             instanced_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
             cube.attach_instances(&instances, 3);
         }
-        stats.end("instanced draw");
+        eng.stats.end("instanced draw");
 
         // The HUD goes on last, over the 3D scene.
-        stats.begin("hud");
+        eng.stats.begin("hud");
         if frame_no % 30 == 0 {
             // the report is "<frame figures> | <section times>": two lines of text
-            let report = stats.report();
+            let report = eng.stats.report();
             let bar = report.indexOf("|");
             if bar > 0 {
                 hud_line = report.substring(0, bar);
                 hud_sections = report.substring(bar + 1, report.length());
             }
         }
-        hud.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
-        hud.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
+        eng.text_renderer.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
+        eng.text_renderer.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
         if sky_mode {
-            hud.draw("WASD move   Space jump (twice)   Shift dash   F dig   G build   R respawn   C camera   Esc menu", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+            eng.text_renderer.draw("WASD move   Space jump (twice)   Shift dash   F dig   G build   R respawn   C camera   Esc menu", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         } else {
-            hud.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+            eng.text_renderer.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
         }
         var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
         if voxel_mode { score_line = "block islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}"; }
@@ -2296,13 +2235,13 @@ fn main() {
                 pockets = "{pockets}{mark}{bi} {voxel_block_name(bi)} {inventory.get(bi)}  ";
                 bi = bi + 1;
             }
-            hud.draw(pockets, 8.0f, 556.0f, 1.0f, 1.0f, 0.85f, 0.3f, 1.0f);
+            eng.text_renderer.draw(pockets, 8.0f, 556.0f, 1.0f, 1.0f, 0.85f, 0.3f, 1.0f);
         }
         if game_state.cooldown > 0.0f && !game_state.won {
             let ouch_line = "OUCH!";
-            hud.draw(ouch_line, (800.0f - hud.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
+            eng.text_renderer.draw(ouch_line, (800.0f - eng.text_renderer.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
         }
-        hud.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
+        eng.text_renderer.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
         if game_state.won {
             var win_line = "LEVEL COMPLETE!";
             var again_line = "time {ft_fmt1(game_state.elapsed)} s     press Enter for level {level_no + 2}";
@@ -2310,18 +2249,18 @@ fn main() {
                 win_line = "YOU WIN!";
                 again_line = "time {ft_fmt1(game_state.elapsed)} s     all levels done: press Enter to play again";
             }
-            hud.draw(win_line, (800.0f - hud.width(win_line, 4.0f)) * 0.5f, 220.0f, 4.0f, 0.4f, 1.0f, 0.5f, 1.0f);
-            hud.draw(again_line, (800.0f - hud.width(again_line, 1.5f)) * 0.5f, 290.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+            eng.text_renderer.draw(win_line, (800.0f - eng.text_renderer.width(win_line, 4.0f)) * 0.5f, 220.0f, 4.0f, 0.4f, 1.0f, 0.5f, 1.0f);
+            eng.text_renderer.draw(again_line, (800.0f - eng.text_renderer.width(again_line, 1.5f)) * 0.5f, 290.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f);
         } else if game_state.at_goal {
             let hint_line = "collect all the coins first";
-            hud.draw(hint_line, (800.0f - hud.width(hint_line, 2.0f)) * 0.5f, 270.0f, 2.0f, 1.0f, 0.6f, 0.4f, 1.0f);
+            eng.text_renderer.draw(hint_line, (800.0f - eng.text_renderer.width(hint_line, 2.0f)) * 0.5f, 270.0f, 2.0f, 1.0f, 0.6f, 0.4f, 1.0f);
         }
         if paused {
             // dim the scene and show the menu
-            hud.fill_rect(0.0f, 0.0f, 800.0f, 600.0f, 0.0f, 0.0f, 0.0f, 0.6f);
+            eng.text_renderer.fill_rect(0.0f, 0.0f, 800.0f, 600.0f, 0.0f, 0.0f, 0.0f, 0.6f);
             if menu_screen == 0 {
                 let title = "PAUSED";
-                hud.draw(title, (800.0f - hud.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+                eng.text_renderer.draw(title, (800.0f - eng.text_renderer.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var mi = 0;
                 while mi < 6 {
                     var label = "Resume";
@@ -2332,24 +2271,24 @@ fn main() {
                     if mi == 5 { label = "Quit"; }
                     if mi == menu_item {
                         let marked = "> {label} <";
-                        hud.draw(marked, (800.0f - hud.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
+                        eng.text_renderer.draw(marked, (800.0f - eng.text_renderer.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
                     } else {
-                        hud.draw(label, (800.0f - hud.width(label, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
+                        eng.text_renderer.draw(label, (800.0f - eng.text_renderer.width(label, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
                     }
                     mi = mi + 1;
                 }
                 let menu_hint = "Up / Down or mouse   Enter or click   Esc resume";
-                hud.draw(menu_hint, (800.0f - hud.width(menu_hint, 1.2f)) * 0.5f, 500.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
+                eng.text_renderer.draw(menu_hint, (800.0f - eng.text_renderer.width(menu_hint, 1.2f)) * 0.5f, 500.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
             } else {
                 let controls_title = "CONTROLS";
-                hud.draw(controls_title, (800.0f - hud.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+                eng.text_renderer.draw(controls_title, (800.0f - eng.text_renderer.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
                 var ci = 0;
                 while ci < 14 {
                     let row_y = menu_row_y(1, ci);
                     var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
                     if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
                     if ci < 9 {
-                        hud.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                         var first = key_name(controls.keys.get(ci * 2));
                         var second = key_name(controls.keys.get(ci * 2 + 1));
                         if ci == menu_item {
@@ -2358,112 +2297,100 @@ fn main() {
                             }
                             if menu_slot == 0 { first = "[ {first} ]"; } else { second = "[ {second} ]"; }
                         }
-                        hud.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
-                        hud.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else if ci == 9 {
                         let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
-                        hud.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else if ci == 10 {
                         let music_line = "Music volume         <  {(controls.music * 10.0f + 0.5f) as Int} / 10  >";
-                        hud.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else if ci == 11 {
                         let effects_line = "Effects volume       <  {(controls.effects * 10.0f + 0.5f) as Int} / 10  >";
-                        hud.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else if ci == 12 {
-                        hud.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     } else {
-                        hud.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
                     }
                     ci = ci + 1;
                 }
                 let controls_hint = "Up / Down or mouse: choose    Left / Right: primary or secondary key";
-                hud.draw(controls_hint, (800.0f - hud.width(controls_hint, 1.0f)) * 0.5f, 520.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
+                eng.text_renderer.draw(controls_hint, (800.0f - eng.text_renderer.width(controls_hint, 1.0f)) * 0.5f, 520.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
                 let controls_hint2 = "Enter or click: rebind    Backspace: clear    Esc: back (the camera uses the same keys in free-fly)";
-                hud.draw(controls_hint2, (800.0f - hud.width(controls_hint2, 1.0f)) * 0.5f, 540.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
+                eng.text_renderer.draw(controls_hint2, (800.0f - eng.text_renderer.width(controls_hint2, 1.0f)) * 0.5f, 540.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
             }
         }
         if ui_demo {
-            var ui_wheel = 0.0f;
-            if input.just_pressed(&window, 266) { ui_wheel = 1.0f; }
-            if input.just_pressed(&window, 267) { ui_wheel = -1.0f; }
-            ui.begin(menu_mx, menu_my, mouse_down || (fake_mouse && fake_click_frame > 0 && frame_no == fake_click_frame), ui_wheel);
-            ui.begin_panel("Inspector", 24.0f, 96.0f, 300.0f, 440.0f);
-            ui.row(3);
-            if ui.tab("Object", ui_tab == 0) { ui_tab = 0; }
-            if ui.tab("World", ui_tab == 1) { ui_tab = 1; }
-            if ui.tab("Audio", ui_tab == 2) { ui_tab = 2; }
-            ui.spacer(4.0f);
+            eng.ui.begin_panel("Inspector", 24.0f, 96.0f, 300.0f, 440.0f);
+            eng.ui.row(3);
+            if eng.ui.tab("Object", ui_tab == 0) { ui_tab = 0; }
+            if eng.ui.tab("World", ui_tab == 1) { ui_tab = 1; }
+            if eng.ui.tab("Audio", ui_tab == 2) { ui_tab = 2; }
+            eng.ui.spacer(4.0f);
             if ui_tab == 0 {
-                ui.heading("Transform");
-                ui_scale_x = ui.drag_value("Scale X", ui_scale_x, 0.05f);
-                ui_scale_y = ui.drag_value("Scale Y", ui_scale_y, 0.05f);
-                ui_snap = ui.checkbox("Snap to grid", ui_snap);
-                ui.separator();
-                ui.heading("Actions");
-                ui.row(2);
-                if ui.button("Reset") { ui_scale_x = 1.0f; ui_scale_y = 1.0f; ui_clicks = ui_clicks + 1; }
-                if ui.button_primary("Apply") { ui_clicks = ui_clicks + 1; }
-                ui.tooltip("Apply the change to the scene");
-                ui.label("clicks so far: {ui_clicks}");
+                eng.ui.heading("Transform");
+                ui_scale_x = eng.ui.drag_value("Scale X", ui_scale_x, 0.05f);
+                ui_scale_y = eng.ui.drag_value("Scale Y", ui_scale_y, 0.05f);
+                ui_snap = eng.ui.checkbox("Snap to grid", ui_snap);
+                eng.ui.separator();
+                eng.ui.heading("Actions");
+                eng.ui.row(2);
+                if eng.ui.button("Reset") { ui_scale_x = 1.0f; ui_scale_y = 1.0f; ui_clicks = ui_clicks + 1; }
+                if eng.ui.button_primary("Apply") { ui_clicks = ui_clicks + 1; }
+                eng.ui.tooltip("Apply the change to the scene");
+                eng.ui.label("clicks so far: {ui_clicks}");
             } else if ui_tab == 1 {
-                ui.heading("Physics");
-                ui_gravity = ui.slider("Gravity", ui_gravity, 0.0f, 40.0f);
-                ui_grid = ui.checkbox("Show grid", ui_grid);
-                ui.progress(ui_load, "streaming {(ui_load * 100.0f) as Int}%");
+                eng.ui.heading("Physics");
+                ui_gravity = eng.ui.slider("Gravity", ui_gravity, 0.0f, 40.0f);
+                ui_grid = eng.ui.checkbox("Show grid", ui_grid);
+                eng.ui.progress(ui_load, "streaming {(ui_load * 100.0f) as Int}%");
                 ui_load = ui_load + 0.002f;
                 if ui_load > 1.0f { ui_load = 0.0f; }
-                ui.separator();
-                ui.heading("Layers");
-                if ui.selectable("Terrain", ui_selected == 0) { ui_selected = 0; }
-                if ui.selectable("Coins", ui_selected == 1) { ui_selected = 1; }
-                if ui.selectable("Hazards", ui_selected == 2) { ui_selected = 2; }
-                if ui.selectable("Props", ui_selected == 3) { ui_selected = 3; }
-                if ui.selectable("Sky", ui_selected == 4) { ui_selected = 4; }
+                eng.ui.separator();
+                eng.ui.heading("Layers");
+                if eng.ui.selectable("Terrain", ui_selected == 0) { ui_selected = 0; }
+                if eng.ui.selectable("Coins", ui_selected == 1) { ui_selected = 1; }
+                if eng.ui.selectable("Hazards", ui_selected == 2) { ui_selected = 2; }
+                if eng.ui.selectable("Props", ui_selected == 3) { ui_selected = 3; }
+                if eng.ui.selectable("Sky", ui_selected == 4) { ui_selected = 4; }
             } else {
-                ui.heading("Mixer");
-                ui_volume = ui.slider("Master", ui_volume, 0.0f, 1.0f);
-                controls.music = ui.slider("Music", controls.music, 0.0f, 1.0f);
-                controls.effects = ui.slider("Effects", controls.effects, 0.0f, 1.0f);
-                ui.label_colored("(these are the real volumes)", 3);
+                eng.ui.heading("Mixer");
+                ui_volume = eng.ui.slider("Master", ui_volume, 0.0f, 1.0f);
+                controls.music = eng.ui.slider("Music", controls.music, 0.0f, 1.0f);
+                controls.effects = eng.ui.slider("Effects", controls.effects, 0.0f, 1.0f);
+                eng.ui.label_colored("(these are the real volumes)", 3);
             }
-            ui.end_panel();
-            ui.begin_panel("Notes", 340.0f, 96.0f, 240.0f, 150.0f);
-            ui.label("Paper, ink and a");
-            ui.label("little purple.");
-            if ui.button("Dismiss") { ui_clicks = ui_clicks + 1; }
-            ui.end_panel();
-            ui.end();
-        }
-        stats.end("hud");
+            eng.ui.end_panel();
+            eng.ui.begin_panel("Notes", 340.0f, 96.0f, 240.0f, 150.0f);
+            eng.ui.label("Paper, ink and a");
+            eng.ui.label("little purple.");
+            if eng.ui.button("Dismiss") { ui_clicks = ui_clicks + 1; }
+            eng.ui.end_panel();
+            }
+        eng.stats.end("hud");
 
         frame_no = frame_no + 1;
-        if snapshot_path != null && frame_no == snapshot_frame {
-            save_snapshot(snapshot_path, 800, 600);
-        }
-        stats.begin("present");
-        window.present();
-        stats.end("present");
+        eng.stats.begin("present");
+        eng.end_frame();
+        eng.stats.end("present");
         if frame_sleep_ms > 0L { SleepMm::sleep(frame_sleep_ms); }
-        stats.end_frame();
 
         // Every 120 frames: average, slowest 1%, worst, own work vs waiting for the display, hitches, and the per-section times.
-        let hitch = stats.take_hitch();
+        let hitch = eng.stats.take_hitch();
         if hitch > 0.0f {
             print("hitch {hitch} ms at {WallClock::now().toString()}");
         }
-        if stats.frames_since_report() >= 120 {
-            print(stats.report());
-            stats.mark_reported();
+        if eng.stats.frames_since_report() >= 120 {
+            print(eng.stats.report());
+            eng.stats.mark_reported();
         }
 
         angle = angle + 0.01f;
         time = time + 1.0f;
-        if autoclose_ms > 0L && Env::currentTimeMillis() - started_ms > autoclose_ms {
-            window.request_close();
-        }
     }
     world.shutdown();
-    window.close();
+    eng.stop();
     print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
     if islands_mode && terrain_edited {
         if islands_save(&islands, islands_seed) { print("terrain saved to {islands_save_path(islands_seed)}"); }

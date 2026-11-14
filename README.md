@@ -15,7 +15,7 @@ New games start from `use engine;` (the stdlib `engine` topic): one `Engine` obj
 - **Starter** (`MARSHMALLOW_STARTER=1 ./gradlew run`, `src/main/hc/Starter.hotc`): the smallest whole game on the shell, about 90 lines: walk a box, collect coins, sparks and a ping on pickup, an options panel, shadows from the sun and a glow round each coin. Copy it to begin a game.
 - **Showcase** (`MARSHMALLOW_SHOWCASE=1 ./gradlew run`, `src/main/hc/Showcase.hotc`): the block world drawn only where the camera looks, 3D particles, post effects (fog, ink outlines, vignette, grain, big pixels: keys 1 to 5), an instanced 2D sprite layer (`MARSHMALLOW_SPRITES=n`, Up / Down) and a 2D particle trail, each part timed on screen.
 
-The original game below (levels, block islands) predates the shell and still runs its own loop with the `MARSHMALLOW_*` hooks.
+The original game below (levels, block islands) runs on the shell too: the engine owns its window, input, frame timing, text, panels and sound (the music and the effects are two buses on the engine mixer, set from the Controls screen); the game keeps its own fixed-step simulation, ECS, scene loading and terrain. The picture and auto-close test hooks are the engine's: `ENGINE_SNAPSHOT=file.png` (with `ENGINE_SNAPSHOT_FRAME`), `ENGINE_AUTOCLOSE=s`, `ENGINE_MUTE=1`; the other `MARSHMALLOW_*` hooks below still work.
 
 ## Controls
 
@@ -68,8 +68,8 @@ Each level is a scene file (`assets/level1.json`, ...) listing what is in it; `a
 | Variable | |
 | --- | --- |
 | `MARSHMALLOW_ENTITIES=n` | replace the first orbiter entry's count (rings of 64) to see what a heavier scene costs |
-| `MARSHMALLOW_AUTOCLOSE=s` | close the window by itself after s seconds |
-| `MARSHMALLOW_SNAPSHOT=file.png` | write the rendered frame as a PNG (from above the scene), at frame 90 or `MARSHMALLOW_SNAPSHOT_FRAME` |
+| `ENGINE_AUTOCLOSE=s` | close the window by itself after s seconds |
+| `ENGINE_SNAPSHOT=file.png` | write the rendered frame as a PNG (from above the scene), at frame 90 or `ENGINE_SNAPSHOT_FRAME` |
 | `MARSHMALLOW_AUTOWALK=left\|right\|up\|down`, `MARSHMALLOW_AUTOJUMP=1` | hold an arrow key / Space for the whole run |
 | `MARSHMALLOW_FRAME_SLEEP_MS=ms` | pause every frame, to see the simulation keep its pace at a low frame rate |
 | `MARSHMALLOW_DEBUG_PLAYER=1` | print the player's position twice a second of simulation |
