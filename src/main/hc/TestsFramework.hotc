@@ -293,6 +293,102 @@ fn tests_framework_ui(eng: &mut Engine) {
     check("a drop on the other grid is reported there ({drop_from} of {from_name} to {drop_to})", drop_to == 0 && drop_from == 0 && from_name == "pockets");
 }
 
+// A panel to navigate: a button, a row of two, a slider and a button. Returns what was pressed ("a", "b", "c", "d"; "" for nothing).
+fn nav_demo(eng: &mut Engine, mx: Float, up: Bool, down: Bool, left: Bool, right: Bool, go: Bool, vol: &mut Vec<Float>) -> String {
+    eng.ui.begin(mx, 700.0f, false, 0.0f);
+    eng.ui.set_nav(up, down, left, right, go);
+    eng.ui.begin_panel("Nav", 20.0f, 20.0f, 400.0f, 300.0f);
+    var out = "";
+    if eng.ui.button("a") { out = out + "a"; }
+    eng.ui.row(2);
+    if eng.ui.button("b") { out = out + "b"; }
+    if eng.ui.button("c") { out = out + "c"; }
+    vol.set(0, eng.ui.slider("vol", vol.get(0), 0.0f, 1.0f));
+    if eng.ui.button("d") { out = out + "d"; }
+    eng.ui.end_panel();
+    eng.ui.end();
+    return out;
+}
+
+fn nav_at(eng: &Engine) -> Int {
+    return eng.ui.nav_index(eng.ui.nav_focus);
+}
+
+// Panel size (scaling) and moving between widgets without the mouse.
+fn tests_framework_scale_nav(eng: &mut Engine) {
+    // ---- scaling ----
+    let screen = eng.ui.screen_w;
+    let width1 = eng.ui.tw("hello world", 1.0f);
+    eng.ui.set_scale(2.0f);
+    check("at scale 2 the window is half as wide in layout units ({eng.ui.vw})", near(eng.ui.vw, screen / 2.0f, 0.5f));
+    let width2 = eng.ui.tw("hello world", 1.0f);
+    check("text keeps its size in layout units when scaled ({width1} and {width2})", width2 > width1 * 0.9f && width2 < width1 * 1.1f);
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Scaled", 20.0f, 20.0f, 400.0f, 300.0f);
+    check("a panel 400 wide is drawn 800 pixels wide at scale 2 ({eng.ui.cmds.get(3)})", near(eng.ui.cmds.get(3), 800.0f, 0.5f));
+    eng.ui.end_panel();
+    eng.ui.end();
+    // a click at pixel positions reaches the widget placed in layout units
+    var clicked = false;
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Scaled", 20.0f, 20.0f, 400.0f, 300.0f);
+    let go_pressed = eng.ui.button("go");
+    let btn_x = eng.ui.rx;
+    let btn_y = eng.ui.ry;
+    eng.ui.end_panel();
+    eng.ui.end();
+    var f = 0;
+    while f < 5 {
+        eng.ui.begin((btn_x + 10.0f) * 2.0f, (btn_y + 10.0f) * 2.0f, f == 1 || f == 2, 0.0f);
+        eng.ui.begin_panel("Scaled", 20.0f, 20.0f, 400.0f, 300.0f);
+        if eng.ui.button("go") { clicked = true; }
+        eng.ui.end_panel();
+        eng.ui.end();
+        f = f + 1;
+    }
+    check("a click at pixel positions presses a button placed in layout units at scale 2", clicked);
+    eng.ui.set_scale(1.0f);
+    check("back at scale 1 the layout units are pixels", near(eng.ui.vw, screen, 0.5f));
+
+    // ---- navigation ----
+    var vol = Vec<Float> { data: [], len: 0 };
+    vol.push(0.5f);
+    let quiet = nav_demo(eng, 900.0f, false, false, false, false, false, &mut vol);
+    eng.ui.nav_enable(true);
+    let w0 = nav_demo(eng, 900.0f, false, false, false, false, false, &mut vol);
+    let w1 = nav_demo(eng, 900.0f, false, false, false, false, false, &mut vol);
+    check("navigation puts the ring on the first widget", eng.ui.nav_on && eng.ui.ring && nav_at(eng) == 0);
+    let r1 = nav_demo(eng, 900.0f, false, true, false, false, false, &mut vol);
+    check("down moves to the row's first button ({nav_at(eng)})", nav_at(eng) == 1);
+    let r2 = nav_demo(eng, 900.0f, false, false, false, true, false, &mut vol);
+    check("right moves along the row ({nav_at(eng)})", nav_at(eng) == 2);
+    let r3 = nav_demo(eng, 900.0f, false, false, true, false, false, &mut vol);
+    check("left moves back ({nav_at(eng)})", nav_at(eng) == 1);
+    let r4 = nav_demo(eng, 900.0f, false, true, false, false, false, &mut vol);
+    check("down from the row's first button goes to the slider ({nav_at(eng)})", nav_at(eng) == 3);
+    let r5 = nav_demo(eng, 900.0f, false, false, false, true, false, &mut vol);
+    check("right on a slider raises it and does not move the ring ({vol.get(0)}, {nav_at(eng)})", nav_at(eng) == 3 && near(vol.get(0), 0.55f, 0.001f));
+    let r6 = nav_demo(eng, 900.0f, false, false, true, false, false, &mut vol);
+    let r7 = nav_demo(eng, 900.0f, false, false, true, false, false, &mut vol);
+    check("left lowers it ({vol.get(0)})", near(vol.get(0), 0.45f, 0.001f));
+    let r8 = nav_demo(eng, 900.0f, false, true, false, false, false, &mut vol);
+    check("down goes to the last button ({nav_at(eng)})", nav_at(eng) == 4);
+    let r9 = nav_demo(eng, 900.0f, false, true, false, false, false, &mut vol);
+    check("down at the end stays put ({nav_at(eng)})", nav_at(eng) == 4);
+    let pressed = nav_demo(eng, 900.0f, false, false, false, false, true, &mut vol);
+    check("the activate key presses the widget with the ring ({pressed})", pressed == "d");
+    let r10 = nav_demo(eng, 900.0f, true, false, false, false, false, &mut vol);
+    let r11 = nav_demo(eng, 900.0f, true, false, false, false, false, &mut vol);
+    check("up goes back to the slider and then the row ({nav_at(eng)})", nav_at(eng) == 1 || nav_at(eng) == 2);
+    let all = quiet + w0 + w1 + r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r9 + r10 + r11;
+    check("nothing was pressed by moving ({all})", all.length() == 0);
+    // moving the mouse leaves navigation
+    let moved = nav_demo(eng, 950.0f, false, false, false, false, false, &mut vol);
+    check("moving the mouse turns navigation off", !eng.ui.nav_on);
+    let after = nav_demo(eng, 950.0f, false, false, false, false, true, &mut vol);
+    check("with it off the activate key does nothing", after.length() == 0 && !eng.ui.ring);
+}
+
 // The controls panel and the engine's settings.
 fn tests_framework_settings(eng: &mut Engine) {
     var map_before = eng.actions.save_text();
