@@ -11,6 +11,10 @@ use audio;
 use input;
 use actions;
 
+extern class JThreadTest = "java.lang.Thread" {
+    static fn sleep(ms: Long) -> Unit;
+}
+
 extern class JSystemTest = "java.lang.System" {
     static fn exit(code: Int) -> Unit;
     static fn currentTimeMillis() -> Long;
@@ -723,6 +727,66 @@ fn tests_devtools(eng: &mut Engine) {
     eng.set_hemisphere(0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.0f);
 }
 
+// ---- files changed while the program runs ----
+
+fn copy_file(from: String, to: String) {
+    let bytes = fs_read_bytes(from);
+    fs_write_bytes(to, &bytes.unwrap());
+}
+
+// Runs the asset updates (a few thousand at most, 5 ms apart) until the handle says it was reloaded. Returns whether it did.
+fn wait_reloaded(assets: &mut Assets, mixer: &mut Mixer, h: Int, max_rounds: Int) -> Bool {
+    var i = 0;
+    while i < max_rounds {
+        assets.update(mixer, 2);
+        if assets.reloaded(h) { return true; }
+        JThreadTest::sleep(5L);
+        i = i + 1;
+    }
+    return false;
+}
+
+fn tests_asset_reload() {
+    fs_create_dirs("build/test_reload");
+    let path = "build/test_reload/changing.wav";
+    copy_file("assets/test_stereo.wav", path);
+    var m = Mixer::open(44100, 50);
+    var assets = Assets::new(1, m.rate);
+    let h = assets.load_sound(path);
+    assets.wait_all(&mut m);
+    let first_length = m.samples.get(assets.sound(h)).data.length;
+    check("a sound loaded for the reload test", assets.is_ready(h) && first_length > 8000);
+    check("loading is not a reload", !assets.reloaded(h));
+    // nothing changes while nothing is watched
+    JThreadTest::sleep(30L);
+    copy_file("assets/beep.wav", path);
+    var quiet = 0;
+    while quiet < 60 { assets.update(&mut m, 2); quiet = quiet + 1; }
+    check("a changed file is left alone when it is not watched", !assets.reloaded(h) && m.samples.get(assets.sound(h)).data.length == first_length);
+    // watched: the new file is read and swapped in
+    assets.set_watch(true);
+    check("a changed file is read again when watched", wait_reloaded(&mut assets, &mut m, h, 3000));
+    let expected = audio_decode("assets/beep.wav", m.rate).data.length;
+    check("with the new file's sound", m.samples.get(assets.sound(h)).data.length == expected && expected != first_length);
+    check("the news is told once", !assets.reloaded(h));
+    // a broken file: the old sound stays
+    let good_id = assets.sound(h);
+    JThreadTest::sleep(30L);
+    var junk = Vec<Int> { data: [], len: 0 };
+    var j = 0;
+    while j < 200 { junk.push((j * 37) % 251); j = j + 1; }
+    fs_write_bytes(path, &junk);
+    check("a file that is not a sound is not taken", !wait_reloaded(&mut assets, &mut m, h, 300) && assets.sound(h) == good_id && assets.is_ready(h));
+    // and mended: it comes back
+    JThreadTest::sleep(30L);
+    copy_file("assets/test_stereo.wav", path);
+    check("a mended file is read again", wait_reloaded(&mut assets, &mut m, h, 3000));
+    check("with its own sound again", m.samples.get(assets.sound(h)).data.length == first_length);
+    assets.shutdown();
+    m.close();
+    fs_delete_all("build/test_reload");
+}
+
 fn tests_point_shadows() {
     var eng = Engine::start("point shadow tests", 128, 128);
     eng.light_color = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
@@ -1216,6 +1280,8 @@ pub fn run_tests() {
     tests_culling();
     print("tests: water mesh");
     tests_water();
+    print("tests: files changing");
+    tests_asset_reload();
     print("tests: audio zones");
     tests_audio();
     print("tests: audio effects and stereo");
