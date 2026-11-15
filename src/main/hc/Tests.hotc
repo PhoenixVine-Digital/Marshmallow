@@ -671,6 +671,58 @@ fn tests_hemisphere(eng: &mut Engine) {
     eng.set_hemisphere(0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.0f);
 }
 
+// ---- developer tools: the console's commands ----
+
+fn tests_devtools(eng: &mut Engine) {
+    let w = dev_words("  fx   ssao  1.5 ");
+    check("a command line splits into words", w.length() == 3 && w.get(0) == "fx" && w.get(1) == "ssao" && w.get(2) == "1.5");
+    check("an empty line has no words", dev_words("   ").length() == 0);
+    check("numbers", near(dev_number("2.5", 0.0f), 2.5f, 0.0001f) && near(dev_number("x", 7.0f), 7.0f, 0.0001f));
+    check("flags", dev_flag("on", false) && !dev_flag("off", true) && dev_flag("?", true) && !dev_flag("?", false));
+    check("frame classes", dev_frame_class(10.0f) == 0 && dev_frame_class(20.0f) == 1 && dev_frame_class(50.0f) == 2);
+    check("one decimal", dev_ms(18.275732f) == "18.3" && dev_ms(0.04f) == "0.0" && dev_ms(5.0f) == "5.0");
+
+    // the engine's own commands act on the engine
+    eng.run_command("fx ssao 1.5");
+    check("fx sets an effect", near(eng.fx.ssao, 1.5f, 0.0001f));
+    eng.run_command("fx bloom 0.4");
+    eng.run_command("fx fog 0.02");
+    eng.run_command("fx pixel 3");
+    check("fx knows bloom, fog and pixel", near(eng.fx.bloom, 0.4f, 0.0001f) && near(eng.fx.fog_density, 0.02f, 0.0001f) && near(eng.fx.pixel_size, 3.0f, 0.0001f));
+    eng.run_command("fx nonsense 1");
+    check("an unknown effect is said so", eng.dbg.log.get(eng.dbg.log.length() - 1).length() > 5 && eng.console_command() == "");
+    eng.run_command("cull off");
+    check("cull off", !eng.culling);
+    eng.run_command("cull on");
+    check("cull on", eng.culling);
+    eng.run_command("sun 0.5 0.6 0.7");
+    check("sun sets the sun colour", near(eng.light_color.x, 0.5f, 0.0001f) && near(eng.light_color.z, 0.7f, 0.0001f));
+    eng.run_command("ambient 0.1 0.2 0.3");
+    check("ambient sets the ambient colour", near(eng.ambient.y, 0.2f, 0.0001f) && eng.hemisphere == 0.0f);
+    eng.run_command("volume 0.25");
+    check("volume", near(eng.mixer.volume, 0.25f, 0.0001f));
+    eng.run_command("overlay on");
+    check("overlay on", eng.dbg.overlay);
+    eng.run_command("overlay off");
+    check("overlay off", !eng.dbg.overlay);
+    eng.run_command("clear");
+    check("clear empties the console", eng.dbg.log.length() == 0);
+
+    // what the engine does not know goes to the game, in order
+    eng.run_command("give stone 20");
+    eng.run_command("teleport 5 6");
+    check("unknown commands wait for the game", eng.console_command() == "give stone 20" && eng.console_command() == "teleport 5 6" && eng.console_command() == "");
+    eng.console_print("done");
+    check("the game can answer", eng.dbg.log.get(eng.dbg.log.length() - 1) == "done");
+    check("what was typed is in the console too", eng.dbg.log.get(0) == "> give stone 20");
+
+    // while the console is open keys read as nothing
+    eng.dbg.console_open = true;
+    check("keys are ignored while the console is open", !eng.key_down(65) && !eng.key_pressed(65) && eng.console_is_open());
+    eng.dbg.console_open = false;
+    eng.set_hemisphere(0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.0f);
+}
+
 fn tests_point_shadows() {
     var eng = Engine::start("point shadow tests", 128, 128);
     eng.light_color = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
@@ -709,6 +761,7 @@ fn tests_point_shadows() {
     let off_without = ps_probes(&eng, 2);
     check("with the strength at 0 there is no shadow", off_with.get(0) > off_without.get(0) * 0.9f);
     tests_hemisphere(&mut eng);
+    tests_devtools(&mut eng);
     eng.stop();
 }
 

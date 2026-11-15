@@ -234,6 +234,33 @@ def perf_tests(update, slack=1.5):
     return all_ok
 
 
+def tool_tests():
+    """the profiler writes a csv with a header, the frame numbers and a column for each timed section"""
+    print('== developer tools')
+    out = os.path.join(tempfile.mkdtemp(prefix='engine_test_profile_'), 'profile.csv')
+    r, secs = run_game(MM, {'MARSHMALLOW_SHOWCASE': '1'}, {'ENGINE_PROFILE': out, 'ENGINE_AUTOCLOSE': '6'})
+    ok = True
+    try:
+        lines = open(out).read().splitlines()
+    except OSError:
+        print('  profile  FAILED: no file was written')
+        return False
+    header = lines[0].split(',')
+    rows = [l.split(',') for l in lines[1:]]
+    checks = [
+        ('header starts with frame and period', header[:2] == ['frame', 'period_ms']),
+        ('has a column for each timed section', all(n in header for n in ('simulate', 'world', 'particles'))),
+        ('has more than 30 frames', len(rows) > 30),
+        ('frames count up', [int(r[0]) for r in rows[:5]] == sorted(int(r[0]) for r in rows[:5])),
+        ('periods are numbers above zero', all(float(r[1]) > 0 for r in rows[5:])),
+    ]
+    for name, good in checks:
+        print('  %-40s %s' % (name, 'ok' if good else 'FAILED'))
+        ok = ok and good
+    shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+    return ok
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     update = '--update' in sys.argv
@@ -244,6 +271,8 @@ def main():
         ok = unit_tests() and ok
     if what in ('all', 'golden'):
         ok = golden_tests(names, update) and ok
+    if what in ('all', 'tools'):
+        ok = tool_tests() and ok
     if what == 'perf':
         ok = perf_tests(update) and ok
     print('\nALL PASSED' if ok else '\nSOME FAILED')
