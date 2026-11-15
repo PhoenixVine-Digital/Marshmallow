@@ -1,0 +1,236 @@
+// Tests of the synthesizer (`synth.hotc`) and of the music tools built on it. Called from `run_tests` in Tests.hotc.
+
+// How many times the sample rises through zero, from frame `from` to `to`: counted per second it is the pitch of a clean tone.
+fn rising_zeros(d: [Float], from: Int, to: Int) -> Int {
+    var n = 0;
+    var i = from + 1;
+    while i < to {
+        if d[i - 1] < 0.0f && d[i] >= 0.0f { n = n + 1; }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn rms_of(d: [Float], from: Int, to: Int) -> Float {
+    var sum = 0.0f;
+    var i = from;
+    while i < to { sum = sum + d[i] * d[i]; i = i + 1; }
+    return (Math::sqrt((sum / ((to - from) as Float)) as Double)) as Float;
+}
+
+// How rough the sound is: the average bend between three frames in a row (the second difference: a smooth slow wave has almost none, high frequencies have a lot).
+fn roughness(d: [Float], from: Int, to: Int) -> Float {
+    var sum = 0.0f;
+    var i = from + 2;
+    while i < to {
+        var step = d[i] - 2.0f * d[i - 1] + d[i - 2];
+        if step < 0.0f { step = 0.0f - step; }
+        sum = sum + step;
+        i = i + 1;
+    }
+    return sum / ((to - from) as Float);
+}
+
+fn peak_of(d: [Float]) -> Float {
+    var m = 0.0f;
+    var i = 0;
+    while i < d.length {
+        var v = d[i];
+        if v < 0.0f { v = 0.0f - v; }
+        if v > m { m = v; }
+        i = i + 1;
+    }
+    return m;
+}
+
+fn same_samples(a: [Float], b: [Float]) -> Bool {
+    if a.length != b.length { return false; }
+    var i = 0;
+    while i < a.length {
+        if a[i] != b[i] { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn tests_synth() {
+    let rate = 44100;
+    check("A4 is 440 Hz and middle C is 261.6", near(synth_note_hz(69), 440.0f, 0.01f) && near(synth_note_hz(60), 261.63f, 0.05f) && near(synth_note_hz(81), 880.0f, 0.05f));
+
+    // pitch: a plain sine at A4 for half a second crosses zero upward about 440 times a second
+    var sine = patch_default();
+    sine.attack = 0.001f;
+    sine.release = 0.01f;
+    sine.sustain = 1.0f;
+    let tone = synth_render(&sine, 69, 0.5f, 1.0f, rate);
+    check("a sine of A4 held half a second is that many frames long", tone.data.length == ((0.51f * 44100.0f) as Int));
+    let zc = rising_zeros(tone.data, 2000, 22000);
+    check("a sine at A4 has the pitch of 440 Hz ({zc} rises in 20000 frames)", zc >= 196 && zc <= 202);
+    let low_tone = synth_render(&sine, 57, 0.5f, 1.0f, rate);
+    let zc_low = rising_zeros(low_tone.data, 2000, 22000);
+    check("an octave down has half the pitch ({zc_low})", zc_low >= 97 && zc_low <= 101);
+    var saw = patch_default();
+    saw.wave1 = 2;
+    saw.attack = 0.001f;
+    saw.release = 0.01f;
+    saw.sustain = 1.0f;
+    let saw_tone = synth_render(&saw, 69, 0.5f, 1.0f, rate);
+    let zs = rising_zeros(saw_tone.data, 2000, 22000);
+    check("a saw at A4 has the pitch of 440 Hz ({zs})", zs >= 196 && zs <= 202);
+    var sq = patch_default();
+    sq.wave1 = 3;
+    sq.attack = 0.001f;
+    sq.release = 0.01f;
+    sq.sustain = 1.0f;
+    let sq_tone = synth_render(&sq, 69, 0.5f, 1.0f, rate);
+    let zq = rising_zeros(sq_tone.data, 2000, 22000);
+    check("a square at A4 has the pitch of 440 Hz ({zq})", zq >= 196 && zq <= 202);
+
+    // the envelope: it rises over the attack, and fades to nothing after the note is let go
+    var env = patch_default();
+    env.attack = 0.1f;
+    env.decay = 0.2f;
+    env.sustain = 0.5f;
+    env.release = 0.2f;
+    let enved = synth_render(&env, 69, 0.6f, 1.0f, rate);
+    let early = rms_of(enved.data, 0, 441);
+    let at_peak = rms_of(enved.data, 4000, 4800);
+    let sustained = rms_of(enved.data, 15000, 16000);
+    let end_level = rms_of(enved.data, enved.data.length - 200, enved.data.length);
+    check("it starts quiet and rises over the attack ({early} then {at_peak})", early < at_peak * 0.3f);
+    check("it settles to the sustain level, half the peak ({sustained} against {at_peak})", sustained > at_peak * 0.35f && sustained < at_peak * 0.75f);
+    check("it dies away to nothing after the release ({end_level})", end_level < sustained * 0.05f);
+    check("a note is held plus released long", enved.data.length == (((0.6f + 0.2f) * 44100.0f) as Int));
+
+    // velocity
+    let loud = synth_render(&sine, 69, 0.3f, 1.0f, rate);
+    let soft = synth_render(&sine, 69, 0.3f, 0.5f, rate);
+    check("half the velocity is half the loudness", near(rms_of(soft.data, 3000, 9000) / rms_of(loud.data, 3000, 9000), 0.5f, 0.01f));
+
+    // the same note is exactly the same samples, noise included
+    let again = synth_render(&sine, 69, 0.5f, 1.0f, rate);
+    check("the same note twice is identical", same_samples(again.data, tone.data));
+    let hat_a = synth_render(&patch_hat(), 60, 0.1f, 1.0f, rate);
+    let hat_b = synth_render(&patch_hat(), 60, 0.1f, 1.0f, rate);
+    check("noise is the same every time", same_samples(hat_a.data, hat_b.data));
+
+    // the filter: a saw through a low-pass at 500 Hz is much smoother than an open one, and a high-pass loses the body
+    var closed = patch_default();
+    closed.wave1 = 2;
+    closed.attack = 0.001f;
+    closed.release = 0.01f;
+    closed.sustain = 1.0f;
+    closed.cutoff = 500.0f;
+    let open_saw = synth_render(&saw, 57, 0.4f, 1.0f, rate);
+    let closed_saw = synth_render(&closed, 57, 0.4f, 1.0f, rate);
+    let rough_closed = roughness(closed_saw.data, 4000, 14000);
+    let rough_open = roughness(open_saw.data, 4000, 14000);
+    check("a low-pass takes the roughness out ({rough_closed} against {rough_open})", rough_closed < rough_open * 0.5f);
+    var hp = patch_copy(&closed);
+    hp.filter = 1;
+    hp.cutoff = 3000.0f;
+    let hp_saw = synth_render(&hp, 57, 0.4f, 1.0f, rate);
+    check("a high-pass loses the body (it is much quieter: {rms_of(hp_saw.data, 4000, 14000)} against {rms_of(open_saw.data, 4000, 14000)})", rms_of(hp_saw.data, 4000, 14000) < rms_of(open_saw.data, 4000, 14000) * 0.5f);
+    var swept_patch = patch_copy(&closed);
+    swept_patch.cutoff = 300.0f;
+    swept_patch.filter_env = 5000.0f;
+    swept_patch.filter_decay = 0.1f;
+    let swept = synth_render(&swept_patch, 57, 0.5f, 1.0f, rate);
+    check("a filter envelope starts bright and gets duller", roughness(swept.data, 200, 2200) > roughness(swept.data, 15000, 17000) * 1.5f);
+
+    // FM makes a brighter, richer sound than the sine it bends
+    var fm = patch_copy(&sine);
+    fm.fm_ratio = 2.0f;
+    fm.fm_index = 4.0f;
+    let fm_tone = synth_render(&fm, 69, 0.3f, 1.0f, rate);
+    check("FM adds brightness ({roughness(fm_tone.data, 2000, 9000)} against {roughness(tone.data, 2000, 9000)})", roughness(fm_tone.data, 2000, 9000) > roughness(tone.data, 2000, 9000) * 1.3f);
+
+    // detuned oscillators beat: the loudness moves up and down
+    var beat = patch_copy(&sine);
+    beat.level1 = 0.5f;
+    beat.level2 = 0.5f;
+    beat.detune2 = 30.0f;
+    let beating = synth_render(&beat, 69, 1.0f, 1.0f, rate);
+    var lowest = 10.0f;
+    var highest = 0.0f;
+    var seg = 0;
+    while seg < 40 {
+        let r = rms_of(beating.data, seg * 1000 + 2000, seg * 1000 + 3000);
+        if r < lowest { lowest = r; }
+        if r > highest { highest = r; }
+        seg = seg + 1;
+    }
+    check("two oscillators a little out of tune beat ({lowest} to {highest})", highest > lowest * 1.6f);
+
+    // vibrato moves the pitch: the number of rises in a stretch changes from one to the next
+    var vib = patch_copy(&sine);
+    vib.vibrato_rate = 6.0f;
+    vib.vibrato_depth = 80.0f;
+    let vibrato = synth_render(&vib, 69, 1.0f, 1.0f, rate);
+    var zmin = 1000;
+    var zmax = 0;
+    var vs = 0;
+    while vs < 8 {
+        let z = rising_zeros(vibrato.data, 2000 + vs * 3000, 2000 + vs * 3000 + 3000);
+        if z < zmin { zmin = z; }
+        if z > zmax { zmax = z; }
+        vs = vs + 1;
+    }
+    check("vibrato moves the pitch ({zmin} to {zmax} rises in a stretch)", zmax > zmin);
+
+    // a kick falls in pitch: more rises early than late, per frame
+    let kick = synth_render(&patch_kick(), 36, 0.2f, 1.0f, rate);
+    let early_rises = rising_zeros(kick.data, 20, 1400);
+    let late_rises = rising_zeros(kick.data, 8000, 9400);
+    check("a kick falls in pitch ({early_rises} rises early, {late_rises} late)", early_rises > late_rises);
+
+    // a plucked string: the pitch (found by the lag at which it best matches itself), and it dies away
+    let string = synth_render(&patch_pluck(), 57, 1.0f, 1.0f, rate);
+    var best_lag = 0;
+    var best = 0.0f;
+    var lag = 150;
+    while lag < 600 {
+        var corr = 0.0f;
+        var k = 3000;
+        while k < 7000 {
+            corr = corr + string.data[k] * string.data[k + lag];
+            k = k + 1;
+        }
+        if corr > best { best = corr; best_lag = lag; }
+        lag = lag + 1;
+    }
+    let hz = (rate as Float) / (best_lag as Float);
+    check("a string of A3 (220 Hz) rings at that pitch ({hz} Hz)", near(hz, 220.0f, 5.0f));
+    check("a string dies away ({rms_of(string.data, 2000, 4000)} then {rms_of(string.data, 30000, 32000)})", rms_of(string.data, 30000, 32000) < rms_of(string.data, 2000, 4000) * 0.6f);
+
+    // every preset makes a sound that is not silent, is within range, and has no bad numbers in it
+    var presets = Vec<Patch> { data: [], len: 0 };
+    presets.push(patch_pluck());
+    presets.push(patch_bell());
+    presets.push(patch_pad());
+    presets.push(patch_bass());
+    presets.push(patch_lead());
+    presets.push(patch_organ());
+    presets.push(patch_kick());
+    presets.push(patch_snare());
+    presets.push(patch_hat());
+    var all_ok = true;
+    var pi = 0;
+    while pi < presets.length() {
+        let pr = presets.get(pi);
+        let rendered = synth_render(&pr, 60, 0.3f, 0.9f, rate);
+        let pk = peak_of(rendered.data);
+        var finite = true;
+        var fi = 0;
+        while fi < rendered.data.length {
+            if rendered.data[fi] != rendered.data[fi] { finite = false; }
+            fi = fi + 1;
+        }
+        if !finite || pk < 0.05f || pk > 1.0f {
+            all_ok = false;
+            print("preset {pr.name}: peak {pk}");
+        }
+        pi = pi + 1;
+    }
+    check("every preset makes a sound, within range, with no bad numbers", all_ok);
+}

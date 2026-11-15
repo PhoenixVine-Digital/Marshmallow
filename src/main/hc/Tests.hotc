@@ -1278,6 +1278,12 @@ pub fn run_tests() {
     tests_input();
     print("tests: culling");
     tests_culling();
+    print("tests: synthesizer");
+    tests_synth();
+    print("tests: music");
+    tests_music();
+    print("tests: recording and export");
+    tests_export();
     print("tests: water mesh");
     tests_water();
     print("tests: files changing");

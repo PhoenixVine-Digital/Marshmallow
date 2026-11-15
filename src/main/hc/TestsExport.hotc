@@ -1,0 +1,127 @@
+// Tests of recording and of exporting songs to WAV files. Called from `run_tests` in Tests.hotc.
+
+fn tests_export() {
+    fs_create_dirs("build/test_export");
+    let rate = 44100;
+
+    // an offline mixer: a one-second sine scheduled at frame 1000 and written to a file
+    var sine = patch_default();
+    sine.attack = 0.001f;
+    sine.release = 0.01f;
+    sine.sustain = 1.0f;
+    let tone = synth_render(&sine, 69, 0.2f, 0.5f, rate);
+    var m = Mixer::offline(rate);
+    check("an offline mixer starts at frame 0 and needs no sound card", m.position() == 0L && m.offline);
+    let id = m.add_sample(MixSample { data: tone.data, right: [0.0f; 0] });
+    m.play_on(0, id, 1000L, 1.0f, 0.0f);
+    let path = "build/test_export/one.wav";
+    check("a recording is written", m.render_wav(path, 0.5f));
+    check("the offline clock moved on by what was mixed", m.position() == 22050L);
+    check("the file is a WAV header and 22050 stereo frames of 16 bits", fs_file_size(path) == 44L + 22050L * 4L);
+    let back = audio_decode(path, rate);
+    check("it reads back as a sound of the same length ({back.data.length})", back.data.length == 22050);
+    check("it is silent before the sound starts", peak_of_range(back.data, 0, 990) < 0.0001f);
+    // the sound itself: centred pan gives each side 0.707 of it, and the mono mix of the two is 0.707 again
+    var worst = 0.0f;
+    var i = 1200;
+    while i < 3000 {
+        var diff = back.data[i] - tone.data[i - 1000] * 0.70710678f;
+        if diff < 0.0f { diff = 0.0f - diff; }
+        if diff > worst { worst = diff; }
+        i = i + 1;
+    }
+    check("and the sound is there, sample for sample (largest difference {worst})", worst < 0.0006f);
+    check("and silent after it ends (a 0.21 second sound)", peak_of_range(back.data, 11000, 22050) < 0.0001f);
+
+    // many more than 64 voices wait on an offline mixer
+    var crowd = Mixer::offline(rate);
+    let cid = crowd.add_sample(MixSample { data: tone.data, right: [0.0f; 0] });
+    var c = 0;
+    while c < 200 {
+        crowd.play_on(0, cid, 100000L + (c as Long) * 100L, 0.01f, 0.0f);
+        c = c + 1;
+    }
+    check("an offline mixer keeps 200 voices waiting", crowd.voice_count() == 200);
+
+    // a failed start
+    var failing = Mixer::offline(rate);
+    check("a recording that cannot be opened says so", !failing.start_recording("build/test_export/no_such_folder/x.wav") && !failing.recording);
+
+    // recording by hand: blocks mixed while recording are what is written
+    var hand = Mixer::offline(rate);
+    check("recording starts", hand.start_recording("build/test_export/hand.wav"));
+    check("only one recording at a time", !hand.start_recording("build/test_export/other.wav"));
+    hand.mix_block(3000);
+    hand.mix_block(1234);
+    let frames = hand.stop_recording();
+    check("the recording holds what was mixed ({frames})", frames == 4234L && fs_file_size("build/test_export/hand.wav") == 44L + 4234L * 4L);
+    check("stopping with nothing recording gives 0", hand.stop_recording() == 0L);
+
+    // a song: hi-hats on beats 0 and 2 at 120 bpm (so at 0 and 1 second), exported by the music tools
+    var export_mixer = Mixer::offline(rate);
+    var bank = SoundBank::new(rate);
+    let hat = bank.add_voice(patch_hat());
+    var beat = music_pattern_new(4.0f);
+    beat.add(0.0f, 60, 0.05f, 1.0f, hat);
+    beat.add(2.0f, 60, 0.05f, 1.0f, hat);
+    var players = Vec<MusicPlayer> { data: [], len: 0 };
+    var p1 = MusicPlayer::new(beat, MusicClock::new(120.0f, rate, 0L));
+    p1.repeat = 1;
+    players.push(p1);
+    let song = "build/test_export/song.wav";
+    check("a song is exported", music_export_wav(&mut export_mixer, &mut bank, &mut players, 2.0f, song));
+    check("two seconds of song is two seconds of file", fs_file_size(song) == 44L + 88200L * 4L);
+    let played = audio_decode(song, rate);
+    check("the hat is heard at the start ({peak_of_range(played.data, 0, 3000)})", peak_of_range(played.data, 0, 3000) > 0.05f);
+    check("and again a second later", peak_of_range(played.data, 44100, 47100) > 0.05f);
+    check("and not in between", peak_of_range(played.data, 12000, 40000) < 0.0001f);
+    // the same again gives the same file
+    var again_mixer = Mixer::offline(rate);
+    var again_bank = SoundBank::new(rate);
+    let hat2 = again_bank.add_voice(patch_hat());
+    var beat2 = music_pattern_new(4.0f);
+    beat2.add(0.0f, 60, 0.05f, 1.0f, hat2);
+    beat2.add(2.0f, 60, 0.05f, 1.0f, hat2);
+    var players2 = Vec<MusicPlayer> { data: [], len: 0 };
+    var q1 = MusicPlayer::new(beat2, MusicClock::new(120.0f, rate, 0L));
+    q1.repeat = 1;
+    players2.push(q1);
+    music_export_wav(&mut again_mixer, &mut again_bank, &mut players2, 2.0f, "build/test_export/song2.wav");
+    check("exporting the same song again gives the same sound", same_samples(played.data, audio_decode("build/test_export/song2.wav", rate).data));
+
+    // a long song with many notes: a note every 1/8 beat for 30 seconds is 480 notes, never more than a few voices at once
+    var long_mixer = Mixer::offline(rate);
+    var long_bank = SoundBank::new(rate);
+    let pl = long_bank.add_voice(patch_pluck());
+    var run = music_pattern_new(1.0f);
+    run.add(0.0f, 60, 0.1f, 0.8f, pl);
+    run.add(0.125f, 64, 0.1f, 0.8f, pl);
+    run.add(0.25f, 67, 0.1f, 0.8f, pl);
+    run.add(0.375f, 72, 0.1f, 0.8f, pl);
+    run.add(0.5f, 67, 0.1f, 0.8f, pl);
+    run.add(0.625f, 64, 0.1f, 0.8f, pl);
+    run.add(0.75f, 60, 0.1f, 0.8f, pl);
+    run.add(0.875f, 55, 0.1f, 0.8f, pl);
+    var long_players = Vec<MusicPlayer> { data: [], len: 0 };
+    long_players.push(MusicPlayer::new(run, MusicClock::new(240.0f, rate, 0L)));
+    let started = JSystemTest::currentTimeMillis();
+    check("a long song is exported", music_export_wav(&mut long_mixer, &mut long_bank, &mut long_players, 30.0f, "build/test_export/long.wav"));
+    let took = JSystemTest::currentTimeMillis() - started;
+    check("30 seconds of song is made in well under 30 seconds ({took} ms)", took < 15000L);
+    check("the long file is 30 seconds long", fs_file_size("build/test_export/long.wav") == 44L + 30L * 44100L * 4L);
+    check("and the bank rendered only the notes it needed, once each ({long_bank.rendered()})", long_bank.rendered() == 5);
+    fs_delete_all("build/test_export");
+}
+
+// The largest size of the sound from frame `from` to `to`.
+fn peak_of_range(d: [Float], from: Int, to: Int) -> Float {
+    var m = 0.0f;
+    var i = from;
+    while i < to && i < d.length {
+        var v = d[i];
+        if v < 0.0f { v = 0.0f - v; }
+        if v > m { m = v; }
+        i = i + 1;
+    }
+    return m;
+}
