@@ -826,6 +826,8 @@ fn tests_point_shadows() {
     check("with the strength at 0 there is no shadow", off_with.get(0) > off_without.get(0) * 0.9f);
     tests_hemisphere(&mut eng);
     tests_devtools(&mut eng);
+    tests_framework_ui(&mut eng);
+    tests_framework_settings(&mut eng);
     eng.stop();
 }
 
@@ -1286,6 +1288,9 @@ pub fn run_tests() {
     tests_export();
     print("tests: midi");
     tests_midi();
+    print("tests: saves and settings");
+    tests_save();
+    tests_settings();
     print("tests: water mesh");
     tests_water();
     print("tests: files changing");

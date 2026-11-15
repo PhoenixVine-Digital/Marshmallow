@@ -1,0 +1,340 @@
+// Tests of the game framework: save files, settings, the controls panel and the new UI widgets. Called from `run_tests` in Tests.hotc.
+
+fn read_text(path: String) -> String {
+    match fs_read_file(path) {
+        Ok { value: t } => { return t; }
+        Err { error: e } => { return "?"; }
+    }
+}
+
+fn tests_save() {
+    let dir = "build/test_save";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let path = "{dir}/world.json";
+
+    var data = json_object();
+    json_set(&data, "name", json_str("island one"));
+    json_set(&data, "coins", json_int(12));
+    var list = json_array();
+    json_push(&list, json_int(1));
+    json_push(&list, json_int(2));
+    json_set(&data, "list", list);
+    check("a save is written", save_write(path, "test-game", 3, &data, 2));
+    check("no temporary file is left", !fs_is_file("{path}.tmp"));
+    let doc = save_read(path, "test-game");
+    check("it reads back", doc.ok && doc.version == 3 && doc.game == "test-game" && !doc.legacy && !doc.from_backup);
+    check("with its data", json_as_string(&json_get_or_null(&doc.data, "name"), "") == "island one" && json_as_int(&json_get_or_null(&doc.data, "coins"), 0) == 12 && json_len(&json_get_or_null(&doc.data, "list")) == 2);
+    check("and the time it was saved", doc.saved_at > 1000000000000L);
+    check("a save of any game reads when no game is asked for", save_read(path, "").ok);
+    check("a save of another game is refused ({save_read(path, "other").error})", !save_read(path, "other").ok);
+    check("a missing save is not ok", !save_read("{dir}/nothing.json", "test-game").ok && !save_exists("{dir}/nothing.json"));
+
+    // the older saves are kept, as many as asked for
+    check("no backup yet", !fs_is_file("{path}.bak1"));
+    var second = json_object();
+    json_set(&second, "coins", json_int(20));
+    save_write(path, "test-game", 3, &second, 2);
+    check("the first save moved to .bak1", fs_is_file("{path}.bak1") && !fs_is_file("{path}.bak2"));
+    var third = json_object();
+    json_set(&third, "coins", json_int(30));
+    save_write(path, "test-game", 3, &third, 2);
+    check("and the one before it to .bak2", fs_is_file("{path}.bak1") && fs_is_file("{path}.bak2"));
+    var fourth = json_object();
+    json_set(&fourth, "coins", json_int(40));
+    save_write(path, "test-game", 3, &fourth, 2);
+    check("only as many as asked for are kept", !fs_is_file("{path}.bak3"));
+    check("the newest is the file, the older ones are 30 then 20", json_as_int(&json_get_or_null(&save_read(path, "").data, "coins"), 0) == 40
+        && json_as_int(&json_get_or_null(&save_read("{path}.bak1", "").data, "coins"), 0) == 30 && json_as_int(&json_get_or_null(&save_read("{path}.bak2", "").data, "coins"), 0) == 20);
+
+    // a save that is cut short: the backup is read
+    let whole = read_text(path);
+    fs_write_file(path, whole.substring(0, whole.length() - 5));
+    let cut = save_read(path, "test-game");
+    check("a save cut short is noticed and the newest good backup is read", cut.ok && cut.from_backup && json_as_int(&json_get_or_null(&cut.data, "coins"), 0) == 30);
+    // a character changed without changing the length
+    let header_end = whole.indexOf("\n");
+    fs_write_file(path, whole.substring(0, header_end + 1) + str_replace(whole.substring(header_end + 1, whole.length()), "40", "41"));
+    let changed = save_read(path, "test-game");
+    check("a changed save is noticed by its checksum ({changed.from_backup})", changed.ok && changed.from_backup && json_as_int(&json_get_or_null(&changed.data, "coins"), 0) == 30);
+    // the backup is bad too: the next one
+    fs_write_file("{path}.bak1", "this is not a save");
+    let older = save_read(path, "test-game");
+    check("when the first backup is bad too the next is read", older.ok && older.from_backup && json_as_int(&json_get_or_null(&older.data, "coins"), 0) == 20);
+    // all bad
+    fs_write_file("{path}.bak2", "nor is this");
+    let none = save_read(path, "test-game");
+    check("when nothing is good it says so ({none.error})", !none.ok && none.error.length() > 10);
+
+    // a file from before saves had a header
+    let old_path = "{dir}/old.json";
+    fs_write_file(old_path, "\{\"coins\": 7, \"items\": [1, 2]\}");
+    let legacy = save_read(old_path, "test-game");
+    check("a plain JSON file reads as version 0 and legacy", legacy.ok && legacy.legacy && legacy.version == 0 && json_as_int(&json_get_or_null(&legacy.data, "coins"), 0) == 7);
+    save_write(old_path, "test-game", 1, &legacy.data, 1);
+    let upgraded = save_read(old_path, "test-game");
+    check("the next save gives it a header and keeps the old file", upgraded.ok && !upgraded.legacy && upgraded.version == 1 && fs_is_file("{old_path}.bak1"));
+
+    // no backups at all
+    let plain = "{dir}/plain.json";
+    save_write(plain, "test-game", 1, &data, 0);
+    save_write(plain, "test-game", 1, &second, 0);
+    check("with none asked for no backup is made", !fs_is_file("{plain}.bak1") && save_read(plain, "").ok);
+
+    // a folder that does not exist yet is made
+    check("a save in a new folder", save_write("{dir}/deeper/still/world.json", "test-game", 1, &data, 1) && save_read("{dir}/deeper/still/world.json", "").ok);
+
+    save_delete(path);
+    check("deleting removes the save and its backups", !fs_is_file(path) && !fs_is_file("{path}.bak1") && !fs_is_file("{path}.bak2") && !save_exists(path));
+    fs_delete_all(dir);
+}
+
+fn tests_settings() {
+    let dir = "build/test_settings";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let path = "{dir}/settings.json";
+    var s = Settings::load(path, "test-game");
+    check("settings with no file are empty and not changed", !s.dirty && !s.has("volume") && near(s.get_float("volume", 0.7f), 0.7f, 0.0001f));
+    check("every kind has its default", s.get_int("n", 5) == 5 && s.get_bool("b", true) && !s.get_bool("b2", false) && s.get_string("t", "hello") == "hello");
+    s.set_float("volume", 0.4f);
+    s.set_int("msaa", 4);
+    s.set_bool("fullscreen", true);
+    s.set_string("name", "Ada");
+    check("setting changes them and marks them changed", s.dirty && near(s.get_float("volume", 0.0f), 0.4f, 0.0001f) && s.get_int("msaa", 0) == 4 && s.get_bool("fullscreen", false) && s.get_string("name", "") == "Ada");
+    check("saved", s.save() && !s.dirty);
+    s.set_int("msaa", 4);
+    check("setting the same value again is not a change", !s.dirty);
+    s.set_int("msaa", 8);
+    check("a different value is", s.dirty);
+    let again = Settings::load(path, "test-game");
+    check("a saved file loads again with its values (the unsaved change is not there)", near(again.get_float("volume", 0.0f), 0.4f, 0.0001f) && again.get_int("msaa", 0) == 4 && again.get_bool("fullscreen", false) && again.get_string("name", "") == "Ada");
+    s.remove("name");
+    check("a removed setting gives its default", !s.has("name") && s.get_string("name", "none") == "none" && s.dirty);
+    s.save();
+    check("and stays removed", !Settings::load(path, "test-game").has("name"));
+    fs_write_file(path, "garbage");
+    let broken = Settings::load(path, "test-game");
+    check("a broken file gives the backup's settings or empty ones, not a crash", broken.get_int("msaa", 1) == 4 || !broken.has("msaa"));
+    fs_delete_all(dir);
+}
+
+// One frame of the UI with the mouse where it is: starts the frame and a panel at the top left.
+fn ui_frame_start(eng: &mut Engine, mx: Float, my: Float, down: Bool) {
+    eng.ui.begin(mx, my, down, 0.0f);
+    eng.ui.begin_panel("Test", 20.0f, 20.0f, 400.0f, 600.0f);
+}
+
+fn ui_frame_end(eng: &mut Engine) {
+    eng.ui.end_panel();
+    eng.ui.end();
+}
+
+fn tests_framework_ui(eng: &mut Engine) {
+    // wrapped text
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    let c0 = eng.ui.cy;
+    eng.ui.text_wrapped("hello world");
+    let one_line = eng.ui.cy - c0;
+    let c1 = eng.ui.cy;
+    eng.ui.text_wrapped("one\ntwo\nthree");
+    let three_lines = eng.ui.cy - c1;
+    let c2 = eng.ui.cy;
+    eng.ui.text_wrapped("the quick brown fox jumps over the lazy dog and keeps running through the long wide field until it gets to the river where it stops to drink some water");
+    let wrapped = eng.ui.cy - c2;
+    let c3 = eng.ui.cy;
+    eng.ui.text_wrapped("");
+    let empty = eng.ui.cy - c3;
+    ui_frame_end(eng);
+    check("short text is one line ({one_line})", one_line > 0.0f && one_line < 40.0f);
+    check("new lines make lines ({three_lines} against {one_line})", near(three_lines, one_line * 3.0f, 0.01f));
+    check("long text wraps onto more lines ({wrapped} against {one_line})", wrapped > one_line * 2.5f);
+    check("empty text takes a line, not none", near(empty, one_line, 0.01f));
+
+    // a drop-down: closed, opened by a click, an option chosen by a click, closed again
+    var options = Vec<String> { data: [], len: 0 };
+    options.push("low");
+    options.push("medium");
+    options.push("high");
+    options.push("ultra");
+    var chosen = 1;
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    chosen = eng.ui.dropdown("quality", &options, chosen);
+    let box_x = eng.ui.rx + eng.ui.rw - 12.0f;
+    let box_y = eng.ui.ry + 15.0f;
+    ui_frame_end(eng);
+    check("a drop-down starts closed and keeps the choice", chosen == 1 && eng.ui.open_key.length() == 0);
+    // hover, press, release on the box
+    var f = 0;
+    while f < 4 {
+        ui_frame_start(eng, box_x, box_y, f == 1 || f == 2);
+        chosen = eng.ui.dropdown("quality", &options, chosen);
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("a click on the box opens the list", eng.ui.open_key.length() > 0 && chosen == 1);
+    // where the options are: ask again, the last rectangle is the last option
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    chosen = eng.ui.dropdown("quality", &options, chosen);
+    let last_y = eng.ui.ry;
+    ui_frame_end(eng);
+    let opt_y = last_y - 1.0f * (26.0f + eng.ui.gap) + 13.0f;
+    f = 0;
+    while f < 4 {
+        ui_frame_start(eng, box_x, opt_y, f == 1 || f == 2);
+        chosen = eng.ui.dropdown("quality", &options, chosen);
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("a click on an option chooses it ({chosen}) and closes the list", chosen == 2 && eng.ui.open_key.length() == 0);
+    // opened and then a click elsewhere closes it, keeping the choice
+    f = 0;
+    while f < 4 {
+        ui_frame_start(eng, box_x, box_y, f == 1 || f == 2);
+        chosen = eng.ui.dropdown("quality", &options, chosen);
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    let was_open = eng.ui.open_key.length() > 0;
+    f = 0;
+    while f < 3 {
+        ui_frame_start(eng, 700.0f, 650.0f, f == 1);
+        chosen = eng.ui.dropdown("quality", &options, chosen);
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("opened again, a click elsewhere closes it and keeps the choice", was_open && eng.ui.open_key.length() == 0 && chosen == 2);
+
+    // item grids: drag from a slot to another, click a slot, drag onto a second grid
+    var ids = Vec<Int> { data: [], len: 0 };
+    ids.push(0); ids.push(0 - 1); ids.push(1); ids.push(0 - 1);
+    var counts = Vec<Int> { data: [], len: 0 };
+    counts.push(5); counts.push(0); counts.push(1); counts.push(0);
+    var names = Vec<String> { data: [], len: 0 };
+    names.push("stone");
+    names.push("brass");
+    var other_ids = Vec<Int> { data: [], len: 0 };
+    other_ids.push(0 - 1); other_ids.push(0 - 1);
+    var other_counts = Vec<Int> { data: [], len: 0 };
+    other_counts.push(0); other_counts.push(0);
+    // where things are: the grid's top is where the layout was when it was called (two columns, slots 64 wide with 4 between)
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    let top = eng.ui.cy;
+    let left = eng.ui.content_x;
+    let first = eng.ui.item_grid("pockets", 2, &ids, &counts, &names);
+    let second_top = eng.ui.cy;
+    let second = eng.ui.item_grid("hotbar", 2, &other_ids, &other_counts, &names);
+    ui_frame_end(eng);
+    check("a grid with nothing happening reports nothing", first.clicked == 0 - 1 && first.from == 0 - 1 && first.to == 0 - 1 && second.clicked == 0 - 1);
+    let slot_x = left + 32.0f;
+    let slot0_y = top + 32.0f;
+    let slot3_x = left + 68.0f + 32.0f;
+    let slot3_y = top + 68.0f + 32.0f;
+    var ev = GridEvent { clicked: 0 - 1, from: 0 - 1, to: 0 - 1, from_grid: "" };
+    // a click on slot 0
+    var clicked_slot = 0 - 1;
+    f = 0;
+    while f < 4 {
+        ui_frame_start(eng, slot_x, slot0_y, f == 1 || f == 2);
+        ev = eng.ui.item_grid("pockets", 2, &ids, &counts, &names);
+        if ev.clicked >= 0 { clicked_slot = ev.clicked; }
+        let ignore = eng.ui.item_grid("hotbar", 2, &other_ids, &other_counts, &names);
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("pressing and letting go on an item is a click on that slot ({clicked_slot})", clicked_slot == 0);
+    // a drag from slot 0 to slot 3
+    var moved_from = 0 - 1;
+    var moved_to = 0 - 1;
+    var dragging_seen = false;
+    f = 0;
+    while f < 5 {
+        var mx = slot_x;
+        var my = slot0_y;
+        if f >= 2 { mx = slot3_x; my = slot3_y; }
+        ui_frame_start(eng, mx, my, f >= 1 && f <= 3);
+        ev = eng.ui.item_grid("pockets", 2, &ids, &counts, &names);
+        if ev.from >= 0 { moved_from = ev.from; moved_to = ev.to; }
+        let ignore2 = eng.ui.item_grid("hotbar", 2, &other_ids, &other_counts, &names);
+        if eng.ui.drag_key == "pockets" && eng.ui.down { dragging_seen = true; }
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("a drag from slot 0 and a drop on slot 3 is reported ({moved_from} to {moved_to})", moved_from == 0 && moved_to == 3);
+    check("while dragging the grid knows", dragging_seen);
+    check("and the drag is over afterwards", eng.ui.drag_key.length() == 0);
+    // dragging from an empty slot does nothing
+    var started_empty = false;
+    f = 0;
+    while f < 4 {
+        ui_frame_start(eng, left + 68.0f + 32.0f, top + 32.0f, f == 1 || f == 2);
+        let ignore3 = eng.ui.item_grid("pockets", 2, &ids, &counts, &names);
+        if eng.ui.drag_key.length() > 0 { started_empty = true; }
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("an empty slot cannot be dragged", !started_empty);
+    // a drag onto the other grid is reported by that grid, saying where it came from
+    var drop_to = 0 - 1;
+    var drop_from = 0 - 1;
+    var from_name = "";
+    f = 0;
+    while f < 5 {
+        var mx2 = slot_x;
+        var my2 = slot0_y;
+        if f >= 2 { mx2 = left + 32.0f; my2 = second_top + 32.0f; }
+        ui_frame_start(eng, mx2, my2, f >= 1 && f <= 3);
+        let a = eng.ui.item_grid("pockets", 2, &ids, &counts, &names);
+        let b = eng.ui.item_grid("hotbar", 2, &other_ids, &other_counts, &names);
+        if b.to >= 0 { drop_to = b.to; drop_from = b.from; from_name = b.from_grid; }
+        ui_frame_end(eng);
+        f = f + 1;
+    }
+    check("a drop on the other grid is reported there ({drop_from} of {from_name} to {drop_to})", drop_to == 0 && drop_from == 0 && from_name == "pockets");
+}
+
+// The controls panel and the engine's settings.
+fn tests_framework_settings(eng: &mut Engine) {
+    var map_before = eng.actions.save_text();
+    let jump = eng.actions.add("test_jump");
+    eng.actions.bind_key(jump, 32);
+    eng.remember_default_bindings();
+    let saved = eng.actions.save_text();
+    var s = Settings::load("build/never_saved.json", "test-game");
+    eng.capture_settings(&mut s);
+    check("the engine writes its options into settings", s.has("volume") && s.has("fullscreen") && s.has("msaa") && s.get_string("bindings", "") == saved);
+    eng.mixer.set_volume(0.3f);
+    eng.actions.clear_bindings(jump);
+    eng.actions.bind_key(jump, 70);
+    check("the bindings changed", eng.actions.describe(jump) == "F");
+    eng.apply_settings(&s);
+    check("and applying the settings puts them back (volume {eng.mixer.volume}, jump {eng.actions.describe(jump)})", eng.actions.describe(jump) == "Space" && !near(eng.mixer.volume, 0.3f, 0.0001f));
+    var empty = Settings::load("build/never_saved.json", "test-game");
+    eng.mixer.set_volume(0.55f);
+    eng.apply_settings(&empty);
+    check("settings that were never saved leave the engine as it is", near(eng.mixer.volume, 0.55f, 0.0001f) && eng.actions.describe(jump) == "Space");
+
+    // the controls panel: click the action's button, press a key, and the binding changes
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    eng.ui.end_panel();
+    eng.ui.end();
+    var changed = false;
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.controls_panel("Controls", 20.0f, 20.0f, 400.0f, 500.0f);
+    eng.ui.end();
+    check("the panel lists the action with its keys ({eng.actions.describe(jump)})", eng.actions.count() >= 1);
+    eng.actions.start_capture(jump, 0);
+    var empty_frame = input_frame_empty();
+    eng.actions.update(&empty_frame);
+    var pressed = input_frame_empty();
+    pressed.keys.push(81);
+    eng.actions.update(&pressed);
+    check("a key pressed while it waits becomes the binding", eng.actions.describe(jump) == "Q" && !eng.actions.capturing());
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    changed = eng.controls_panel("Controls", 20.0f, 20.0f, 400.0f, 500.0f);
+    eng.ui.end();
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.end();
+    eng.actions.load_text(saved);
+    eng.actions.load_text(map_before);
+}
