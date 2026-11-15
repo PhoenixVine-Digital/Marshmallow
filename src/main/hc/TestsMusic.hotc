@@ -92,6 +92,25 @@ fn tests_music() {
     check("a note of a voice that is not there is -1", bank.sample_for(&mut mixer, 5, 60, 0.5f, 1.0f) == 0 - 1);
     check("a rendered note is the length of the note and its release", mixer.samples.get(id1).data.length == (((0.5f + 0.4f) * 44100.0f) as Int));
 
+    // notes rendered on worker threads: asked for, collected, and then there
+    var async_bank = SoundBank::new(mixer.rate);
+    let async_voice = async_bank.add_voice(patch_pluck());
+    let render_pool = PhoenixPool::new(2);
+    async_bank.render_later(&render_pool, async_voice, 60, 0.5f, 1.0f);
+    async_bank.render_later(&render_pool, async_voice, 64, 0.5f, 1.0f);
+    async_bank.render_later(&render_pool, async_voice, 60, 0.5f, 1.0f);
+    render_pool.shutdown();
+    check("asking twice for the same note renders it once ({async_bank.pending_tasks.length()} waiting)", async_bank.pending_tasks.length() == 2 && async_bank.rendered() == 0);
+    async_bank.collect(&mut mixer);
+    check("collecting adds them to the mixer", async_bank.rendered() == 2 && async_bank.pending_tasks.length() == 0);
+    let before_count = mixer.samples.length();
+    let async_id = async_bank.sample_for(&mut mixer, async_voice, 64, 0.5f, 1.0f);
+    check("and asking for one then renders nothing more", mixer.samples.length() == before_count && async_id >= 0);
+    let direct = synth_render(&patch_pluck(), 64, 0.5f, 1.0f, mixer.rate);
+    check("a note made on a worker is the same as one made here", same_samples(mixer.samples.get(async_id).data, direct.data));
+    async_bank.clear_cache();
+    check("clearing forgets them", async_bank.rendered() == 0);
+
     var tune = music_pattern_new(2.0f);
     tune.add(0.0f, 72, 0.5f, 0.9f, voice);
     tune.add(0.5f, 74, 0.5f, 0.9f, voice);
