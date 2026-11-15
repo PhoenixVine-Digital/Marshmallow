@@ -40,6 +40,7 @@ GOLDEN_CASES = {
     'starter_forest': (MM, {'MARSHMALLOW_STARTER': '1', 'FOREST': '600'}, 30, 0.006, 1.5),
     'starter_pointshadow': (MM, {'MARSHMALLOW_STARTER': '1', 'POINTSHADOW': '1'}, 30, 0.006, 1.5),
     'starter_hemisphere': (MM, {'MARSHMALLOW_STARTER': '1', 'AMBIENT': '1'}, 30, 0.006, 1.5),
+    'music': (MM, {'MARSHMALLOW_MUSIC': '1'}, 20, 0.01, 2.0),
     'level1': (MM, {'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'voxels': (MM, {'MARSHMALLOW_VOXELS': '1', 'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),

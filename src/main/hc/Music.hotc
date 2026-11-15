@@ -1,0 +1,291 @@
+// The music workshop: `MARSHMALLOW_MUSIC=1 ./gradlew run`. Built on the engine shell, `synth`, `music` and `midi`.
+//
+// An instrument (`Patch`) you can shape with sliders and play on the keyboard (Z S X D C V G B H N J M are C4 to B4, shift for an octave up), a little song
+// (a melody with the instrument, a bass, drums) that plays on the audio clock, and an export button that renders eight bars to music_demo.wav (and music_demo.mid) in the
+// time it takes to blink. What it shows: sound made from numbers, notes scheduled on exact frames (the melody is the instrument being edited, so the song changes as you
+// turn the knobs), and the same song written to a file without playing it.
+//
+// Keys: the piano keys above, Space starts and stops the song, Esc quits.
+// Hooks: the engine's own (ENGINE_MUTE=1, ENGINE_SNAPSHOT=file.png...).
+use engine;
+
+extern class EnvMusic = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+// What the song's voices are in the sound bank: 0 is the instrument being edited, then bass, kick, snare, hat.
+fn music_demo_players(start: Long, bpm: Float, rate: Int) -> Vec<MusicPlayer> {
+    var out = Vec<MusicPlayer> { data: [], len: 0 };
+    let clock_start = start;
+    // the melody: a minor pentatonic run
+    var melody = music_pattern_new(8.0f);
+    let degrees = [0, 2, 3, 2, 4, 3, 2, 1, 0, 2, 4, 5, 4, 3, 2, 0];
+    var i = 0;
+    while i < 16 {
+        melody.add((i as Float) * 0.5f, music_scale_note(60, SCALE_PENTATONIC_MINOR, degrees[i]), 0.45f, 0.85f, 0);
+        i = i + 1;
+    }
+    var bass = music_pattern_new(8.0f);
+    let bass_degrees = [0, 0, 2, 1, 0, 0, 3, 2];
+    var b = 0;
+    while b < 8 {
+        bass.add((b as Float), music_scale_note(48, SCALE_PENTATONIC_MINOR, bass_degrees[b]), 0.9f, 0.9f, 1);
+        b = b + 1;
+    }
+    var kick = music_pattern_new(1.0f);
+    kick.add(0.0f, 36, 0.2f, 1.0f, 2);
+    var snare = music_pattern_new(2.0f);
+    snare.add(1.0f, 52, 0.1f, 0.9f, 3);
+    var hat = music_pattern_new(1.0f);
+    hat.add_euclid(5, 8, 0.125f, 60, 0.05f, 0.7f, 4);
+    var melody_player = MusicPlayer::new(melody, MusicClock::new(bpm, rate, clock_start));
+    melody_player.volume = 0.7f;
+    out.push(melody_player);
+    var bass_player = MusicPlayer::new(bass, MusicClock::new(bpm, rate, clock_start));
+    bass_player.volume = 0.8f;
+    out.push(bass_player);
+    out.push(MusicPlayer::new(kick, MusicClock::new(bpm, rate, clock_start)));
+    var snare_player = MusicPlayer::new(snare, MusicClock::new(bpm, rate, clock_start));
+    snare_player.volume = 0.7f;
+    out.push(snare_player);
+    var hat_player = MusicPlayer::new(hat, MusicClock::new(bpm, rate, clock_start));
+    hat_player.volume = 0.5f;
+    out.push(hat_player);
+    return out;
+}
+
+fn music_demo_bank(rate: Int, instrument: &Patch) -> SoundBank {
+    var bank = SoundBank::new(rate);
+    bank.add_voice(patch_copy(instrument));
+    bank.add_voice(patch_bass());
+    bank.add_voice(patch_kick());
+    bank.add_voice(patch_snare());
+    bank.add_voice(patch_hat());
+    return bank;
+}
+
+// The eight bars written to music_demo.wav (and the melody to music_demo.mid). Returns the text to show.
+fn music_demo_export(instrument: &Patch, bpm: Float, rate: Int) -> String {
+    var mixer = Mixer::offline(rate);
+    mixer.set_volume(0.7f);
+    var bank = music_demo_bank(rate, instrument);
+    var players = music_demo_players(0L, bpm, rate);
+    let seconds = 32.0f * 60.0f / bpm;
+    let began = EnvMusic::getenv("MARSHMALLOW_MUSIC") != null;
+    let ok = music_export_wav(&mut mixer, &mut bank, &mut players, seconds, "music_demo.wav");
+    var melody = music_pattern_new(8.0f);
+    var i = 0;
+    let degrees = [0, 2, 3, 2, 4, 3, 2, 1, 0, 2, 4, 5, 4, 3, 2, 0];
+    while i < 16 {
+        melody.add((i as Float) * 0.5f, music_scale_note(60, SCALE_PENTATONIC_MINOR, degrees[i]), 0.45f, 0.85f, 0);
+        i = i + 1;
+    }
+    let song = midi_from_pattern(&melody, bpm);
+    midi_write("music_demo.mid", &song);
+    if ok { return "wrote music_demo.wav ({seconds} s) and music_demo.mid"; }
+    return "could not write music_demo.wav";
+}
+
+fn music_demo_key_note(key: Int) -> Int {
+    // Z S X D C V G B H N J M: the semitones of an octave from C
+    if key == 90 { return 0; }
+    if key == 83 { return 1; }
+    if key == 88 { return 2; }
+    if key == 68 { return 3; }
+    if key == 67 { return 4; }
+    if key == 86 { return 5; }
+    if key == 71 { return 6; }
+    if key == 66 { return 7; }
+    if key == 72 { return 8; }
+    if key == 78 { return 9; }
+    if key == 74 { return 10; }
+    if key == 77 { return 11; }
+    return 0 - 1;
+}
+
+pub fn run_music_demo() {
+    var eng = Engine::start("Marshmallow music workshop", 1100, 720);
+    eng.set_msaa(0);
+    let rate = eng.mixer.rate;
+    var cur = patch_pluck();
+    var presets = Vec<Patch> { data: [], len: 0 };
+    presets.push(patch_pluck());
+    presets.push(patch_bell());
+    presets.push(patch_pad());
+    presets.push(patch_bass());
+    presets.push(patch_lead());
+    presets.push(patch_organ());
+    presets.push(patch_kick());
+    presets.push(patch_snare());
+    presets.push(patch_hat());
+    var selected = 0;
+    var bank = music_demo_bank(rate, &cur);
+    var bpm = 110.0f;
+    var players = music_demo_players(0L, bpm, rate);
+    var song_on = false;
+    var status = "press the keys Z S X D C V ... to play, Space for the song";
+    let snapshot = eng.snapshot_path != null;
+    var shown = 0 - 1;
+    var last_note = 60;
+    var keys = [90, 83, 88, 68, 67, 86, 71, 66, 72, 78, 74, 77];
+    while eng.begin_frame() {
+        if eng.key_pressed(256) { eng.window.request_close(); }
+        // keys: a note of the instrument, its sample drawn in the scope
+        var k = 0;
+        while k < 12 {
+            if eng.key_pressed(keys[k]) {
+                var octave_up = 0;
+                if eng.key_down(340) { octave_up = 12; }
+                last_note = 60 + music_demo_key_note(keys[k]) + octave_up;
+                let id = bank.sample_for(&mut eng.mixer, 0, last_note, 0.5f, 0.9f);
+                eng.mixer.play(id, 0.9f, 0.0f);
+                shown = id;
+            }
+            k = k + 1;
+        }
+        // a picture for the tests: one note, no song, so every run looks the same
+        if EnvMusic::getenv("MARSHMALLOW_MUSIC_EXPORT") != null && eng.frame == 2 {
+            print("export: {music_demo_export(&cur, bpm, rate)}");
+        }
+        if snapshot && eng.frame == 3 {
+            last_note = 64;
+            shown = bank.sample_for(&mut eng.mixer, 0, last_note, 0.5f, 0.9f);
+        }
+        if eng.key_pressed(32) {
+            song_on = !song_on;
+            if song_on {
+                players = music_demo_players(eng.mixer.position() + eng.mixer.frames(0.15f), bpm, rate);
+            }
+        }
+        if song_on {
+            var p = 0;
+            while p < players.length() {
+                let player = players.get(p);
+                let scheduled = player.schedule(&mut eng.mixer, &mut bank, 0.3f);
+                p = p + 1;
+            }
+        }
+
+        // the instrument
+        var changed = false;
+        eng.ui.begin_panel("Instrument", 10.0f, 10.0f, 330.0f, 700.0f);
+        var pi = 0;
+        eng.ui.row(3);
+        while pi < presets.length() {
+            let name = presets.get(pi).name;
+            if eng.ui.selectable(name, selected == pi) {
+                selected = pi;
+                cur = patch_copy(&presets.get(pi));
+                changed = true;
+            }
+            pi = pi + 1;
+            if pi % 3 == 0 && pi < presets.length() { eng.ui.row(3); }
+        }
+        eng.ui.separator();
+        let w1 = eng.ui.slider("wave 1", cur.wave1 as Float, 0.0f, 4.0f);
+        if (w1 + 0.5f) as Int != cur.wave1 { cur.wave1 = (w1 + 0.5f) as Int; changed = true; }
+        let l1 = eng.ui.slider("level 1", cur.level1, 0.0f, 1.0f);
+        if l1 != cur.level1 { cur.level1 = l1; changed = true; }
+        let w2 = eng.ui.slider("wave 2", cur.wave2 as Float, 0.0f, 4.0f);
+        if (w2 + 0.5f) as Int != cur.wave2 { cur.wave2 = (w2 + 0.5f) as Int; changed = true; }
+        let l2 = eng.ui.slider("level 2", cur.level2, 0.0f, 1.0f);
+        if l2 != cur.level2 { cur.level2 = l2; changed = true; }
+        let dt = eng.ui.slider("detune (cents)", cur.detune2, 0.0f - 50.0f, 50.0f);
+        if dt != cur.detune2 { cur.detune2 = dt; changed = true; }
+        let fm = eng.ui.slider("fm", cur.fm_index, 0.0f, 8.0f);
+        if fm != cur.fm_index { cur.fm_index = fm; if cur.fm_ratio == 0.0f { cur.fm_ratio = 2.0f; } changed = true; }
+        let at = eng.ui.slider("attack", cur.attack, 0.001f, 1.5f);
+        if at != cur.attack { cur.attack = at; changed = true; }
+        let de = eng.ui.slider("decay", cur.decay, 0.01f, 2.0f);
+        if de != cur.decay { cur.decay = de; changed = true; }
+        let su = eng.ui.slider("sustain", cur.sustain, 0.0f, 1.0f);
+        if su != cur.sustain { cur.sustain = su; changed = true; }
+        let re = eng.ui.slider("release", cur.release, 0.01f, 2.0f);
+        if re != cur.release { cur.release = re; changed = true; }
+        let fl = eng.ui.slider("filter", cur.filter as Float, 0.0f, 2.0f);
+        if (fl + 0.5f) as Int != cur.filter { cur.filter = (fl + 0.5f) as Int; changed = true; }
+        let co = eng.ui.slider("cutoff (Hz)", cur.cutoff, 0.0f, 8000.0f);
+        if co != cur.cutoff { cur.cutoff = co; changed = true; }
+        let rs = eng.ui.slider("resonance", cur.resonance, 0.0f, 1.0f);
+        if rs != cur.resonance { cur.resonance = rs; changed = true; }
+        let vd = eng.ui.slider("vibrato (cents)", cur.vibrato_depth, 0.0f, 60.0f);
+        if vd != cur.vibrato_depth { cur.vibrato_depth = vd; if cur.vibrato_rate == 0.0f { cur.vibrato_rate = 5.5f; } changed = true; }
+        let pl = eng.ui.slider("pluck", cur.pluck, 0.0f, 1.0f);
+        if pl != cur.pluck { cur.pluck = pl; changed = true; }
+        let gn = eng.ui.slider("gain", cur.gain, 0.0f, 1.5f);
+        if gn != cur.gain { cur.gain = gn; changed = true; }
+        eng.ui.end_panel();
+        if changed {
+            bank.voices.set(0, patch_copy(&cur));
+            bank.clear_cache();
+            // what a note of the new patch looks like
+            shown = bank.sample_for(&mut eng.mixer, 0, last_note, 0.5f, 0.9f);
+            if !snapshot { eng.mixer.play(shown, 0.8f, 0.0f); }
+        }
+
+        // the song
+        eng.ui.begin_panel("Song", 350.0f, 10.0f, 330.0f, 250.0f);
+        if song_on {
+            if eng.ui.button_primary("stop (Space)") { song_on = false; }
+        } else {
+            if eng.ui.button_primary("play the song (Space)") {
+                song_on = true;
+                players = music_demo_players(eng.mixer.position() + eng.mixer.frames(0.15f), bpm, rate);
+            }
+        }
+        let new_bpm = eng.ui.slider("tempo", bpm, 60.0f, 180.0f);
+        if new_bpm != bpm {
+            bpm = new_bpm;
+            var tp = 0;
+            while tp < players.length() {
+                let tplayer = players.get(tp);
+                tplayer.clock.set_bpm(eng.mixer.position(), bpm);
+                tp = tp + 1;
+            }
+        }
+        if eng.ui.button("write eight bars to music_demo.wav") {
+            status = music_demo_export(&cur, bpm, rate);
+        }
+        eng.ui.label(status);
+        eng.ui.label("notes made: {bank.rendered()}   voices: {eng.mixer.voice_count()}");
+        eng.ui.end_panel();
+
+        // the scope: the note the instrument makes, drawn from its samples
+        let sx = 350.0f;
+        let sy = 280.0f;
+        let sw = 730.0f;
+        let sh = 300.0f;
+        eng.begin_2d();
+        eng.batch.rect(0.0f, 0.0f, eng.width as Float, eng.height as Float, 0.84f, 0.81f, 0.89f, 1.0f);
+        eng.batch.rect(sx, sy, sw, sh, 0.96f, 0.93f, 0.86f, 1.0f);
+        eng.batch.rect(sx, sy + sh * 0.5f, sw, 1.0f, 0.5f, 0.45f, 0.6f, 1.0f);
+        if shown >= 0 && shown < eng.mixer.samples.length() {
+            let data = eng.mixer.samples.get(shown).data;
+            let n = data.length;
+            var col = 0;
+            while col < 730 {
+                let from = col * n / 730;
+                var to = (col + 1) * n / 730;
+                if to <= from { to = from + 1; }
+                var lo = 0.0f;
+                var hi = 0.0f;
+                var q = from;
+                while q < to && q < n {
+                    if data[q] < lo { lo = data[q]; }
+                    if data[q] > hi { hi = data[q]; }
+                    q = q + 1;
+                }
+                let top = sy + sh * 0.5f - hi * sh * 0.48f;
+                let bottom = sy + sh * 0.5f - lo * sh * 0.48f;
+                eng.batch.rect(sx + (col as Float), top, 1.0f, bottom - top + 1.0f, 0.32f, 0.22f, 0.62f, 1.0f);
+                col = col + 1;
+            }
+        }
+        eng.end_2d();
+        eng.text("{cur.name}: note {music_note_name(last_note)}", sx + 8.0f, sy + 6.0f, 0.2f, 0.12f, 0.4f);
+        eng.text("what the instrument makes, as a picture of its samples", sx + 8.0f, sy + sh - 22.0f, 0.4f, 0.35f, 0.5f);
+        eng.text("keys: Z S X D C V G B H N J M play C4 to B4 (hold Shift for higher); Space: the song", sx, sy + sh + 14.0f, 0.2f, 0.12f, 0.4f);
+        eng.end_frame();
+    }
+    eng.stop();
+}

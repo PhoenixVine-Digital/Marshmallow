@@ -1287,6 +1287,10 @@ fn main() {
         run_showcase();
         return;
     }
+    if EnvM::getenv("MARSHMALLOW_MUSIC") != null {
+        run_music_demo();
+        return;
+    }
     print("Marshmallow booting with Galaxy background...");
     // the engine shell: the window, input, frame timing, text, panels and sound (see `stdlib/engine.hotc`)
     var eng = Engine::start_font("Marshmallow", 800, 600, 14);
