@@ -530,6 +530,117 @@ fn tests_culling() {
     check("without planes everything is kept", frustum_sphere_visible(&Vec<Float> { data: [], len: 0 }, 1000.0f, 0.0f, 0.0f, 1.0f));
 }
 
+// ---- shadows from a point light ----
+//
+// A lamp at the middle of the world. For each of the six directions (+x, -x, +y, -y, +z, -z) there is a wall 6 units away with a small cube between it and the lamp, off
+// to one side (1 along the first of the two other axes, 0.5 along the second), so its shadow falls on the wall 2 and 1 away from the middle. The camera looks at that wall
+// from an angle, and the brightness of the picture is read where the shadow should be and at the three mirror images of that place. A shadow in the wrong place (a
+// face of the cube turned, mirrored or swapped) shows as the dark patch being somewhere else.
+
+// The point `kd` along direction `d` (0 to 5), `k1` along the next axis and `k2` along the one after.
+fn ps_at(d: Int, kd: Float, k1: Float, k2: Float) -> Vec3 {
+    let a = d / 2;
+    var sign = 1.0f;
+    if d % 2 == 1 { sign = 0.0f - 1.0f; }
+    var r = [0.0f; 3];
+    r[a] = kd * sign;
+    r[(a + 1) % 3] = k1;
+    r[(a + 2) % 3] = k2;
+    return Vec3 { x: r[0], y: r[1], z: r[2] };
+}
+
+fn ps_scene(eng: &Engine, d: Int, occluder: Bool) {
+    let wall = ps_at(d, 6.5f, 0.0f, 0.0f);
+    let a = d / 2;
+    var half = [9.0f; 3];
+    half[a] = 0.5f;
+    eng.draw_box(wall.x, wall.y, wall.z, half[0], half[1], half[2], 1.0f, 1.0f, 1.0f);
+    if occluder {
+        let o = ps_at(d, 3.0f, 1.0f, 0.5f);
+        eng.draw_box(o.x, o.y, o.z, 0.4f, 0.4f, 0.4f, 1.0f, 1.0f, 1.0f);
+    }
+}
+
+fn ps_render(eng: &mut Engine, d: Int, occluder: Bool) {
+    eng.light_count = 0;
+    eng.add_light(0.0f, 0.0f, 0.0f, 40.0f, 1.0f, 1.0f, 1.0f);
+    var face = 0;
+    while face < 6 {
+        if eng.begin_point_shadow(face, 0) {
+            ps_scene(eng, d, occluder);
+            eng.end_point_shadow();
+        }
+        face = face + 1;
+    }
+    let eye = ps_at(d, 0.0f - 2.0f, 0.0f, 2.5f);
+    let look = ps_at(d, 6.0f, 0.0f, 0.0f);
+    let cam = Camera3::look(eye.x, eye.y, eye.z, look.x, look.y, look.z);
+    eng.begin_3d(&cam, 0.0f, 0.0f, 0.0f);
+    ps_scene(eng, d, occluder);
+    eng.end_3d();
+}
+
+// How bright the picture is where the world point p is (after `ps_render`).
+fn ps_probe(eng: &Engine, p: &Vec3) -> Float {
+    let vp = eng.view_projection;
+    let cx = vp.m00 * p.x + vp.m01 * p.y + vp.m02 * p.z + vp.m03;
+    let cy = vp.m10 * p.x + vp.m11 * p.y + vp.m12 * p.z + vp.m13;
+    let cw = vp.m30 * p.x + vp.m31 * p.y + vp.m32 * p.z + vp.m33;
+    let px = ((cx / cw) * 0.5f + 0.5f) * (eng.width as Float);
+    let py = ((cy / cw) * 0.5f + 0.5f) * (eng.height as Float);
+    return eng.picture_brightness(px as Int, py as Int);
+}
+
+// The four probe places of direction d, brightest-when-lit first: the shadow's own place, then its three mirror images.
+fn ps_probes(eng: &Engine, d: Int) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    out.push(ps_probe(eng, &ps_at(d, 6.0f, 2.0f, 1.0f)));
+    out.push(ps_probe(eng, &ps_at(d, 6.0f, 0.0f - 2.0f, 1.0f)));
+    out.push(ps_probe(eng, &ps_at(d, 6.0f, 2.0f, 0.0f - 1.0f)));
+    out.push(ps_probe(eng, &ps_at(d, 6.0f, 0.0f - 2.0f, 0.0f - 1.0f)));
+    return out;
+}
+
+fn tests_point_shadows() {
+    var eng = Engine::start("point shadow tests", 128, 128);
+    eng.light_color = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
+    eng.ambient = Vec3 { x: 0.1f, y: 0.1f, z: 0.1f };
+    eng.enable_point_shadows(256, 20.0f);
+    let names = ["+x", "-x", "+y", "-y", "+z", "-z"];
+    var d = 0;
+    while d < 6 {
+        ps_render(&mut eng, d, true);
+        let with = ps_probes(&eng, d);
+        ps_render(&mut eng, d, false);
+        let without = ps_probes(&eng, d);
+        check("{names[d]}: the wall is lit where the shadow would fall ({without.get(0)})", without.get(0) > 20.0f);
+        check("{names[d]}: the cube's shadow is where it should be ({with.get(0)} against {without.get(0)})", with.get(0) < without.get(0) * 0.5f);
+        check("{names[d]}: and not at its mirror images ({with.get(1)} {with.get(2)} {with.get(3)})",
+            with.get(1) > without.get(1) * 0.85f && with.get(2) > without.get(2) * 0.85f && with.get(3) > without.get(3) * 0.85f);
+        d = d + 1;
+    }
+    // the distances in the cube itself (the last picture drew only the wall, in direction -z, face 5)
+    check("the wall's distance in the middle of its face is 6", near(eng.point_shadow_distance(5, 128, 128), 6.0f, 0.05f));
+    check("further out on the same face it is farther", eng.point_shadow_distance(5, 5, 5) > 6.5f && eng.point_shadow_distance(5, 5, 5) < 11.0f);
+    check("a face with nothing in it is empty", eng.point_shadow_distance(4, 128, 128) > 999999.0f && eng.point_shadow_distance(0, 128, 128) > 999999.0f);
+    // beyond the shadow's reach nothing is shadowed
+    eng.ps_range = 4.0f;
+    ps_render(&mut eng, 0, true);
+    let far_with = ps_probes(&eng, 0);
+    ps_render(&mut eng, 0, false);
+    let far_without = ps_probes(&eng, 0);
+    check("a wall beyond the reach of the shadow is not shadowed", far_with.get(0) > far_without.get(0) * 0.9f);
+    eng.ps_range = 20.0f;
+    // strength 0 is no shadow
+    eng.ps_strength = 0.0f;
+    ps_render(&mut eng, 2, true);
+    let off_with = ps_probes(&eng, 2);
+    ps_render(&mut eng, 2, false);
+    let off_without = ps_probes(&eng, 2);
+    check("with the strength at 0 there is no shadow", off_with.get(0) > off_without.get(0) * 0.9f);
+    eng.stop();
+}
+
 // A 3 by 3 columns copy of nothing but air, with `id` put at (x, y, z) of the middle column (x and z 0 to 15).
 fn air_with(id: Int, x: Int, y: Int, z: Int, id2: Int, y2: Int) -> VLocal {
     var b = [0; 48 * 64 * 48];
@@ -988,6 +1099,8 @@ pub fn run_tests() {
     print("tests: model loaders");
     tests_loaders();
     window.close();
+    print("tests: point light shadows");
+    tests_point_shadows();
     print("TESTS: {TESTS_RUN} run, {TESTS_FAILED} failed");
     if TESTS_FAILED > 0 { JSystemTest::exit(1); }
 }
