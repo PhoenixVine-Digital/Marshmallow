@@ -259,6 +259,11 @@ def tool_tests():
         print('  %-40s %s' % (name, 'ok' if good else 'FAILED'))
         ok = ok and good
     shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+    # Foundry's hotbar rearranging (the functions behind dragging items between places)
+    r2, secs2 = run_game(HF, {'HF_SELFTEST': '1'}, {})
+    good = 'hotbar selftest: ok' in r2.stdout
+    print('  %-40s %s' % ('foundry hotbar functions', 'ok' if good else 'FAILED: ' + r2.stdout[-300:]))
+    ok = ok and good
     return ok
 
 
