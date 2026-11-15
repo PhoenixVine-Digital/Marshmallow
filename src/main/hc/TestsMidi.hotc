@@ -1,0 +1,98 @@
+// Tests of MIDI files and devices (`midi.hotc`). Called from `run_tests` in Tests.hotc.
+
+fn tests_midi() {
+    // a file made by another program (tools/make_test_midi.py): read
+    let song = midi_read("assets/test.mid");
+    check("the tempo of a file is read ({song.bpm})", near(song.bpm, 100.0f, 0.01f));
+    check("it has four notes", song.notes.length() == 4);
+    let n0 = song.notes.get(0);
+    let n1 = song.notes.get(1);
+    let n2 = song.notes.get(2);
+    let n3 = song.notes.get(3);
+    check("a note off ends a note: C4 at beat 0, one beat long, channel 0", n0.note == 60 && near(n0.beat, 0.0f, 0.001f) && near(n0.length, 1.0f, 0.001f) && n0.channel == 0);
+    check("velocity is read as a part of 127", near(n0.velocity, 100.0f / 127.0f, 0.001f) && near(n2.velocity, 1.0f, 0.001f));
+    check("a note on with velocity 0 ends a note too: E4 at beat 1, channel 1", n1.note == 64 && near(n1.beat, 1.0f, 0.001f) && near(n1.length, 1.0f, 0.001f) && n1.channel == 1);
+    check("notes can overlap on their own channels: G4 at beat 1.5", n2.note == 67 && near(n2.beat, 1.5f, 0.001f) && near(n2.length, 1.0f, 0.001f));
+    check("a note never ended lasts to the end of the track", n3.note == 72 && near(n3.beat, 3.0f, 0.001f) && near(n3.length, 1.0f, 0.001f));
+    check("the song is four beats long", near(song.length, 4.0f, 0.001f));
+
+    // the notes become a pattern for the player
+    let pattern = midi_to_pattern(&song, 3);
+    check("a pattern of the song has its notes, in order, with the voice", pattern.count() == 4 && pattern.notes.get(0).note == 60 && pattern.notes.get(3).note == 72 && pattern.notes.get(1).voice == 3 && near(pattern.length, 4.0f, 0.001f));
+    let ch1 = midi_channel_to_pattern(&song, 1, 0);
+    check("a channel's own pattern has only its notes", ch1.count() == 1 && ch1.notes.get(0).note == 64);
+
+    // written and read back
+    var mine = midi_song_new(93.5f);
+    mine.add(0.0f, 0.5f, 60, 0.8f, 0, 0);
+    mine.add(0.5f, 0.25f, 64, 0.6f, 2, 0);
+    mine.add(1.0f, 2.0f, 67, 1.0f, 0, 0);
+    mine.add(0.75f, 0.125f, 72, 0.3f, 9, 0);
+    check("a song's notes are kept in order of their start", mine.notes.get(0).note == 60 && mine.notes.get(2).note == 72 && mine.notes.get(3).note == 67);
+    fs_create_dirs("build/test_midi");
+    check("a song is written", midi_write("build/test_midi/mine.mid", &mine));
+    check("the file exists and has something in it", fs_file_size("build/test_midi/mine.mid") > 40L);
+    let back = midi_read("build/test_midi/mine.mid");
+    check("it reads back with its tempo ({back.bpm})", near(back.bpm, 93.5f, 0.05f));
+    check("and its four notes", back.notes.length() == 4);
+    var same = back.notes.length() == 4;
+    var i = 0;
+    while i < back.notes.length() && i < mine.notes.length() {
+        let a = mine.notes.get(i);
+        let b = back.notes.get(i);
+        if a.note != b.note || a.channel != b.channel || !near(a.beat, b.beat, 0.003f) || !near(a.length, b.length, 0.003f) || !near(a.velocity, b.velocity, 0.01f) { same = false; }
+        i = i + 1;
+    }
+    check("each note with its beat, length, velocity and channel", same);
+
+    // a pattern out and back
+    var p = music_pattern_new(2.0f);
+    p.add(0.0f, 60, 0.5f, 1.0f, 1);
+    p.add(1.0f, 62, 0.5f, 0.5f, 2);
+    let from_pattern = midi_from_pattern(&p, 140.0f);
+    check("a pattern becomes a song, a voice becoming a channel", from_pattern.notes.length() == 2 && from_pattern.notes.get(1).channel == 2 && near(from_pattern.bpm, 140.0f, 0.001f));
+    check("and is written", midi_write("build/test_midi/pattern.mid", &from_pattern));
+    let from_file = midi_read("build/test_midi/pattern.mid");
+    check("and read", from_file.notes.length() == 2 && from_file.notes.get(0).note == 60 && near(from_file.notes.get(1).beat, 1.0f, 0.003f));
+
+    // bad files
+    let missing = midi_read("build/test_midi/nothing_here.mid");
+    check("a file that is not there is an empty song", missing.notes.length() == 0 && near(missing.bpm, 120.0f, 0.001f));
+    let not_midi = midi_read("assets/beep.wav");
+    check("a file that is not MIDI is an empty song", not_midi.notes.length() == 0);
+    check("writing to a folder that is not there says no", !midi_write("build/test_midi/no_such_folder/x.mid", &mine));
+    fs_delete_all("build/test_midi");
+
+    // devices: there may be none, so this only checks that asking is safe
+    let names = midi_device_names();
+    var consistent = true;
+    var d = 0;
+    while d < names.length() {
+        let can_in = midi_device_is_input(d);
+        let can_out = midi_device_is_output(d);
+        if !can_in && !can_out { consistent = false; }
+        d = d + 1;
+    }
+    check("every listed MIDI port is an input or an output ({names.length()} listed)", consistent);
+    check("a port that is not there is neither", !midi_device_is_input(0 - 1) && !midi_device_is_output(999));
+    var bad_in = MidiIn::open(0 - 1);
+    check("opening a port that is not there reports it and polls nothing", !bad_in.ok && bad_in.poll().length() == 0);
+    let bad_out = MidiOut::open(999);
+    check("an output that is not there is not ok, and sending to it is harmless", !bad_out.ok);
+    bad_out.note_on(0, 60, 100);
+    bad_out.close();
+    // the default output (a synthesizer on most computers): silent messages only (a note off, a program choice, silence for the channel)
+    let out = MidiOut::open_default();
+    if out.ok {
+        out.program(0, 0);
+        out.note_off(0, 60);
+        out.all_off(0);
+        out.close();
+        check("the default MIDI output takes messages", true);
+    } else {
+        check("this computer has no default MIDI output (that is allowed)", true);
+    }
+    let message = MidiInMessage { status: 147, data1: 60, data2: 90 };
+    let off = MidiInMessage { status: 147, data1: 60, data2: 0 };
+    check("a received message knows its kind and channel", message.is_note_on() && message.channel() == 3 && message.command() == 144 && !message.is_note_off() && off.is_note_off() && !off.is_note_on());
+}

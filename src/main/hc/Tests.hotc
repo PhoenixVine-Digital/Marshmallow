@@ -1284,6 +1284,8 @@ pub fn run_tests() {
     tests_music();
     print("tests: recording and export");
     tests_export();
+    print("tests: midi");
+    tests_midi();
     print("tests: water mesh");
     tests_water();
     print("tests: files changing");
