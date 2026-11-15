@@ -591,6 +591,17 @@ fn ps_probe(eng: &Engine, p: &Vec3) -> Float {
     return eng.picture_brightness(px as Int, py as Int);
 }
 
+// The red, green and blue (0 to 255) of the picture where the world point p is.
+fn ps_probe_rgb(eng: &Engine, p: &Vec3) -> Vec<Float> {
+    let vp = eng.view_projection;
+    let cx = vp.m00 * p.x + vp.m01 * p.y + vp.m02 * p.z + vp.m03;
+    let cy = vp.m10 * p.x + vp.m11 * p.y + vp.m12 * p.z + vp.m13;
+    let cw = vp.m30 * p.x + vp.m31 * p.y + vp.m32 * p.z + vp.m33;
+    let px = ((cx / cw) * 0.5f + 0.5f) * (eng.width as Float);
+    let py = ((cy / cw) * 0.5f + 0.5f) * (eng.height as Float);
+    return eng.picture_rgb(px as Int, py as Int);
+}
+
 // The four probe places of direction d, brightest-when-lit first: the shadow's own place, then its three mirror images.
 fn ps_probes(eng: &Engine, d: Int) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
@@ -599,6 +610,65 @@ fn ps_probes(eng: &Engine, d: Int) -> Vec<Float> {
     out.push(ps_probe(eng, &ps_at(d, 6.0f, 2.0f, 0.0f - 1.0f)));
     out.push(ps_probe(eng, &ps_at(d, 6.0f, 0.0f - 2.0f, 0.0f - 1.0f)));
     return out;
+}
+
+// ---- hemisphere ambient light ----
+//
+// A flat slab (facing up and down) and a wall (facing sideways) lit by nothing but ambient light: the sun comes along the x axis, so it grazes both and lights neither.
+// What the camera sees of the slab from above, the slab from below and the wall from the side is read back.
+
+fn hemi_scene(eng: &mut Engine, ex: Float, ey: Float, ez: Float, wall: Bool) {
+    eng.light_count = 0;
+    let cam = Camera3::look(ex, ey, ez, 0.0f, 0.0f, 0.0f);
+    eng.begin_3d(&cam, 0.0f, 0.0f, 0.0f);
+    if wall {
+        eng.draw_box(0.0f, 0.0f, 0.0f, 3.0f, 3.0f, 0.05f, 1.0f, 1.0f, 1.0f);
+    } else {
+        eng.draw_box(0.0f, 0.0f, 0.0f, 3.0f, 0.05f, 3.0f, 1.0f, 1.0f, 1.0f);
+    }
+    eng.end_3d();
+}
+
+fn tests_hemisphere(eng: &mut Engine) {
+    eng.light_dir = Vec3 { x: 1.0f, y: 0.0f, z: 0.0f };
+    eng.light_color = Vec3 { x: 1.0f, y: 1.0f, z: 1.0f };
+    eng.ambient = Vec3 { x: 0.4f, y: 0.4f, z: 0.4f };
+    // flat ambient: up, down and sideways are the same
+    eng.set_hemisphere(0.9f, 0.9f, 0.9f, 0.1f, 0.1f, 0.1f, 0.0f);
+    hemi_scene(eng, 0.5f, 5.0f, 2.0f, false);
+    let flat_up = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.05f, z: 0.0f });
+    hemi_scene(eng, 0.5f, 0.0f - 5.0f, 2.0f, false);
+    let flat_down = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.0f - 0.05f, z: 0.0f });
+    hemi_scene(eng, 0.0f, 0.5f, 0.0f - 6.0f, true);
+    let flat_side = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.2f, z: 0.0f - 0.05f });
+    check("flat ambient lights something (the slab is not black: {flat_up})", flat_up > 30.0f);
+    check("flat ambient: up and down alike ({flat_up}, {flat_down})", near(flat_up, flat_down, flat_up * 0.1f));
+    check("flat ambient: the side is the same too ({flat_side})", near(flat_side, flat_up, flat_up * 0.1f));
+    // hemisphere: bright sky above, dark ground below
+    eng.set_hemisphere(0.9f, 0.9f, 0.9f, 0.1f, 0.1f, 0.1f, 1.0f);
+    hemi_scene(eng, 0.5f, 5.0f, 2.0f, false);
+    let up = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.05f, z: 0.0f });
+    hemi_scene(eng, 0.5f, 0.0f - 5.0f, 2.0f, false);
+    let down = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.0f - 0.05f, z: 0.0f });
+    hemi_scene(eng, 0.0f, 0.5f, 0.0f - 6.0f, true);
+    let side = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.2f, z: 0.0f - 0.05f });
+    check("hemisphere: what faces up is lit by the sky ({up})", up > down * 3.0f);
+    check("hemisphere: what faces down by the ground, which is darker ({down})", down < flat_up * 0.5f);
+    check("hemisphere: the side is in between ({down} < {side} < {up})", side > down * 1.5f && side < up * 0.8f);
+    // half way between flat and hemisphere
+    eng.set_hemisphere(0.9f, 0.9f, 0.9f, 0.1f, 0.1f, 0.1f, 0.5f);
+    hemi_scene(eng, 0.5f, 0.0f - 5.0f, 2.0f, false);
+    let half_down = ps_probe(eng, &Vec3 { x: 0.0f, y: 0.0f - 0.05f, z: 0.0f });
+    check("an amount of one half is half way ({half_down})", half_down > down * 1.1f && half_down < flat_down * 1.0f);
+    // the colours are used as given: a blue sky and a red ground
+    eng.set_hemisphere(0.1f, 0.1f, 0.9f, 0.9f, 0.1f, 0.1f, 1.0f);
+    hemi_scene(eng, 0.5f, 5.0f, 2.0f, false);
+    let top_blue = ps_probe_rgb(eng, &Vec3 { x: 0.0f, y: 0.05f, z: 0.0f });
+    hemi_scene(eng, 0.5f, 0.0f - 5.0f, 2.0f, false);
+    let bottom_red = ps_probe_rgb(eng, &Vec3 { x: 0.0f, y: 0.0f - 0.05f, z: 0.0f });
+    check("a blue sky tints what faces up blue ({top_blue.get(0)} {top_blue.get(2)})", top_blue.get(2) > top_blue.get(0) * 2.0f);
+    check("a red ground tints what faces down red ({bottom_red.get(0)} {bottom_red.get(2)})", bottom_red.get(0) > bottom_red.get(2) * 2.0f);
+    eng.set_hemisphere(0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.4f, 0.0f);
 }
 
 fn tests_point_shadows() {
@@ -638,6 +708,7 @@ fn tests_point_shadows() {
     ps_render(&mut eng, 2, false);
     let off_without = ps_probes(&eng, 2);
     check("with the strength at 0 there is no shadow", off_with.get(0) > off_without.get(0) * 0.9f);
+    tests_hemisphere(&mut eng);
     eng.stop();
 }
 

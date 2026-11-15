@@ -96,6 +96,8 @@ pub fn run_starter() {
     let forest_inst = ModelInstances::new(forest_n + 1);
     var forest_side = 1;
     while forest_side * forest_side < forest_n { forest_side = forest_side + 1; }
+    // AMBIENT=hemisphere: blue light from the sky and a warm bounce from the ground, instead of one flat ambient colour
+    if EnvM::getenv("AMBIENT") != null { eng.set_hemisphere(0.34f, 0.40f, 0.58f, 0.34f, 0.24f, 0.17f, 1.0f); }
     let point_shadow_on = EnvM::getenv("POINTSHADOW") != null;
     if point_shadow_on { eng.enable_point_shadows(512, 14.0f); }
     // POINTSHADOW=lit: the lamp, but with its shadows turned off (to compare)
