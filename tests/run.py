@@ -398,13 +398,13 @@ def tool_tests():
         e.update({'ENGINE_MUTE': '1', 'HF_MUTE': '1', 'ENGINE_AUTOCLOSE': '22', 'HF_SEED': '1234', 'HF_CONTENT': rules_file, 'HF_SAVES': rules_dir})
         proc = subprocess.Popen([gradle(HF), 'run', '-q'], cwd=HF, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=(os.name == 'nt'))
         time.sleep(9)
-        open(rules_file, 'w').write(original.replace('First sound', 'A new first sound'))
+        open(rules_file, 'w').write(original.replace('First sound', 'A new first sound').replace('"decay": 1.6', '"decay": 1.2'))
         time.sleep(3)
         open(rules_file, 'w').write(original.replace('"stat": "hits"', '"stat": "hitz"'))
         time.sleep(3)
         open(rules_file, 'w').write(original.replace('First sound', 'Another title'))
         out, _ = proc.communicate(timeout=120)
-        good = out.count('rules: read again') >= 2 and 'rules: 1 problems: missions[0].stat: ' in out and "did you mean 'hits'" in out
+        good = out.count('rules: read again') >= 2 and out.count('rules: instruments made again') == 2 and 'rules: 1 problems: missions[0].stat: ' in out and "did you mean 'hits'" in out
         print('  %-40s %s' % ('rules are read again while the game runs', 'ok' if good else 'FAILED: ' + '|'.join(l for l in out.splitlines() if l.startswith('rules'))[:300]))
         ok = ok and good
     finally:
