@@ -1,0 +1,57 @@
+// Tests of the crash report and the build information (`crash.hotc`). Called from `run_tests` in Tests.hotc.
+
+extern class TestParseInt = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+fn tests_crash() {
+    let dir = "build/test_crash";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    // the build information
+    let none = build_info_from("{dir}/missing.txt");
+    check("no version file: a development version", none.version == "dev" && build_info_text(&none) == "development version");
+    let wrote = fs_write_file("{dir}/version.txt", "version=1.2.3\ncommit=abc123\nbuilt=2026-11-15T10:20:30Z\n");
+    let info = build_info_from("{dir}/version.txt");
+    check("the version file is read ({build_info_text(&info)})", info.version == "1.2.3" && info.commit == "abc123" && info.built == "2026-11-15T10:20:30Z" && build_info_text(&info) == "version 1.2.3 (abc123, built 2026-11-15T10:20:30Z)");
+    let crlf = fs_write_file("{dir}/version2.txt", "version=9.9\r\n");
+    check("a file with Windows line ends is read", build_info_from("{dir}/version2.txt").version == "9.9");
+
+    // a report
+    let path = "{dir}/crash.log";
+    var text = "";
+    try {
+        let n = TestParseInt::parseInt("not a number");
+    } catch (e: CrashError) {
+        text = crash_report("Test Game", &info, e, path);
+    }
+    check("a report names the game and the version", text.length() > 0 && str_index_of_from(text, "Test Game stopped with an error", 0) >= 0 && str_index_of_from(text, "version 1.2.3", 0) >= 0);
+    check("and the error with where it came from", str_index_of_from(text, "NumberFormatException", 0) >= 0 && str_index_of_from(text, "    at ", 0) >= 0);
+    check("and the machine", str_index_of_from(text, "system: ", 0) >= 0 && str_index_of_from(text, "java ", 0) >= 0);
+    match fs_read_file(path) {
+        Ok { value: written } => { check("the report is in the file", written == text); }
+        Err { error } => { check("the report is in the file", false); }
+    }
+    try {
+        let n2 = TestParseInt::parseInt("");
+    } catch (e2: CrashError) {
+        let second = crash_report("Test Game", &info, e2, path);
+    }
+    match fs_read_file(path) {
+        Ok { value: both } => { check("a second report is added to the first ({both.length()})", str_count(both, "=== Test Game stopped with an error ===") == 2); }
+        Err { error } => { check("a second report is added to the first", false); }
+    }
+    // a file that has grown too long keeps only its newest part, starting at a report
+    let big = str_repeat("=== old report ===\nsome earlier line of a report that went on for a while\n", 3000);
+    let wrote_big = fs_write_file(path, big);
+    try {
+        let n3 = TestParseInt::parseInt("x");
+    } catch (e3: CrashError) {
+        let third = crash_report("Test Game", &info, e3, path);
+    }
+    match fs_read_file(path) {
+        Ok { value: trimmed } => { check("a long file is cut to its newest reports ({trimmed.length()})", trimmed.length() < 100001 && str_starts_with(trimmed, "=== ") && str_index_of_from(trimmed, "Test Game stopped with an error", 0) >= 0); }
+        Err { error } => { check("a long file is cut", false); }
+    }
+    fs_delete_all(dir);
+}

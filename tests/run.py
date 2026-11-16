@@ -239,6 +239,60 @@ def perf_tests(update, slack=1.5):
     return all_ok
 
 
+def package_tests():
+    """the packaged game: made by one command, runs from a copy anywhere with its own Java, shows its version, and a crash leaves crash.log and an error code"""
+    print('== packaging')
+    ok = True
+    version = '9.9.9-test'
+    r = subprocess.run([gradle(HF), 'packageGame', '-q', '-PgameVersion=' + version], cwd=HF, capture_output=True, text=True, timeout=900, shell=(os.name == 'nt'))
+    folder = os.path.join(HF, 'build', 'package', 'HarmonicFoundry-' + version)
+    built = r.returncode == 0 and os.path.isdir(folder)
+    print('  %-40s %s' % ('packageGame makes the folder', 'ok' if built else 'FAILED: ' + (r.stdout + r.stderr)[-300:]))
+    if not built:
+        return False
+    work = tempfile.mkdtemp(prefix='engine_test_package_')
+    try:
+        game = os.path.join(work, 'game')
+        shutil.copytree(folder, game)
+        launcher = os.path.join(game, 'HarmonicFoundry.bat' if os.name == 'nt' else 'HarmonicFoundry.sh')
+        parts = [('launcher', launcher), ('lib', os.path.join(game, 'lib')), ('assets', os.path.join(game, 'assets', 'blocks.png')),
+                 ('runtime', os.path.join(game, 'jre')), ('version', os.path.join(game, 'version.txt'))]
+        for name, path in parts:
+            good = os.path.exists(path)
+            print('  %-40s %s' % ('the folder has its ' + name, 'ok' if good else 'FAILED'))
+            ok = ok and good
+        version_text = open(os.path.join(game, 'version.txt')).read()
+        good = ('version=' + version) in version_text and 'commit=' in version_text and 'built=' in version_text
+        print('  %-40s %s' % ('version.txt says version, commit, time', 'ok' if good else 'FAILED: ' + version_text))
+        ok = ok and good
+        env = dict(os.environ)
+        env.update({'GAME_NO_PAUSE': '1', 'ENGINE_AUTOCLOSE': '8', 'ENGINE_MUTE': '1', 'HF_MUTE': '1', 'HF_SEED': '77'})
+        for k in ('HF_SAVES', 'ENGINE_SNAPSHOT', 'HF_DEMO'):
+            env.pop(k, None)
+        # from another folder, as a player's shortcut would
+        cmd = [launcher] if os.name != 'nt' else ['cmd', '/c', launcher]
+        r1 = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=240)
+        good = r1.returncode == 0 and 'world: seed 77' in r1.stdout and 'instruments:' in r1.stdout
+        print('  %-40s %s' % ('the packaged game runs and loads its assets', 'ok' if good else 'FAILED: code %d %s' % (r1.returncode, (r1.stdout + r1.stderr)[-300:])))
+        ok = ok and good
+        good = not os.path.exists(os.path.join(game, 'crash.log'))
+        print('  %-40s %s' % ('a normal run leaves no crash.log', 'ok' if good else 'FAILED'))
+        ok = ok and good
+        env['HF_CRASH_TEST'] = 'boom'
+        r2 = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=240)
+        log_path = os.path.join(game, 'crash.log')
+        log = open(log_path).read() if os.path.exists(log_path) else ''
+        good = r2.returncode != 0 and 'NumberFormatException' in log and ('version ' + version) in log and 'Harmonic Foundry stopped with an error' in log
+        print('  %-40s %s' % ('a crash gives an error code and crash.log', 'ok' if good else 'FAILED: code %d, log %d chars: %s' % (r2.returncode, len(log), (r2.stdout + r2.stderr)[-300:])))
+        ok = ok and good
+        good = 'crash.log' in (r2.stdout + r2.stderr)
+        print('  %-40s %s' % ('and the launcher says where the log is', 'ok' if good else 'FAILED'))
+        ok = ok and good
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return ok
+
+
 def tool_tests():
     """the profiler writes a csv with a header, the frame numbers and a column for each timed section"""
     print('== developer tools')
@@ -303,6 +357,8 @@ def main():
         ok = golden_tests(names, update) and ok
     if what in ('all', 'tools'):
         ok = tool_tests() and ok
+    if what in ('all', 'package'):
+        ok = package_tests() and ok
     if what == 'perf':
         ok = perf_tests(update) and ok
     print('\nALL PASSED' if ok else '\nSOME FAILED')
