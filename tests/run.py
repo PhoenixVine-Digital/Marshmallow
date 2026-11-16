@@ -277,7 +277,7 @@ def tool_tests():
         r_b, _ = run_game(HF, base, {'HF_SAVES': saves})
         notes_a = [l.split(' at frame')[0] for l in r_a.stdout.splitlines() if l.startswith('beat ')][:12]
         notes_b = [l.split(' at frame')[0] for l in r_b.stdout.splitlines() if l.startswith('beat ')][:12]
-        good = '"stage"' in text and '"version":2' in text.replace(' ', '').split('\n')[0] and len(notes_a) >= 8 and len(notes_b) >= 8 and kinds(notes_b) <= kinds(all_a)
+        good = '"stage"' in text and '"version":3' in text.replace(' ', '').split('\n')[0] and len(notes_a) >= 8 and len(notes_b) >= 8 and kinds(notes_b) <= kinds(all_a)
         print('  %-40s %s' % ('foundry save and load (stage)', 'ok' if good else 'FAILED: header=%s, %d vs %d notes, first %r / %r' % (text.split('\n')[0][:90], len(notes_a), len(notes_b), notes_a[:2], notes_b[:2])))
         ok = ok and good
     finally:
