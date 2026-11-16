@@ -282,6 +282,7 @@ fn tests_editors(eng: &mut Engine) {
     tests_json_editor_panels(eng);
     tests_schema_hints();
     tests_schema_panels(eng);
+    tests_schema_files();
 }
 
 // ---- the stage inspector ----
@@ -738,4 +739,37 @@ fn tests_schema_panels(eng: &mut Engine) {
         Err { error } => { check("the test document parses", false); }
     }
     eng.ui.set_screen(128, 128);
+}
+
+fn tests_schema_files() {
+    let schema = schema_sample();
+    let text = json_pretty_compact(&schema_to_json(&schema), 2, 110);
+    match json_parse(text) {
+        Ok { value: doc } => {
+            let back = schema_from_json(&doc);
+            check("a schema goes to JSON and back with every hint ({back.hints.length()} of {schema.hints.length()})", back.hints.length() == schema.hints.length());
+            check("and finds the same hints", back.find("recipes/1/count") == schema.find("recipes/1/count") && back.find("recipes/0/count") == 0 && back.find("recipes/3/cost/stone") == schema.find("recipes/3/cost/stone") && back.find("recipes") == schema.find("recipes"));
+            check("with the same limits, words and help", schema_violation(&back, "recipes/1/count", &json_int(0)) == "0 is outside 1 to 99" && schema_violation(&back, "recipes/1/makes", &json_str("hitz")) == "'hitz' is not one of the words"
+                && schema_violation(&back, "recipes/1/count", &json_num(2.5)) == "2.5 is not a whole number" && back.hints.get(1).note == "how many one making gives");
+            check("and the same new items and settings an object may have", back.hints.get(back.find("recipes/2")).keys.length() == 3 && str_index_of_from(back.hints.get(back.find("recipes")).item_default, "makes", 0) > 0);
+        }
+        Err { error } => { check("the schema text parses", false); }
+    }
+    match json_parse("\{ \"hints\": [\{ \"pattern\": \"\", \"kind\": 2 \}, \{ \"pattern\": \"x\", \"kind\": 99 \}, \{ \"pattern\": \"ok\", \"kind\": 3 \}] \}") {
+        Ok { value: damaged } => { check("a hint with no pattern or a kind that does not exist is left out", schema_from_json(&damaged).hints.length() == 1); }
+        Err { error } => { check("the damaged schema text parses", false); }
+    }
+    // the whole document at once
+    match json_parse("\{ \"recipes\": [\{ \"makes\": \"hitz\", \"count\": 0, \"cost\": \{ \"stone\": 120 \} \}, \{ \"makes\": \"hits\", \"count\": 3 \}], \"scale\": 3, \"name\": \"fine\" \}") {
+        Ok { value: doc } => {
+            let problems = schema_check_all(&schema, &doc);
+            check("every value that breaks a hint is listed with where ({problems.length()})", problems.length() == 4 && problems.contains("recipes/0/makes: 'hitz' is not one of the words") && problems.contains("recipes/0/count: 0 is outside 2 to 9")
+                && problems.contains("recipes/0/cost/stone: 120 is outside 0 to 50") && problems.contains("scale: 3 is outside 0.5 to 2"));
+            match json_parse("\{ \"recipes\": [\{ \"makes\": \"hits\", \"count\": 3 \}], \"scale\": 1, \"name\": \"fine\" \}") {
+                Ok { value: good } => { check("a document that keeps to its hints lists nothing", schema_check_all(&schema, &good).length() == 0); }
+                Err { error } => { check("the good document parses", false); }
+            }
+        }
+        Err { error } => { check("the document parses", false); }
+    }
 }
