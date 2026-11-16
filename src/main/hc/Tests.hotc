@@ -11,6 +11,7 @@ use audio;
 use input;
 use actions;
 use stage;
+use collision;
 use editors;
 use crash;
 use content;
@@ -1312,6 +1313,7 @@ pub fn run_tests() {
     tests_midi();
     print("tests: stage");
     tests_stage();
+    tests_walker();
     print("tests: saves and settings");
     tests_save();
     tests_settings();

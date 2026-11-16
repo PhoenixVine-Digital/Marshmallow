@@ -167,3 +167,43 @@ fn tests_stage() {
     }
     fs_delete_all(dir);
 }
+
+fn tests_walker() {
+    var solids = Vec<Aabb> { data: [], len: 0 };
+    // a floor with its top at 0, and a wall at x 3 to 4
+    solids.push(aabb_from_center(0.0f, -0.5f, 0.0f, 20.0f, 0.5f, 20.0f));
+    solids.push(aabb_from_center(3.5f, 1.0f, 0.0f, 0.5f, 1.0f, 5.0f));
+    var me = walker_new(0.0f, 3.0f, 0.0f, 0.5f, 0.5f, 0.5f);
+    var n = 0;
+    while n < 120 { walker_step(&mut me, 1.0f / 60.0f, 0.0f, 0.0f, false, 18.0f, 8.0f, &solids); n = n + 1; }
+    check("a walker falls and stands on the floor ({me.y})", me.grounded && abs_walk(me.y - 0.5f) < 0.001f);
+    n = 0;
+    while n < 120 { walker_step(&mut me, 1.0f / 60.0f, 3.0f, 0.0f, false, 18.0f, 8.0f, &solids); n = n + 1; }
+    check("walking at a wall stops against it ({me.x})", abs_walk(me.x - 2.5f) < 0.001f && me.grounded);
+    walker_step(&mut me, 1.0f / 60.0f, 0.0f, 0.0f, true, 18.0f, 8.0f, &solids);
+    check("it jumps from the floor", !me.grounded && me.vy > 7.0f);
+    n = 0;
+    while n < 20 { walker_step(&mut me, 1.0f / 60.0f, 0.0f, 0.0f, true, 18.0f, 8.0f, &solids); n = n + 1; }
+    check("and cannot jump again in the air", me.vy < 7.0f);
+    n = 0;
+    while n < 200 { walker_step(&mut me, 1.0f / 60.0f, 0.0f, 0.0f, false, 18.0f, 8.0f, &solids); n = n + 1; }
+    check("it lands again", me.grounded && abs_walk(me.y - 0.5f) < 0.001f);
+    // sliding along the wall: pushed against it while walking on in z
+    n = 0;
+    while n < 60 { walker_step(&mut me, 1.0f / 60.0f, 3.0f, 3.0f, false, 18.0f, 8.0f, &solids); n = n + 1; }
+    check("pressed against a wall it slides along it ({me.x}, {me.z})", abs_walk(me.x - 2.5f) < 0.001f && me.z > 2.5f);
+    // a ceiling stops a jump
+    var low = Vec<Aabb> { data: [], len: 0 };
+    low.push(aabb_from_center(0.0f, -0.5f, 0.0f, 5.0f, 0.5f, 5.0f));
+    low.push(aabb_from_center(0.0f, 3.0f, 0.0f, 5.0f, 0.5f, 5.0f));
+    var under = walker_new(0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f);
+    walker_step(&mut under, 1.0f / 60.0f, 0.0f, 0.0f, false, 18.0f, 8.0f, &low);
+    n = 0;
+    while n < 60 { walker_step(&mut under, 1.0f / 60.0f, 0.0f, 0.0f, true, 18.0f, 8.0f, &low); if under.y + under.hy > 2.5f + 0.001f { n = 1000; } n = n + 1; }
+    check("a ceiling stops a jump ({under.y})", under.y + under.hy <= 2.5f + 0.001f);
+}
+
+fn abs_walk(v: Float) -> Float {
+    if v < 0.0f { return 0.0f - v; }
+    return v;
+}
