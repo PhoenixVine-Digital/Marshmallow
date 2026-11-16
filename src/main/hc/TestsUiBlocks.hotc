@@ -1,0 +1,231 @@
+// Tests of the larger UI pieces: text areas, tree rows, pop-ups, anchoring, smooth values and tool tip delay (`ui.hotc`). Called from `run_tests` in Tests.hotc.
+
+// One frame with a text area in a panel: the mouse, the characters typed, Enter, up, down and the editing keys; gives what the area returned.
+fn area_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, typed: String, enter: Bool, up: Bool, down_key: Bool, left: Bool, value: String) -> String {
+    eng.ui.begin(mx, my, down, 0.0f);
+    if eng.ui.has_focus() {
+        eng.ui.set_keys(typed, false, false, left, false, false, false, enter, false);
+        eng.ui.set_keys_vertical(up, down_key);
+    }
+    eng.ui.begin_panel("Notes", 20.0f, 20.0f, 400.0f, 300.0f);
+    let out = eng.ui.text_area("notes", value, 120.0f);
+    eng.ui.end_panel();
+    eng.ui.end();
+    return out;
+}
+
+fn tests_text_area(eng: &mut Engine) {
+    var value = "first";
+    // the box: ask where it is
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Notes", 20.0f, 20.0f, 400.0f, 300.0f);
+    let ignored = eng.ui.text_area("notes", value, 120.0f);
+    let box_x = eng.ui.rx + 30.0f;
+    let box_y = eng.ui.ry + 22.0f + 20.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+    // a click gives it the keyboard
+    var f = 0;
+    while f < 5 {
+        let r0 = area_frame(eng, box_x, box_y, f == 1 || f == 2, "", false, false, false, false, value);
+        f = f + 1;
+    }
+    check("a click on a text area starts editing it", eng.ui.has_focus() && eng.ui.multi);
+    // typed text goes in at the end (the cursor starts there), Enter starts a new line
+    let r1 = area_frame(eng, box_x, box_y, false, "!", false, false, false, false, value);
+    let r2 = area_frame(eng, box_x, box_y, false, "", true, false, false, false, value);
+    let r3 = area_frame(eng, box_x, box_y, false, "second", false, false, false, false, value);
+    check("Enter makes a new line and keeps editing ({eng.ui.edit.length()})", eng.ui.has_focus() && eng.ui.edit == "first!\nsecond");
+    // up and down move between lines keeping the column
+    let r4 = area_frame(eng, box_x, box_y, false, "", false, true, false, false, value);
+    check("up goes to the line above, at the same column ({eng.ui.cursor})", eng.ui.cursor == 6);
+    let r5 = area_frame(eng, box_x, box_y, false, "", false, false, true, false, value);
+    check("down goes back ({eng.ui.cursor})", eng.ui.cursor == 13);
+    let r6 = area_frame(eng, box_x, box_y, false, "", false, true, false, false, value);
+    let r7 = area_frame(eng, box_x, box_y, false, "X", false, false, false, false, value);
+    check("typing goes in at the cursor ({eng.ui.edit})", eng.ui.edit == "first!X\nsecond");
+    // while editing the value is not given back; a click outside gives it
+    var seen = "";
+    f = 0;
+    while f < 4 {
+        let out = area_frame(eng, 900.0f, 700.0f, f == 1 || f == 2, "", false, false, false, false, value);
+        if out != value { seen = out; }
+        f = f + 1;
+    }
+    check("a click outside gives the new text and ends the edit ({seen.length()})", seen.length() == 14 && !eng.ui.has_focus());
+}
+
+// One frame of a few tree rows.
+fn tree_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, right: Bool) -> String {
+    eng.ui.begin(mx, my, down, 0.0f);
+    eng.ui.set_mouse_right(right);
+    eng.ui.begin_panel("Tree", 20.0f, 20.0f, 300.0f, 300.0f);
+    var out = "";
+    let a = eng.ui.tree_row("root", 0, true, true, false);
+    if a.clicked { out = out + "a"; }
+    if a.toggled { out = out + "A"; }
+    if a.right_clicked { out = out + "r"; }
+    let b = eng.ui.tree_row("child", 1, false, false, true);
+    if b.clicked { out = out + "b"; }
+    if b.toggled { out = out + "B"; }
+    if b.right_clicked { out = out + "s"; }
+    eng.ui.end_panel();
+    eng.ui.end();
+    return out;
+}
+
+fn tests_tree_rows(eng: &mut Engine) {
+    // the first row sits at the top of the panel's content: its arrow is at the left, its name to the right of it
+    let row_x = 20.0f + eng.ui.pad;
+    let row_y = 20.0f + 32.0f + 6.0f + 12.0f;
+    var got = "";
+    var f = 0;
+    while f < 5 {
+        got = got + tree_frame(eng, row_x + 8.0f, row_y, f == 1 || f == 2, false);
+        f = f + 1;
+    }
+    check("a click on the arrow opens or closes a row ({got})", got == "A");
+    got = "";
+    f = 0;
+    while f < 5 {
+        got = got + tree_frame(eng, row_x + 120.0f, row_y, f == 1 || f == 2, false);
+        f = f + 1;
+    }
+    check("a click on the name selects it ({got})", got == "a");
+    got = "";
+    f = 0;
+    while f < 5 {
+        got = got + tree_frame(eng, row_x + 40.0f, row_y + 31.0f, f == 1 || f == 2, false);
+        f = f + 1;
+    }
+    check("a row without children toggles nothing ({got})", got == "b");
+    got = "";
+    f = 0;
+    while f < 4 {
+        got = got + tree_frame(eng, row_x + 120.0f, row_y, false, f == 2);
+        f = f + 1;
+    }
+    check("a right click is reported by itself ({got})", got == "r");
+}
+
+// A frame with a button under a menu and a dialog.
+fn popup_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, open_menu: Bool, open_dialog: Bool, logline: &mut Vec<Int>) {
+    eng.ui.begin(mx, my, down, 0.0f);
+    eng.ui.begin_panel("Base", 20.0f, 20.0f, 300.0f, 300.0f);
+    if eng.ui.button("under") { logline.push(100); }
+    if open_menu { eng.ui.open_popup("things"); }
+    if open_dialog { eng.ui.open_popup("sure"); }
+    eng.ui.end_panel();
+    var items = Vec<String> { data: [], len: 0 };
+    items.push("one"); items.push("two"); items.push("three");
+    let chosen = eng.ui.menu("things", &items);
+    if chosen >= 0 { logline.push(chosen); }
+    var buttons = Vec<String> { data: [], len: 0 };
+    buttons.push("yes"); buttons.push("no");
+    let answer = eng.ui.dialog("sure", "Delete the machine? This cannot be undone.", &buttons);
+    if answer >= 0 { logline.push(10 + answer); }
+    eng.ui.end();
+}
+
+fn tests_popups(eng: &mut Engine) {
+    // (the test window is tiny: pretend it is a big one so that menus have room)
+    eng.ui.set_screen(1000, 800);
+    eng.ui.close_popup();
+    var log = Vec<Int>{ data: [], len: 0 };
+    // open the menu with the mouse at (200, 200)
+    popup_frame(eng, 200.0f, 200.0f, false, true, false, &mut log);
+    check("a pop-up is open after open_popup", eng.ui.popup_is_open("things"));
+    popup_frame(eng, 200.0f, 200.0f, false, false, false, &mut log);
+    // the second item is two rows under the title bar of the pop-up (which is where the mouse was when it opened)
+    let item_x = 200.0f + 40.0f;
+    let item_y = 200.0f + 32.0f + 6.0f + 12.0f + 33.0f;
+    var f = 0;
+    while f < 5 {
+        popup_frame(eng, item_x, item_y, f == 1 || f == 2, false, false, &mut log);
+        f = f + 1;
+    }
+    check("a click on a menu item gives its number and closes the menu ({log.length()})", log.length() == 1 && log.get(0) == 1 && !eng.ui.popup_is_open("things"));
+    // a click outside closes a menu without choosing
+    var log2 = Vec<Int>{ data: [], len: 0 };
+    popup_frame(eng, 200.0f, 200.0f, false, true, false, &mut log2);
+    popup_frame(eng, 200.0f, 200.0f, false, false, false, &mut log2);
+    f = 0;
+    while f < 5 {
+        popup_frame(eng, 800.0f, 650.0f, f == 1 || f == 2, false, false, &mut log2);
+        f = f + 1;
+    }
+    check("a click elsewhere closes a menu without choosing", log2.length() == 0 && !eng.ui.popup_is_open("things"));
+    // a dialog stops what is under it from reacting
+    var log3 = Vec<Int>{ data: [], len: 0 };
+    let under_x = 20.0f + eng.ui.pad + 30.0f;
+    let under_y = 20.0f + 32.0f + 6.0f + 15.0f;
+    popup_frame(eng, under_x, under_y, false, false, true, &mut log3);
+    popup_frame(eng, under_x, under_y, false, false, false, &mut log3);
+    f = 0;
+    while f < 5 {
+        popup_frame(eng, under_x, under_y, f == 1 || f == 2, false, false, &mut log3);
+        f = f + 1;
+    }
+    check("while a dialog is open the button under it is not pressed ({log3.length()})", log3.length() == 0 && eng.ui.popup_is_open("sure"));
+    eng.ui.close_popup();
+    eng.ui.set_screen(128, 128);
+}
+
+fn tests_ui_motion(eng: &mut Engine) {
+    // anchoring
+    let top_left = eng.ui.anchored(0.0f, 0.0f, 200.0f, 100.0f, 10.0f, 12.0f);
+    let bottom_right = eng.ui.anchored(1.0f, 1.0f, 200.0f, 100.0f, 10.0f, 12.0f);
+    let middle = eng.ui.anchored(0.5f, 0.5f, 200.0f, 100.0f, 0.0f, 0.0f);
+    check("anchored to the top left keeps the margin ({top_left.x}, {top_left.y})", near(top_left.x, 10.0f, 0.001f) && near(top_left.y, 12.0f, 0.001f));
+    check("anchored to the bottom right ends at the margin", near(bottom_right.x + 200.0f, eng.ui.vw - 10.0f, 0.001f) && near(bottom_right.y + 100.0f, eng.ui.vh - 12.0f, 0.001f));
+    check("anchored to the middle is in the middle", near(middle.x + 100.0f, eng.ui.vw * 0.5f, 0.001f) && near(middle.y + 50.0f, eng.ui.vh * 0.5f, 0.001f));
+    // smooth values
+    eng.ui.dt = 0.05f;
+    let first = eng.ui.animate("test_glide", 10.0f, 8.0f);
+    check("a value starts at its target ({first})", near(first, 10.0f, 0.0001f));
+    var v = eng.ui.animate("test_glide", 20.0f, 8.0f);
+    check("and moves towards a new one, not all the way ({v})", v > 10.0f && v < 20.0f);
+    var steps = 0;
+    var last = v;
+    var rising = true;
+    while steps < 40 {
+        v = eng.ui.animate("test_glide", 20.0f, 8.0f);
+        if v < last { rising = false; }
+        last = v;
+        steps = steps + 1;
+    }
+    check("it keeps rising and arrives ({v})", rising && near(v, 20.0f, 0.05f));
+    let from_zero = eng.ui.animate_from("test_slide", 0.0f, 100.0f, 8.0f);
+    check("a value can start somewhere else ({from_zero})", from_zero > 0.0f && from_zero < 100.0f);
+    eng.ui.dt = 5.0f;
+    let overshoot = eng.ui.animate("test_slide", 50.0f, 8.0f);
+    check("a huge frame time does not overshoot ({overshoot})", near(overshoot, 50.0f, 0.001f));
+    eng.ui.dt = 0.016f;
+
+    // tool tips wait before they show
+    var shown_early = false;
+    var shown_late = false;
+    var f = 0;
+    while f < 30 {
+        eng.ui.begin(20.0f + eng.ui.pad + 30.0f, 20.0f + 32.0f + 6.0f + 15.0f, false, 0.0f);
+        eng.ui.begin_panel("Tip", 20.0f, 20.0f, 300.0f, 200.0f);
+        let pressed_it = eng.ui.button("hover me");
+        eng.ui.tooltip("a hint");
+        eng.ui.end_panel();
+        if eng.ui.tip.length() > 0 {
+            if f < 10 { shown_early = true; }
+            if f >= 22 { shown_late = true; }
+        }
+        eng.ui.end();
+        f = f + 1;
+    }
+    check("a tool tip is not shown at once ({shown_early})", !shown_early);
+    check("but after a moment ({shown_late})", shown_late);
+}
+
+fn tests_ui_blocks(eng: &mut Engine) {
+    tests_text_area(eng);
+    tests_tree_rows(eng);
+    tests_popups(eng);
+    tests_ui_motion(eng);
+}
