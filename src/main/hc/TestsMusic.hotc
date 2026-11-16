@@ -141,3 +141,51 @@ fn tests_music() {
     check("an empty pattern schedules nothing and does not hang", empty.schedule(&mut mixer, &mut bank, 30.0f) == 0);
     mixer.close();
 }
+
+// The beat ticker: the same beats on the same audio frames whatever the frame rate.
+fn beats_over(frame_step: Long, total: Long, stall_at: Long, stall: Long) -> Vec<Long> {
+    var beats = BeatTicker::new(10000L, 22050L);
+    var all = Vec<Long> { data: [], len: 0 };
+    var position = 0L;
+    while position < total {
+        let due = beats.due(position, 3700L);
+        var i = 0;
+        while i < due.length() {
+            all.push(due.get(i));
+            i = i + 1;
+        }
+        position = position + frame_step;
+        if stall > 0L && position >= stall_at && position < stall_at + frame_step { position = position + stall; }
+    }
+    return all;
+}
+
+fn tests_beat_ticker() {
+    let at_144 = beats_over(306L, 441000L, 0L, 0L);
+    let at_60 = beats_over(735L, 441000L, 0L, 0L);
+    let at_30 = beats_over(1470L, 441000L, 0L, 0L);
+    var same = at_144.length() == at_60.length() && at_60.length() == at_30.length();
+    var i = 0;
+    while same && i < at_60.length() {
+        if at_144.get(i) != at_60.get(i) || at_30.get(i) != at_60.get(i) { same = false; }
+        i = i + 1;
+    }
+    check("the same beats come at 30, 60 and 144 frames a second ({at_30.length()}, {at_60.length()}, {at_144.length()})", same && at_60.length() >= 19);
+    check("on exact frames, a beat apart ({at_60.get(0)}, {at_60.get(1)})", at_60.get(0) == 10000L && at_60.get(1) == 32050L);
+    // a stall of a second: the beats still come on their own frames and in order, none lost
+    let stalled = beats_over(735L, 441000L, 100000L, 44100L);
+    var in_order = true;
+    var k = 1;
+    while k < stalled.length() {
+        if stalled.get(k) != stalled.get(k - 1) + 22050L { in_order = false; }
+        k = k + 1;
+    }
+    check("after a stall the beats are still in order and on the same frames ({stalled.length()})", in_order && stalled.length() == at_60.length());
+    var beats = BeatTicker::new(1000L, 22050L);
+    check("nothing is due before the horizon", beats.due(0L, 500L).length() == 0 && beats.due(0L, 1000L).length() == 1);
+    beats.restart(50000L, 1000L);
+    check("restart puts the next beat after a gap ({beats.next})", beats.next == 51000L);
+    check("the phase is 0 to 1", beats.phase(0L) >= 0.0f && beats.phase(100000L) <= 1.0f);
+    var far = BeatTicker::new(0L, 100L);
+    check("a stall of thousands of beats is not played back all at once ({far.due(10000000L, 0L).length()})", far.due(20000000L, 0L).length() <= 64);
+}

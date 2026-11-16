@@ -319,6 +319,16 @@ fn tests_async() {
     check("an edit gives the same triangles", fast.triangle_count() == there.triangle_count());
     check("the edit is in the blocks", fast.get(60, top - 1, 8) == 0);
     fast.shutdown();
+
+    // with almost no time allowed for putting results in each frame, loading is slower but still arrives at the same world, and some results are left for later frames
+    var slow = voxel_world_new(4242, 3);
+    slow.enable_threads(4);
+    slow.budget_ms = 0.0001f;
+    slow.update(8.0f, 8.0f, 8, 8);
+    settle(&mut slow, 8.0f, 8.0f);
+    check("a tiny upload budget still loads the same world ({slow.piece_count()} against {sync_world.piece_count()})", slow.piece_count() == sync_world.piece_count() && slow.triangle_count() == sync_world.triangle_count());
+    check("and it spread the work over frames ({slow.deferred})", slow.deferred > 0);
+    slow.shutdown();
 }
 
 // Timings: loading everything round the start (radius 5) with and without workers. `MARSHMALLOW_BENCH=1`.
@@ -829,6 +839,7 @@ fn tests_point_shadows() {
     tests_devtools(&mut eng);
     tests_framework_ui(&mut eng);
     tests_framework_scale_nav(&mut eng);
+    tests_sim_clock(&mut eng);
     tests_framework_settings(&mut eng);
     eng.stop();
 }
@@ -1286,6 +1297,7 @@ pub fn run_tests() {
     tests_synth();
     print("tests: music");
     tests_music();
+    tests_beat_ticker();
     print("tests: recording and export");
     tests_export();
     print("tests: midi");

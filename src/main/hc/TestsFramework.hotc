@@ -389,6 +389,57 @@ fn tests_framework_scale_nav(eng: &mut Engine) {
     check("with it off the activate key does nothing", after.length() == 0 && !eng.ui.ring);
 }
 
+// Runs `seconds` of simulated time at a frame rate through the engine's simulation clock (frames as long as `frame` seconds each, or alternately `frame` and `frame2`)
+// and gives how many steps ran, with the height of a thrown ball at the end.
+fn sim_run(eng: &mut Engine, seconds: Float, frame: Float, frame2: Float) -> Vec<Float> {
+    eng.set_sim_rate(60);
+    var t = 0.0f;
+    var steps = 0;
+    var y = 0.0f;
+    var vy = 9.0f;
+    var top = 0.0f;
+    var alternate = false;
+    while t < seconds {
+        var f = frame;
+        if alternate { f = frame2; }
+        alternate = !alternate;
+        t = t + f;
+        eng.sim_left = eng.sim.advance(f);
+        while eng.sim_step() {
+            steps = steps + 1;
+            vy = vy - 20.0f * eng.sim_dt();
+            y = y + vy * eng.sim_dt();
+            if y > top { top = y; }
+        }
+    }
+    var out = Vec<Float> { data: [], len: 0 };
+    out.push(steps as Float);
+    out.push(top);
+    out.push(eng.sim_alpha());
+    return out;
+}
+
+// The simulation clock: the same steps whatever the frame rate.
+fn tests_sim_clock(eng: &mut Engine) {
+    let a = sim_run(eng, 10.0f, 1.0f / 30.0f, 1.0f / 30.0f);
+    let b = sim_run(eng, 10.0f, 1.0f / 60.0f, 1.0f / 60.0f);
+    let c = sim_run(eng, 10.0f, 1.0f / 144.0f, 1.0f / 144.0f);
+    let d = sim_run(eng, 10.0f, 0.004f, 0.031f);
+    check("ten seconds are 600 steps at 30, 60 and 144 frames a second ({a.get(0)}, {b.get(0)}, {c.get(0)})", near(a.get(0), 600.0f, 1.5f) && near(b.get(0), 600.0f, 1.5f) && near(c.get(0), 600.0f, 1.5f));
+    check("and with uneven frames ({d.get(0)})", near(d.get(0), 600.0f, 2.5f));
+    check("a thrown ball goes as high whatever the frame rate ({a.get(1)}, {b.get(1)}, {c.get(1)}, {d.get(1)})", near(a.get(1), b.get(1), 0.0001f) && near(c.get(1), b.get(1), 0.0001f) && near(d.get(1), b.get(1), 0.0001f));
+    check("the blend is between 0 and 1 ({c.get(2)})", c.get(2) >= 0.0f && c.get(2) < 1.0f);
+    check("the step is a sixtieth of a second", near(eng.sim_dt(), 1.0f / 60.0f, 0.00001f));
+    eng.set_sim_rate(120);
+    check("the rate can change", near(eng.sim_dt(), 1.0f / 120.0f, 0.00001f));
+    // a very long frame gives up some steps instead of running them all
+    eng.sim_left = eng.sim.advance(2.0f);
+    var run = 0;
+    while eng.sim_step() { run = run + 1; }
+    check("a frame that took two seconds runs a few steps, not hundreds ({run})", run > 0 && run <= 16 && eng.sim_dropped() > 0);
+    eng.set_sim_rate(60);
+}
+
 // The controls panel and the engine's settings.
 fn tests_framework_settings(eng: &mut Engine) {
     var map_before = eng.actions.save_text();
