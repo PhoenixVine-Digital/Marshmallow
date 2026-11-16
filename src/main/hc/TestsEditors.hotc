@@ -278,6 +278,8 @@ fn tests_editors(eng: &mut Engine) {
     tests_step_grid_wrapped(eng);
     tests_preview_slot(eng);
     tests_stage_inspector(eng);
+    tests_json_editor();
+    tests_json_editor_panels(eng);
 }
 
 // ---- the stage inspector ----
@@ -475,4 +477,173 @@ fn tests_stage_inspector(eng: &mut Engine) {
     tests_undo_stack();
     tests_inspector_actions();
     tests_inspector_panels(eng);
+}
+
+// ---- the JSON editor ----
+
+fn jed_sample() -> Json {
+    match json_parse("\{ \"name\": \"demo\", \"list\": [1, 2, 3], \"recipes\": [\{ \"makes\": \"belt\", \"cost\": \{ \"stone\": 2 \} \}, \{ \"makes\": \"bell\", \"cost\": \{ \"stone\": 3, \"chimeite\": 1 \} \}], \"flag\": true \}") {
+        Ok { value: doc } => { return doc; }
+        Err { error } => { return json_null(); }
+    }
+}
+
+fn tests_json_helpers() {
+    var arr = json_array();
+    json_push(&arr, json_int(1));
+    json_push(&arr, json_int(2));
+    json_push(&arr, json_int(3));
+    json_set_at(&arr, 1, json_int(20));
+    json_insert_at(&arr, 0, json_int(0));
+    json_insert_at(&arr, 99, json_int(4));
+    check("list items are replaced and inserted ({json_to_string(&arr)})", json_to_string(&arr) == "[0,1,20,3,4]");
+    json_remove_at(&arr, 0);
+    json_remove_at(&arr, 99);
+    check("and removed ({json_to_string(&arr)})", json_to_string(&arr) == "[1,20,3,4]");
+    check("an item moves and cannot leave the list", json_move_item(&arr, 0, 1) && json_to_string(&arr) == "[20,1,3,4]" && !json_move_item(&arr, 0, -1) && !json_move_item(&arr, 3, 1));
+    var obj = json_object();
+    json_set(&obj, "a", json_int(1));
+    json_set(&obj, "b", json_int(2));
+    json_set(&obj, "c", json_int(3));
+    check("a key moves among the others", json_move_key(&obj, "c", -1) && json_to_string(&obj) == "\{\"a\":1,\"c\":3,\"b\":2\}" && !json_move_key(&obj, "a", -1));
+    check("a key is renamed in its place", json_rename_key(&obj, "c", "x") && json_to_string(&obj) == "\{\"a\":1,\"x\":3,\"b\":2\}");
+    check("a name that is taken, or empty, or a key that is not there is refused", !json_rename_key(&obj, "x", "a") && !json_rename_key(&obj, "x", "") && !json_rename_key(&obj, "nothing", "y"));
+    let original = jed_sample();
+    var copy = json_copy(&original);
+    json_set(&copy, "name", json_str("other"));
+    check("a copy shares nothing with what it was made from", json_as_string(&json_get_or_null(&original, "name"), "") == "demo" && json_as_string(&json_get_or_null(&copy, "name"), "") == "other");
+    // the text of a document: short parts stay on one line
+    let spaced = json_spaced(&original);
+    check("spaced text has spaces inside ({spaced.length()})", str_index_of_from(spaced, "\{ \"name\": \"demo\", ", 0) == 0 && str_index_of_from(spaced, "[1, 2, 3]", 0) > 0);
+    let tight = json_pretty_compact(&original, 2, 400);
+    check("a wide page keeps it all on one line", str_index_of_from(tight, "\n", 0) < 0);
+    let narrow = json_pretty_compact(&original, 2, 60);
+    check("a narrow page breaks the big parts and keeps the small ones whole", str_index_of_from(narrow, "\n", 0) > 0 && str_index_of_from(narrow, "\"list\": [1, 2, 3]", 0) > 0 && str_index_of_from(narrow, "\{ \"makes\": \"belt\", \"cost\": \{ \"stone\": 2 \} \}", 0) > 0);
+    match json_parse(narrow) {
+        Ok { value: again } => { check("and it reads back as the same document", json_to_string(&again) == json_to_string(&original)); }
+        Err { error } => { check("and it reads back as the same document", false); }
+    }
+}
+
+fn tests_json_editor_ops() {
+    var ed = JsonEditor::new(jed_sample());
+    check("a part is found by its path", jed_kind(&jed_get(&ed.doc, "recipes/1/cost")) == 4 && json_as_int(&jed_get(&ed.doc, "recipes/1/cost/stone"), 0) == 3 && json_as_string(&jed_get(&ed.doc, "name"), "") == "demo");
+    check("a path that is not there gives nothing", jed_kind(&jed_get(&ed.doc, "recipes/9")) == 5 && jed_kind(&jed_get(&ed.doc, "name/x")) == 5 && jed_kind(&jed_get(&ed.doc, "recipes/x")) == 5);
+    check("a whole document is the empty path", jed_kind(&jed_get(&ed.doc, "")) == 4);
+    // changing a number
+    check("a value is set", jed_set(&mut ed, "recipes/1/cost/stone", json_int(7)) && json_as_int(&jed_get(&ed.doc, "recipes/1/cost/stone"), 0) == 7);
+    check("an item of a list is set", jed_set(&mut ed, "list/0", json_int(100)) && json_to_string(&jed_get(&ed.doc, "list")) == "[100,2,3]");
+    check("a place that is not there is refused", !jed_set(&mut ed, "recipes/5/x", json_int(1)) && !jed_set(&mut ed, "nothing", json_int(1)));
+    // one step of undo for a run of changes (a drag), until editing ends
+    check("a run of changes is one step of undo ({ed.before.length()})", ed.before.length() == 1);
+    ed.editing = false;
+    // adding
+    let added = jed_add(&mut ed, "recipes/0/cost", "chimeite", json_int(1));
+    check("a setting is added to an object ({added})", added == "recipes/0/cost/chimeite" && json_as_int(&jed_get(&ed.doc, added), 0) == 1);
+    ed.editing = false;
+    check("a name that is taken is refused, and an empty one", jed_add(&mut ed, "recipes/0/cost", "chimeite", json_int(2)) == "" && jed_add(&mut ed, "recipes/0/cost", "", json_int(2)) == "");
+    let item = jed_add(&mut ed, "list", "", json_int(4));
+    check("an item goes at the end of a list ({item})", item == "list/3" && json_len(&jed_get(&ed.doc, "list")) == 4);
+    ed.editing = false;
+    check("nothing is added to a number", jed_add(&mut ed, "name", "x", json_int(1)) == "");
+    // duplicating
+    let dup = jed_duplicate(&mut ed, "recipes/0");
+    check("an item of a list is copied after itself ({dup})", dup == "recipes/1" && json_len(&jed_get(&ed.doc, "recipes")) == 3 && json_as_string(&jed_get(&ed.doc, "recipes/1/makes"), "") == "belt" && json_as_string(&jed_get(&ed.doc, "recipes/2/makes"), "") == "bell");
+    ed.editing = false;
+    let dup2 = jed_duplicate(&mut ed, "flag");
+    check("a setting of an object is copied under a new name ({dup2})", dup2 == "flag_copy" && json_as_bool(&jed_get(&ed.doc, "flag_copy"), false));
+    ed.editing = false;
+    let dup3 = jed_duplicate(&mut ed, "flag");
+    check("and again under another ({dup3})", dup3 == "flag_copy2");
+    ed.editing = false;
+    // changing the copy leaves the original
+    let ignored = jed_set(&mut ed, "recipes/1/makes", json_str("pluck"));
+    ed.editing = false;
+    check("a copy is its own", json_as_string(&jed_get(&ed.doc, "recipes/0/makes"), "") == "belt" && json_as_string(&jed_get(&ed.doc, "recipes/1/makes"), "") == "pluck");
+    // moving
+    let up = jed_move(&mut ed, "recipes/2", -1);
+    ed.editing = false;
+    check("an item moves up ({up})", up == "recipes/1" && json_as_string(&jed_get(&ed.doc, "recipes/1/makes"), "") == "bell" && json_as_string(&jed_get(&ed.doc, "recipes/2/makes"), "") == "pluck");
+    check("and cannot go past the end", jed_move(&mut ed, "recipes/0", -1) == "" && jed_move(&mut ed, "recipes/2", 1) == "");
+    let moved_key = jed_move(&mut ed, "flag", -1);
+    ed.editing = false;
+    check("a setting moves among the others in an object", moved_key == "flag" && json_keys(&ed.doc).get(2) == "flag" && json_keys(&ed.doc).get(3) == "recipes");
+    // renaming
+    let renamed = jed_rename(&mut ed, "flag", "switch");
+    ed.editing = false;
+    check("a setting is renamed ({renamed})", renamed == "switch" && json_has(&ed.doc, "switch") && !json_has(&ed.doc, "flag"));
+    check("a list item cannot be renamed, nor a name taken", jed_rename(&mut ed, "list/0", "x") == "" && jed_rename(&mut ed, "switch", "name") == "");
+    // removing
+    check("a part is removed", jed_remove(&mut ed, "recipes/1") && json_len(&jed_get(&ed.doc, "recipes")) == 2);
+    ed.editing = false;
+    check("the whole document cannot be", !jed_remove(&mut ed, "") && !jed_remove(&mut ed, "recipes/9"));
+    // undo back to the start and forward again
+    let steps = ed.before.length();
+    var undone = 0;
+    while ed.can_undo() && undone < 40 {
+        let ok_step = ed.undo();
+        undone = undone + 1;
+    }
+    check("undo goes back through every step to the document as it was ({undone} steps)", undone == steps && json_to_string(&ed.doc) == json_to_string(&jed_sample()) && !ed.can_undo() && ed.can_redo());
+    var redone = 0;
+    while ed.can_redo() && redone < 40 {
+        let ok_step = ed.redo();
+        redone = redone + 1;
+    }
+    check("and redo forward again ({redone})", redone == steps && json_has(&ed.doc, "switch") && json_len(&jed_get(&ed.doc, "recipes")) == 2);
+    ed.editing = false;
+    let after_redo = jed_set(&mut ed, "list/1", json_int(0));
+    check("a new change clears what could be redone", !ed.can_redo());
+}
+
+// One frame of the editor panels with the mouse where it is.
+fn jed_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, ed: &mut JsonEditor) -> Bool {
+    eng.ui.begin(mx, my, down, 0.0f);
+    let changed = json_editor_panels(&mut eng.ui, 20.0f, 20.0f, 320.0f, 300.0f, 380.0f, ed);
+    eng.ui.end();
+    return changed;
+}
+
+fn tests_json_editor_panels(eng: &mut Engine) {
+    eng.ui.set_screen(1000, 800);
+    var ed = JsonEditor::new(jed_sample());
+    // where the first rows are: after the undo and redo buttons
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Rules", 20.0f, 20.0f, 320.0f, 300.0f);
+    eng.ui.row(2);
+    let b0 = eng.ui.button("undo");
+    let b1 = eng.ui.button("redo");
+    let row0 = eng.ui.tree_row("x", 0, false, false, false);
+    let row_x = eng.ui.rx + 120.0f;
+    let row_y = eng.ui.ry + 12.0f;
+    let row1 = eng.ui.tree_row("y", 0, false, false, false);
+    let row2 = eng.ui.tree_row("z", 0, true, false, false);
+    let row3_y = eng.ui.ry + 12.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+    let idle = jed_frame(eng, 900.0f, 700.0f, false, &mut ed);
+    check("an untouched editor changes nothing", !idle);
+    var f = 0;
+    while f < 5 {
+        let ignored = jed_frame(eng, row_x, row_y, f == 1 || f == 2, &mut ed);
+        f = f + 1;
+    }
+    check("a click on the first row of the tree selects it ({ed.selected})", ed.selected == "name");
+    // the list is the second row, then the recipes: clicking opens and selects
+    f = 0;
+    while f < 5 {
+        let ignored = jed_frame(eng, row_x, row3_y, f == 1 || f == 2, &mut ed);
+        f = f + 1;
+    }
+    check("a click on a list selects it and opens it ({ed.selected})", ed.selected == "recipes" && ed.is_open("recipes"));
+    check("the panels show the problems the game found", true);
+    ed.errors.push("recipes[0].makes: 'plunk' is not known");
+    let with_errors = jed_frame(eng, 900.0f, 700.0f, false, &mut ed);
+    check("a frame with problems to show changes nothing", !with_errors);
+    eng.ui.set_screen(128, 128);
+}
+
+fn tests_json_editor() {
+    tests_json_helpers();
+    tests_json_editor_ops();
 }

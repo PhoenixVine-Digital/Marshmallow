@@ -52,6 +52,7 @@ GOLDEN_CASES = {
     'foundry_pad': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_PAD': '1'}, 150, 0.03, 4.0),
     'foundry_editor': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_EDITOR': '1'}, 150, 0.03, 4.0),
     'foundry_stage': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_STAGE': '1'}, 150, 0.03, 4.0),
+    'foundry_rules': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_RULES': '1', 'HF_RULES_SELECT': 'recipes/1/cost/stone'}, 150, 0.03, 4.0),
     'foundry_big_ui': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'ENGINE_UI_SCALE': '1.5'}, 150, 0.03, 4.0),
 }
 
@@ -409,6 +410,29 @@ def tool_tests():
         ok = ok and good
     finally:
         shutil.rmtree(rules_dir, ignore_errors=True)
+    # the rules editor in the game: a good change is written to the file in its tidy form and used, a bad one is refused and the file keeps the last good rules
+    edit_dir = tempfile.mkdtemp(prefix='engine_test_rules_edit_')
+    try:
+        edit_file = os.path.join(edit_dir, 'content.json')
+        original = open(os.path.join(HF, 'assets', 'content.json')).read()
+        open(edit_file, 'w').write(original)
+        e = dict(os.environ)
+        e.update({'ENGINE_MUTE': '1', 'HF_MUTE': '1', 'ENGINE_AUTOCLOSE': '14', 'HF_SEED': '1234', 'HF_CONTENT': edit_file, 'HF_SAVES': edit_dir, 'HF_RULES': '1',
+                  'HF_RULES_SET': 'recipes/0/count=6', 'HF_RULES_SET2': 'missions/0/need=0'})
+        r = subprocess.run([gradle(HF), 'run', '-q'], cwd=HF, env=e, capture_output=True, text=True, timeout=240, shell=(os.name == 'nt'))
+        written = open(edit_file).read()
+        import json as json_module
+        try:
+            doc = json_module.loads(written)
+        except ValueError:
+            doc = None
+        good = ('rules: saved' in r.stdout and 'rules editor: not saved' in r.stdout and 'missions[0].need: must be at least 1' in r.stdout
+                and doc is not None and doc['recipes'][0]['count'] == 6 and doc['missions'][0]['need'] == 1
+                and '{ "makes": "belt", "count": 6, "cost": { "stone": 2 } }' in written and '"strings"' in written and len(doc['strings']) > 70)
+        print('  %-40s %s' % ('the rules editor writes good changes only', 'ok' if good else 'FAILED: ' + '|'.join(l for l in r.stdout.splitlines() if l.startswith('rules'))[:300]))
+        ok = ok and good
+    finally:
+        shutil.rmtree(edit_dir, ignore_errors=True)
     good = 'machines selftest: ok' in r2.stdout
     print('  %-40s %s' % ('foundry machines on the stage', 'ok' if good else 'FAILED: ' + r2.stdout[-300:]))
     ok = ok and good
