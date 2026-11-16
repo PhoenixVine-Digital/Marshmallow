@@ -293,6 +293,51 @@ def package_tests():
     return ok
 
 
+def exe_tests():
+    """the Windows program: one command makes it, it runs from any folder, finds its assets, keeps its saves in its own folder, and a crash leaves crash.log"""
+    print('== windows program')
+    import zipfile
+    ok = True
+    version = '9.9.9-test'
+    r = subprocess.run([gradle(HF), 'distExe', '-q', '-PgameVersion=' + version], cwd=HF, capture_output=True, text=True, timeout=900, shell=(os.name == 'nt'))
+    zip_path = os.path.join(HF, 'build', 'package', 'HarmonicFoundry-' + version + '-windows.zip')
+    built = r.returncode == 0 and os.path.isfile(zip_path)
+    print('  %-40s %s' % ('distExe makes the zip', 'ok' if built else 'FAILED: ' + (r.stdout + r.stderr)[-300:]))
+    if not built:
+        return False
+    work = tempfile.mkdtemp(prefix='engine_test_exe_')
+    try:
+        zipfile.ZipFile(zip_path).extractall(os.path.join(work, 'unzipped'))
+        game = os.path.join(work, 'unzipped', 'Harmonic Foundry')
+        exe = os.path.join(game, 'Harmonic Foundry.exe')
+        good = os.path.isfile(exe) and os.path.isdir(os.path.join(game, 'runtime')) and os.path.isfile(os.path.join(game, 'app', 'assets', 'blocks.png')) and os.path.isfile(os.path.join(game, 'README.txt'))
+        print('  %-40s %s' % ('the zip has the program, runtime, assets', 'ok' if good else 'FAILED'))
+        ok = ok and good
+        elsewhere = os.path.join(work, 'elsewhere')
+        os.makedirs(elsewhere)
+        env = dict(os.environ)
+        env.update({'GAME_NO_DIALOG': '1', 'ENGINE_AUTOCLOSE': '10', 'ENGINE_MUTE': '1', 'HF_MUTE': '1', 'HF_SEED': '77', 'HF_DEMO': '1', 'ENGINE_CONSOLE': 'save'})
+        for k in ('HF_SAVES', 'ENGINE_SNAPSHOT'):
+            env.pop(k, None)
+        r1 = subprocess.run([exe], cwd=elsewhere, env=env, capture_output=True, text=True, timeout=240)
+        saved = os.path.isfile(os.path.join(game, 'app', 'saves', 'foundry_77.json'))
+        good = r1.returncode == 0 and saved and not os.listdir(elsewhere)
+        print('  %-40s %s' % ('it runs from any folder, saves in its own', 'ok' if good else 'FAILED: code %d saved=%s elsewhere=%s %s' % (r1.returncode, saved, os.listdir(elsewhere), (r1.stdout + r1.stderr)[-200:])))
+        ok = ok and good
+        env2 = dict(env)
+        env2.pop('ENGINE_CONSOLE', None)
+        env2['HF_CRASH_TEST'] = 'boom'
+        r2 = subprocess.run([exe], cwd=elsewhere, env=env2, capture_output=True, text=True, timeout=240)
+        log_path = os.path.join(game, 'app', 'crash.log')
+        log = open(log_path).read() if os.path.exists(log_path) else ''
+        good = r2.returncode != 0 and 'NumberFormatException' in log and ('version ' + version) in log
+        print('  %-40s %s' % ('a crash gives an error code and crash.log', 'ok' if good else 'FAILED: code %d log %d chars' % (r2.returncode, len(log))))
+        ok = ok and good
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return ok
+
+
 def tool_tests():
     """the profiler writes a csv with a header, the frame numbers and a column for each timed section"""
     print('== developer tools')
@@ -359,6 +404,8 @@ def main():
         ok = tool_tests() and ok
     if what in ('all', 'package'):
         ok = package_tests() and ok
+    if what in ('all', 'package') and os.name == 'nt':
+        ok = exe_tests() and ok
     if what == 'perf':
         ok = perf_tests(update) and ok
     print('\nALL PASSED' if ok else '\nSOME FAILED')
