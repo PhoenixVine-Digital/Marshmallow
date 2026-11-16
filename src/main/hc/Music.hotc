@@ -8,6 +8,7 @@
 // Keys: the piano keys above, Space starts and stops the song, Esc quits.
 // Hooks: the engine's own (ENGINE_MUTE=1, ENGINE_SNAPSHOT=file.png...).
 use engine;
+use editors;
 
 extern class EnvMusic = "java.lang.System" {
     static fn getenv(name: String) -> String;
@@ -108,17 +109,7 @@ pub fn run_music_demo() {
     eng.set_msaa(0);
     let rate = eng.mixer.rate;
     var cur = patch_pluck();
-    var presets = Vec<Patch> { data: [], len: 0 };
-    presets.push(patch_pluck());
-    presets.push(patch_bell());
-    presets.push(patch_pad());
-    presets.push(patch_bass());
-    presets.push(patch_lead());
-    presets.push(patch_organ());
-    presets.push(patch_kick());
-    presets.push(patch_snare());
-    presets.push(patch_hat());
-    var selected = 0;
+    var editor = PatchEditor::new();
     var bank = music_demo_bank(rate, &cur);
     var bpm = 110.0f;
     var players = music_demo_players(0L, bpm, rate);
@@ -166,61 +157,17 @@ pub fn run_music_demo() {
             }
         }
 
-        // the instrument
-        var changed = false;
-        eng.ui.begin_panel("Instrument", 10.0f, 10.0f, 330.0f, 700.0f);
-        var pi = 0;
-        eng.ui.row(3);
-        while pi < presets.length() {
-            let name = presets.get(pi).name;
-            if eng.ui.selectable(name, selected == pi) {
-                selected = pi;
-                cur = patch_copy(&presets.get(pi));
-                changed = true;
-            }
-            pi = pi + 1;
-            if pi % 3 == 0 && pi < presets.length() { eng.ui.row(3); }
-        }
-        eng.ui.separator();
-        let w1 = eng.ui.slider("wave 1", cur.wave1 as Float, 0.0f, 4.0f);
-        if (w1 + 0.5f) as Int != cur.wave1 { cur.wave1 = (w1 + 0.5f) as Int; changed = true; }
-        let l1 = eng.ui.slider("level 1", cur.level1, 0.0f, 1.0f);
-        if l1 != cur.level1 { cur.level1 = l1; changed = true; }
-        let w2 = eng.ui.slider("wave 2", cur.wave2 as Float, 0.0f, 4.0f);
-        if (w2 + 0.5f) as Int != cur.wave2 { cur.wave2 = (w2 + 0.5f) as Int; changed = true; }
-        let l2 = eng.ui.slider("level 2", cur.level2, 0.0f, 1.0f);
-        if l2 != cur.level2 { cur.level2 = l2; changed = true; }
-        let dt = eng.ui.slider("detune (cents)", cur.detune2, 0.0f - 50.0f, 50.0f);
-        if dt != cur.detune2 { cur.detune2 = dt; changed = true; }
-        let fm = eng.ui.slider("fm", cur.fm_index, 0.0f, 8.0f);
-        if fm != cur.fm_index { cur.fm_index = fm; if cur.fm_ratio == 0.0f { cur.fm_ratio = 2.0f; } changed = true; }
-        let at = eng.ui.slider("attack", cur.attack, 0.001f, 1.5f);
-        if at != cur.attack { cur.attack = at; changed = true; }
-        let de = eng.ui.slider("decay", cur.decay, 0.01f, 2.0f);
-        if de != cur.decay { cur.decay = de; changed = true; }
-        let su = eng.ui.slider("sustain", cur.sustain, 0.0f, 1.0f);
-        if su != cur.sustain { cur.sustain = su; changed = true; }
-        let re = eng.ui.slider("release", cur.release, 0.01f, 2.0f);
-        if re != cur.release { cur.release = re; changed = true; }
-        let fl = eng.ui.slider("filter", cur.filter as Float, 0.0f, 2.0f);
-        if (fl + 0.5f) as Int != cur.filter { cur.filter = (fl + 0.5f) as Int; changed = true; }
-        let co = eng.ui.slider("cutoff (Hz)", cur.cutoff, 0.0f, 8000.0f);
-        if co != cur.cutoff { cur.cutoff = co; changed = true; }
-        let rs = eng.ui.slider("resonance", cur.resonance, 0.0f, 1.0f);
-        if rs != cur.resonance { cur.resonance = rs; changed = true; }
-        let vd = eng.ui.slider("vibrato (cents)", cur.vibrato_depth, 0.0f, 60.0f);
-        if vd != cur.vibrato_depth { cur.vibrato_depth = vd; if cur.vibrato_rate == 0.0f { cur.vibrato_rate = 5.5f; } changed = true; }
-        let pl = eng.ui.slider("pluck", cur.pluck, 0.0f, 1.0f);
-        if pl != cur.pluck { cur.pluck = pl; changed = true; }
-        let gn = eng.ui.slider("gain", cur.gain, 0.0f, 1.5f);
-        if gn != cur.gain { cur.gain = gn; changed = true; }
-        eng.ui.end_panel();
-        if changed {
+        // the instrument: the engine's patch editor (its "start from" list has the presets)
+        let edit = patch_editor(&mut eng.ui, "Instrument", 10.0f, 10.0f, 330.0f, 700.0f, &mut cur, &mut editor);
+        if edit.changed {
             bank.voices.set(0, patch_copy(&cur));
             bank.clear_cache();
             // what a note of the new patch looks like
             shown = bank.sample_for(&mut eng.mixer, 0, last_note, 0.5f, 0.9f);
-            if !snapshot { eng.mixer.play(shown, 0.8f, 0.0f); }
+        }
+        if (edit.released || edit.audition) && !snapshot {
+            let heard = bank.sample_for(&mut eng.mixer, 0, last_note, 0.5f, 0.9f);
+            eng.mixer.play(heard, 0.8f, 0.0f);
         }
 
         // the song
@@ -282,7 +229,7 @@ pub fn run_music_demo() {
             }
         }
         eng.end_2d();
-        eng.text("{cur.name}: note {music_note_name(last_note)}", sx + 8.0f, sy + 6.0f, 0.2f, 0.12f, 0.4f);
+        eng.text("note {music_note_name(last_note)}", sx + 8.0f, sy + 6.0f, 0.2f, 0.12f, 0.4f);
         eng.text("what the instrument makes, as a picture of its samples", sx + 8.0f, sy + sh - 22.0f, 0.4f, 0.35f, 0.5f);
         eng.text("keys: Z S X D C V G B H N J M play C4 to B4 (hold Shift for higher); Space: the song", sx, sy + sh + 14.0f, 0.2f, 0.12f, 0.4f);
         eng.end_frame();

@@ -193,6 +193,48 @@ fn tests_step_grid(eng: &mut Engine) {
     check("no steps is fine", none.step == -1);
 }
 
+// A frame with a step grid that wraps after 8 steps.
+fn wrapped_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, values: &Vec<Int>) -> StepEvent {
+    eng.ui.begin(mx, my, down, 0.0f);
+    eng.ui.begin_panel("Steps", 20.0f, 20.0f, 400.0f, 400.0f);
+    let ev = eng.ui.step_grid_wrapped(4, 8, values, -1);
+    let after = eng.ui.cy;
+    eng.ui.end_panel();
+    eng.ui.end();
+    return ev;
+}
+
+fn tests_step_grid_wrapped(eng: &mut Engine) {
+    var values = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < 16 {
+        values.push(-1);
+        i = i + 1;
+    }
+    let origin_x = 20.0f + eng.ui.pad;
+    let origin_y = 20.0f + 32.0f + 6.0f;
+    // step 10 is the third cell of the second block; the second block starts one block (4 rows of 27 and 4) down
+    let x10 = origin_x + 2.0f * 33.0f + 10.0f;
+    let y10 = origin_y + 112.0f + 8.0f;
+    var clicked = StepEvent { step: -1, row: -1 };
+    var f = 0;
+    while f < 5 {
+        let ev = wrapped_frame(eng, x10, y10, f == 1 || f == 2, &values);
+        if ev.step >= 0 { clicked = ev; }
+        f = f + 1;
+    }
+    check("in a grid of 16 steps in two lines the second line starts at step 8 ({clicked.step}, {clicked.row})", clicked.step == 10 && clicked.row == 3);
+    // the first line is still where it was
+    clicked = StepEvent { step: -1, row: -1 };
+    f = 0;
+    while f < 5 {
+        let ev = wrapped_frame(eng, origin_x + 10.0f, origin_y + 8.0f + 3.0f * 27.0f, f == 1 || f == 2, &values);
+        if ev.step >= 0 { clicked = ev; }
+        f = f + 1;
+    }
+    check("and the first line is step 0 on ({clicked.step}, {clicked.row})", clicked.step == 0 && clicked.row == 0);
+}
+
 fn tests_preview_slot(eng: &mut Engine) {
     let screen_before = eng.ui.screen_w;
     eng.ui.set_scale(2.0f);
@@ -233,5 +275,6 @@ fn tests_editors(eng: &mut Engine) {
     tests_patch_settings();
     tests_patch_editor(eng);
     tests_step_grid(eng);
+    tests_step_grid_wrapped(eng);
     tests_preview_slot(eng);
 }
