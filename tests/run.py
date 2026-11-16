@@ -265,6 +265,26 @@ def tool_tests():
     good = 'hotbar selftest: ok' in r2.stdout
     print('  %-40s %s' % ('foundry hotbar functions', 'ok' if good else 'FAILED: ' + r2.stdout[-300:]))
     ok = ok and good
+    # a save written by one run is loaded by the next: the loaded machines play (kinds the demo has; belts and counters carry on from where they were saved)
+    saves = tempfile.mkdtemp(prefix='engine_test_saves_')
+    try:
+        base = {'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_LOG': '1', 'HF_SAVES': saves}
+        r_a, _ = run_game(HF, dict(base, HF_DEMO='1', ENGINE_CONSOLE='save'), {'HF_SAVES': saves})
+        files = [f for f in os.listdir(saves) if f.endswith('.json')]
+        text = open(os.path.join(saves, files[0])).read() if files else ''
+        all_a = [l.split(' at frame')[0] for l in r_a.stdout.splitlines() if l.startswith('beat ')]
+        kinds = lambda ls: set(l.split(' voice')[0].split(' on ')[1] for l in ls)
+        r_b, _ = run_game(HF, base, {'HF_SAVES': saves})
+        notes_a = [l.split(' at frame')[0] for l in r_a.stdout.splitlines() if l.startswith('beat ')][:12]
+        notes_b = [l.split(' at frame')[0] for l in r_b.stdout.splitlines() if l.startswith('beat ')][:12]
+        good = '"stage"' in text and '"version":2' in text.replace(' ', '').split('\n')[0] and len(notes_a) >= 8 and len(notes_b) >= 8 and kinds(notes_b) <= kinds(all_a)
+        print('  %-40s %s' % ('foundry save and load (stage)', 'ok' if good else 'FAILED: header=%s, %d vs %d notes, first %r / %r' % (text.split('\n')[0][:90], len(notes_a), len(notes_b), notes_a[:2], notes_b[:2])))
+        ok = ok and good
+    finally:
+        shutil.rmtree(saves, ignore_errors=True)
+    good = 'machines selftest: ok' in r2.stdout
+    print('  %-40s %s' % ('foundry machines on the stage', 'ok' if good else 'FAILED: ' + r2.stdout[-300:]))
+    ok = ok and good
     return ok
 
 
