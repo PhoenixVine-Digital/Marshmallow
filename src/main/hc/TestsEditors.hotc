@@ -277,4 +277,202 @@ fn tests_editors(eng: &mut Engine) {
     tests_step_grid(eng);
     tests_step_grid_wrapped(eng);
     tests_preview_slot(eng);
+    tests_stage_inspector(eng);
+}
+
+// ---- the stage inspector ----
+
+fn tests_stage_edit_helpers() {
+    var s = Stage::new();
+    let a = s.spawn("machine", 1.0f, 2.0f, 3.0f);
+    s.tag(a, "loud");
+    s.tag(a, "pluck");
+    check("the tags as text ({s.tags_of(a)})", s.tags_of(a) == "loud pluck");
+    s.set_tags(a, "  quiet   quiet   bell ");
+    check("tags replaced by the words of a text ({s.tags_of(a)})", s.tags_of(a) == "quiet bell" && s.has_tag(a, "bell") && !s.has_tag(a, "loud"));
+    s.set_num(a, "gain", 0.5f);
+    s.set_str(a, "voice", "bell");
+    s.set_bool(a, "on", true);
+    var list = Vec<Int> { data: [], len: 0 };
+    check("the settings and what they hold ({s.prop_keys(a).length()})", s.prop_keys(a).length() == 3 && s.prop_kind(a, "gain") == 0 && s.prop_kind(a, "voice") == 1 && s.prop_kind(a, "on") == 2 && s.prop_kind(a, "missing") == -1);
+    let b = s.copy_entity(a);
+    check("a copy has the same kind, tags and settings, one unit along ({s.get_x(b)})", b != a && s.kind_of(b) == "machine" && s.tags_of(b) == "quiet bell" && near(s.get_num(b, "gain", 0.0f), 0.5f, 0.0001f) && near(s.get_x(b), 2.0f, 0.0001f));
+    s.set_num(b, "gain", 0.9f);
+    check("and does not share its settings", near(s.get_num(a, "gain", 0.0f), 0.5f, 0.0001f));
+    var other = Stage::new();
+    let gone = other.spawn("rock", 0.0f, 0.0f, 0.0f);
+    let o = other.spawn("tree", 9.0f, 9.0f, 9.0f);
+    other.destroy(gone);
+    let flushed = other.flush();
+    s.replace_with(other);
+    check("replace_with becomes the other stage ({s.size()})", s.size() == 1 && s.alive(o) && s.kind_of(o) == "tree" && !s.alive(a));
+}
+
+fn tests_undo_stack() {
+    var s = Stage::new();
+    let a = s.spawn("machine", 1.0f, 0.0f, 0.0f);
+    let b = s.spawn("machine", 2.0f, 0.0f, 0.0f);
+    s.set_int(a, "period", 4);
+    s.set_parent(b, a);
+    var undo = UndoStack::new(3);
+    check("nothing to undo at first", !undo.can_undo() && !undo.can_redo() && !undo.undo(&mut s));
+    undo.record(&s);
+    s.set_int(a, "period", 8);
+    undo.record(&s);
+    s.destroy(a);
+    let freed = s.flush();
+    check("destroying a parent took its child ({s.size()})", s.size() == 0);
+    check("there are two steps to undo", undo.can_undo() && undo.before.length() == 2);
+    check("undo puts back what was destroyed with its ids, settings and parents", undo.undo(&mut s) && s.size() == 2 && s.alive(a) && s.alive(b) && s.get_int(a, "period", 0) == 8 && s.parent_of(b) == a);
+    check("a second undo puts back the earlier value", undo.undo(&mut s) && s.get_int(a, "period", 0) == 4);
+    check("and then there is nothing more", !undo.can_undo() && undo.can_redo());
+    check("redo goes forward again", undo.redo(&mut s) && s.get_int(a, "period", 0) == 8 && undo.redo(&mut s) && s.size() == 0);
+    // a new change after undoing forgets what could be redone
+    check("undo again", undo.undo(&mut s) && s.size() == 2);
+    undo.record(&s);
+    s.set_int(a, "period", 1);
+    check("a new change clears redo", !undo.can_redo());
+    // only the newest steps are kept
+    var k = 0;
+    while k < 6 {
+        undo.record(&s);
+        k = k + 1;
+    }
+    check("the oldest steps are dropped at the limit ({undo.before.length()})", undo.before.length() == 3);
+    // what was saved is not shared with the live stage
+    var t = Stage::new();
+    let x = t.spawn("m", 0.0f, 0.0f, 0.0f);
+    t.set_int(x, "n", 1);
+    var u2 = UndoStack::new(5);
+    u2.record(&t);
+    t.set_int(x, "n", 2);
+    check("undo gives the value from when it was recorded", u2.undo(&mut t) && t.get_int(x, "n", 0) == 1);
+}
+
+fn tests_inspector_actions() {
+    var s = Stage::new();
+    let root = s.spawn("machine", 5.0f, 1.0f, 5.0f);
+    s.set_name(root, "drum");
+    var st = StageInspector::new();
+    st.menu_id = root;
+    st.new_kind = "part";
+    let child_ev = inspector_menu_action(&mut s, &mut st, 0);
+    let child = st.selected;
+    check("add a child: it is on the parent, at its origin, selected and open ({s.size()})", child_ev.changed && child_ev.structure && s.parent_of(child) == root && s.kind_of(child) == "part" && s.get_x(child) == 0.0f && st.is_open(root));
+    st.menu_id = root;
+    let dup_ev = inspector_menu_action(&mut s, &mut st, 1);
+    check("duplicate makes another and selects it ({s.size()})", dup_ev.structure && s.size() == 3 && st.selected != root && s.name_of(st.selected) == "drum");
+    st.menu_id = child;
+    let detach_ev = inspector_menu_action(&mut s, &mut st, 3);
+    check("detach takes it off its parent", detach_ev.changed && s.parent_of(child) == NO_ENTITY);
+    st.menu_id = child;
+    let none = inspector_menu_action(&mut s, &mut st, 3);
+    check("detaching what has no parent changes nothing", !none.changed);
+    st.menu_id = root;
+    let pick = inspector_menu_action(&mut s, &mut st, 2);
+    check("set the parent waits for a click ({st.reparent == root})", st.reparent == root && !pick.changed);
+    // delete, and bring it back with undo
+    st.delete_id = root;
+    let del = inspector_delete(&mut s, &mut st);
+    check("delete removes it ({s.size()})", del.structure && !s.alive(root) && s.size() == 2);
+    check("and undo brings it back", st.undo.undo(&mut s) && s.alive(root) && s.name_of(root) == "drum");
+}
+
+// One frame of the inspector panels with the mouse where it is.
+fn inspector_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, s: &mut Stage, st: &mut StageInspector) -> InspectorEvent {
+    eng.ui.begin(mx, my, down, 0.0f);
+    let ev = stage_inspector(&mut eng.ui, 20.0f, 20.0f, 300.0f, 300.0f, 380.0f, s, st);
+    let more = stage_inspector_popups(&mut eng.ui, s, st);
+    eng.ui.end();
+    return ev;
+}
+
+fn tests_inspector_panels(eng: &mut Engine) {
+    eng.ui.set_screen(1000, 800);
+    var s = Stage::new();
+    let a = s.spawn("machine", 4.0f, 0.0f, 0.0f);
+    s.set_int(a, "period", 3);
+    s.set_str(a, "voice", "pluck");
+    s.set_bool(a, "on", true);
+    let b = s.spawn("machine", 8.0f, 0.0f, 0.0f);
+    s.set_parent(b, a);
+    var st = StageInspector::new();
+    // where things are: ask the same layout
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Hierarchy", 20.0f, 20.0f, 300.0f, 300.0f);
+    eng.ui.row(3);
+    let t0 = eng.ui.button("add");
+    let add_x = eng.ui.rx + eng.ui.rw * 0.5f;
+    let add_y = eng.ui.ry + 15.0f;
+    let t1 = eng.ui.button("undo");
+    let undo_x = eng.ui.rx + eng.ui.rw * 0.5f;
+    let t2 = eng.ui.button("redo");
+    let kind_text = eng.ui.text_field("new kind", "thing");
+    eng.ui.label_colored("x", 3);
+    let row0 = eng.ui.tree_row("x", 0, true, false, false);
+    let row_x = eng.ui.rx + 100.0f;
+    let row_y = eng.ui.ry + 12.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+
+    let idle = inspector_frame(eng, 900.0f, 700.0f, false, &mut s, &mut st);
+    check("an untouched inspector changes nothing", !idle.changed && !idle.structure);
+    // a click on a row of the tree selects it
+    var f = 0;
+    while f < 5 {
+        let ev = inspector_frame(eng, row_x, row_y, f == 1 || f == 2, &mut s, &mut st);
+        f = f + 1;
+    }
+    check("a click on a row selects that thing ({st.selected == a})", st.selected == a);
+    // the add button
+    var added = false;
+    f = 0;
+    while f < 5 {
+        let ev = inspector_frame(eng, add_x, add_y, f == 1 || f == 2, &mut s, &mut st);
+        if ev.structure { added = true; }
+        f = f + 1;
+    }
+    check("the add button makes a thing and selects it ({s.size()})", added && s.size() == 3 && st.selected != a && s.kind_of(st.selected) == "thing" && st.undo.can_undo());
+    // the undo button
+    f = 0;
+    while f < 5 {
+        let ev = inspector_frame(eng, undo_x, add_y, f == 1 || f == 2, &mut s, &mut st);
+        f = f + 1;
+    }
+    check("the undo button takes it away again ({s.size()})", s.size() == 2 && st.undo.can_redo());
+    st.selected = a;
+    // the settings: the x value is the third widget under the name and tags
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Properties", 20.0f, 330.0f, 300.0f, 380.0f);
+    eng.ui.label_colored("x", 3);
+    let n0 = eng.ui.text_field("name", "x");
+    let n1 = eng.ui.text_field("tags", "x");
+    let n2 = eng.ui.drag_value("x", 4.0f, 0.05f);
+    let field_x = eng.ui.rx + eng.ui.rw * 0.75f;
+    let field_y = eng.ui.ry + 14.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+    let undo_before = st.undo.before.length();
+    let x_before = s.get_x(a);
+    var changed = false;
+    var step = 0;
+    while step < 6 {
+        var mx = field_x;
+        if step >= 3 { mx = field_x + 20.0f; }
+        if step >= 4 { mx = field_x + 40.0f; }
+        let ev = inspector_frame(eng, mx, field_y, step >= 1 && step <= 4, &mut s, &mut st);
+        if ev.changed { changed = true; }
+        step = step + 1;
+    }
+    check("dragging a value changes the thing ({x_before} to {s.get_x(a)})", changed && s.get_x(a) > x_before + 1.0f);
+    check("and the whole drag is one step of undo ({st.undo.before.length() - undo_before})", st.undo.before.length() - undo_before == 1);
+    check("undo puts the old value back", st.undo.undo(&mut s) && near(s.get_x(a), x_before, 0.0001f));
+    eng.ui.set_screen(128, 128);
+}
+
+fn tests_stage_inspector(eng: &mut Engine) {
+    tests_stage_edit_helpers();
+    tests_undo_stack();
+    tests_inspector_actions();
+    tests_inspector_panels(eng);
 }

@@ -51,6 +51,7 @@ GOLDEN_CASES = {
     'foundry_walk': (HF, {'HF_WALK': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 90, 0.04, 4.0),
     'foundry_pad': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_PAD': '1'}, 150, 0.03, 4.0),
     'foundry_editor': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_EDITOR': '1'}, 150, 0.03, 4.0),
+    'foundry_stage': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_STAGE': '1'}, 150, 0.03, 4.0),
     'foundry_big_ui': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'ENGINE_UI_SCALE': '1.5'}, 150, 0.03, 4.0),
 }
 
