@@ -1,0 +1,157 @@
+// Tests of the stage: entities with ids, parents, tags, settings and saving (`stage.hotc`). Called from `run_tests` in Tests.hotc.
+
+fn tests_stage() {
+    var s = Stage::new();
+    check("a new stage is empty", s.size() == 0 && s.all().length() == 0);
+    let a = s.spawn("machine", 1.0f, 2.0f, 3.0f);
+    let b = s.spawn("machine", 4.0f, 0.0f, 0.0f);
+    let t = s.spawn("tree", -5.0f, 0.0f, 0.0f);
+    check("spawning counts", s.size() == 3 && s.alive(a) && s.alive(b) && s.alive(t));
+    check("ids are positive and different", a >= ID_SPAN && a != b && b != t);
+    check("kind, name and place are kept", s.kind_of(a) == "machine" && s.name_of(a) == "machine" && near(s.get_x(a), 1.0f, 0.0001f) && near(s.get_y(a), 2.0f, 0.0001f) && near(s.get_z(a), 3.0f, 0.0001f));
+    check("nothing is an entity at -1 or 0 or far away", !s.alive(NO_ENTITY) && !s.alive(0) && !s.alive(a + 5000));
+    check("lists by kind", s.of_kind("machine").length() == 2 && s.of_kind("tree").length() == 1 && s.of_kind("rock").length() == 0);
+
+    // tags and names
+    s.tag(a, "loud");
+    s.tag(a, "loud");
+    s.tag(b, "quiet");
+    check("tags find entities", s.with_tag("loud").length() == 1 && s.with_tag("loud").get(0) == a && s.has_tag(a, "loud") && !s.has_tag(b, "loud"));
+    check("a tag that is part of another is not a match", s.with_tag("lou").length() == 0);
+    s.untag(a, "loud");
+    check("a tag can go", !s.has_tag(a, "loud") && s.with_tag("loud").length() == 0);
+    s.set_name(t, "the oak");
+    check("find by name", s.find("the oak") == t && s.find("nothing") == NO_ENTITY);
+
+    // settings
+    s.set_int(a, "period", 3);
+    s.set_num(a, "gain", 0.25f);
+    s.set_str(a, "voice", "bell");
+    s.set_bool(a, "on", true);
+    check("settings come back", s.get_int(a, "period", 0) == 3 && near(s.get_num(a, "gain", 0.0f), 0.25f, 0.0001f) && s.get_str(a, "voice", "") == "bell" && s.get_bool(a, "on", false));
+    check("a setting never made gives the default", s.get_int(a, "missing", 7) == 7 && s.get_str(b, "voice", "none") == "none" && !s.has_prop(b, "voice"));
+    s.set_int(a, "period", 4);
+    check("a setting can be changed and removed", s.get_int(a, "period", 0) == 4 && s.has_prop(a, "period"));
+    s.remove_prop(a, "period");
+    check("removed", !s.has_prop(a, "period"));
+    check("settings are not shared between entities", !s.has_prop(b, "gain"));
+
+    // destroying: at once for the questions, for real at the flush
+    s.destroy(b);
+    check("a destroyed entity is gone for every question at once", !s.alive(b) && s.size() == 2 && s.of_kind("machine").length() == 1 && s.get_int(b, "period", 9) == 9);
+    var loop_ids = s.all();
+    var seen = 0;
+    var i = 0;
+    while i < loop_ids.length() {
+        if s.alive(loop_ids.get(i)) { seen = seen + 1; }
+        i = i + 1;
+    }
+    check("a list taken before a destroy can be gone through safely ({seen})", seen == 2);
+    check("flush says how many it freed", s.flush() == 1 && s.flush() == 0);
+    let c = s.spawn("machine", 9.0f, 9.0f, 9.0f);
+    check("a freed place is used again but the old id does not mean the new thing", c % ID_SPAN == b % ID_SPAN && c != b && !s.alive(b) && s.alive(c));
+    check("the new one starts clean", !s.has_prop(c, "gain") && s.name_of(c) == "machine" && !s.has_tag(c, "quiet"));
+
+    // attaching
+    var g = Stage::new();
+    let boss = g.spawn("boat", 10.0f, 0.0f, 0.0f);
+    let crew = g.spawn("sailor", 1.0f, 0.5f, 0.0f);
+    check("attaching works", g.set_parent(crew, boss) && g.parent_of(crew) == boss && g.children(boss).length() == 1);
+    let w0 = g.world_pos(crew);
+    check("an attached thing is moved by its parent ({w0.x}, {w0.y}, {w0.z})", near(w0.x, 11.0f, 0.001f) && near(w0.y, 0.5f, 0.001f) && near(w0.z, 0.0f, 0.001f));
+    g.set_yaw(boss, 1.5707964f);
+    let w1 = g.world_pos(crew);
+    check("and turned by it ({w1.x}, {w1.z})", near(w1.x, 10.0f, 0.001f) && near(w1.z, -1.0f, 0.001f));
+    check("the turns add up", near(g.world_yaw(crew), 1.5707964f, 0.001f));
+    check("a thing cannot hang from itself or from what hangs from it", !g.set_parent(boss, boss) && !g.set_parent(boss, crew) && g.parent_of(boss) == NO_ENTITY);
+    check("or from something that is not there", !g.set_parent(crew, 123));
+    let mate = g.spawn("sailor", 0.0f, 0.0f, 2.0f);
+    g.set_parent(mate, crew);
+    let w2 = g.world_pos(mate);
+    check("a chain of parents adds up ({w2.x}, {w2.y}, {w2.z})", near(w2.x, 12.0f, 0.01f) && near(w2.y, 0.5f, 0.01f) && near(w2.z, -1.0f, 0.01f));
+    g.set_parent(crew, NO_ENTITY);
+    check("detaching puts it back in the world", near(g.world_pos(crew).x, 1.0f, 0.001f) && g.children(boss).length() == 0);
+    g.set_parent(crew, boss);
+    g.destroy(boss);
+    check("destroying a parent destroys what hangs from it", !g.alive(crew) && !g.alive(mate) && g.size() == 0);
+    check("all three freed", g.flush() == 3);
+
+    // near
+    var n = Stage::new();
+    let far = n.spawn("x", 10.0f, 0.0f, 0.0f);
+    let close = n.spawn("x", 1.0f, 0.0f, 0.0f);
+    let mid = n.spawn("x", 3.0f, 0.0f, 0.0f);
+    let high = n.spawn("x", 0.0f, 50.0f, 0.0f);
+    let around = n.near(0.0f, 0.0f, 0.0f, 5.0f);
+    check("near gives what is within the radius, nearest first ({around.length()})", around.length() == 2 && around.get(0) == close && around.get(1) == mid);
+    let ground = n.near_xz(0.0f, 0.0f, 5.0f);
+    check("near_xz ignores height ({ground.length()})", ground.length() == 3 && ground.get(0) == high && ground.get(1) == close && ground.get(2) == mid);
+    check("it leaves out what is destroyed", n.near(10.0f, 0.0f, 0.0f, 1.0f).length() == 1);
+    n.destroy(far);
+    check("(destroyed)", n.near(10.0f, 0.0f, 0.0f, 1.0f).length() == 0);
+    n.clear();
+    check("clear removes everything", n.size() == 0 && n.all().length() == 0 && !n.alive(close));
+
+    // saving and loading: ids, settings, tags and parents survive, and so does the gap
+    var w = Stage::new();
+    let p1 = w.spawn("machine", 1.0f, 2.0f, 3.0f);
+    let p2 = w.spawn("lamp", 4.0f, 5.0f, 6.0f);
+    let p3 = w.spawn("machine", 7.0f, 8.0f, 9.0f);
+    w.set_str(p1, "voice", "pluck");
+    w.set_int(p1, "period", 2);
+    w.set_int(p3, "target", p1);
+    w.tag(p1, "loud");
+    w.set_name(p1, "kick");
+    w.set_yaw(p3, 0.5f);
+    w.set_parent(p3, p1);
+    w.destroy(p2);
+    let removed = w.flush();
+    let dir = "build/test_stage";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let path = "{dir}/stage.json";
+    check("a stage saves", stage_save(&w, path, "test-game"));
+    match stage_load(path, "test-game") {
+        Some { value: r } => {
+            check("the entities come back ({r.size()})", r.size() == 2 && r.alive(p1) && r.alive(p3) && !r.alive(p2));
+            check("with their ids, kinds, names, tags and places", r.kind_of(p1) == "machine" && r.name_of(p1) == "kick" && r.has_tag(p1, "loud") && near(r.get_x(p3), 7.0f, 0.0001f) && near(r.get_yaw(p3), 0.5f, 0.0001f));
+            check("and settings", r.get_str(p1, "voice", "") == "pluck" && r.get_int(p1, "period", 0) == 2 && r.get_int(p3, "target", 0) == p1);
+            check("and what hangs from what", r.parent_of(p3) == p1 && r.children(p1).length() == 1);
+            var r2 = r;
+            let fresh = r2.spawn("lamp", 0.0f, 0.0f, 0.0f);
+            check("the gap is used for the next thing, with a new id ({fresh} against {p2})", fresh % ID_SPAN == p2 % ID_SPAN && fresh != p2 && !r2.alive(p2));
+        }
+        None => { check("the saved stage loads", false); }
+    }
+    match stage_load("{dir}/nothing.json", "test-game") {
+        Some { value: r } => { check("a missing file gives nothing", false); }
+        None => { check("a missing file gives nothing", true); }
+    }
+    match stage_load(path, "another-game") {
+        Some { value: r } => { check("a file of another game is not loaded", false); }
+        None => { check("a file of another game is not loaded", true); }
+    }
+    // a hand-made file with a bad entry and a parent that is not there
+    match json_parse("\{\"entities\": [\{\"id\": 1048576, \"kind\": \"a\", \"parent\": 99999999\}, \{\"kind\": \"no id\"\}, \{\"id\": 2097153, \"kind\": \"b\"\}]\}") {
+        Ok { value: doc } => {
+            let h = stage_from_json(&doc);
+            check("a damaged entry is left out and a lost parent dropped ({h.size()})", h.size() == 2 && h.alive(1048576) && h.alive(2097153) && h.parent_of(1048576) == NO_ENTITY);
+        }
+        Err { error } => { check("the test file parses", false); }
+    }
+
+    // scenes
+    match scene_parse("\{\"entities\": [\{\"prefab\": \"tree\", \"x\": 2.0, \"z\": 3.0, \"yaw\": 1.0, \"height\": 4\}, \{\"prefab\": \"lamp\", \"name\": \"north lamp\", \"y\": 5.0\}]\}") {
+        Ok { value: sc } => {
+            var q = Stage::new();
+            let made = stage_spawn_scene(&mut q, &sc);
+            check("a scene makes an entity per entry", made.length() == 2 && q.size() == 2);
+            check("the prefab becomes the kind", q.kind_of(made.get(0)) == "tree" && q.kind_of(made.get(1)) == "lamp");
+            check("the place comes from x y z", near(q.get_x(made.get(0)), 2.0f, 0.0001f) && near(q.get_z(made.get(0)), 3.0f, 0.0001f) && near(q.get_yaw(made.get(0)), 1.0f, 0.0001f) && near(q.get_y(made.get(1)), 5.0f, 0.0001f));
+            check("a name is taken from the entry and defaults to the prefab", q.name_of(made.get(0)) == "tree" && q.name_of(made.get(1)) == "north lamp");
+            check("other settings become settings", q.get_int(made.get(0), "height", 0) == 4 && !q.has_prop(made.get(0), "prefab") && !q.has_prop(made.get(0), "x"));
+        }
+        Err { error } => { check("the test scene parses", false); }
+    }
+    fs_delete_all(dir);
+}

@@ -10,6 +10,7 @@ use terrain;
 use audio;
 use input;
 use actions;
+use stage;
 
 extern class JThreadTest = "java.lang.Thread" {
     static fn sleep(ms: Long) -> Unit;
@@ -1289,6 +1290,8 @@ pub fn run_tests() {
     tests_export();
     print("tests: midi");
     tests_midi();
+    print("tests: stage");
+    tests_stage();
     print("tests: saves and settings");
     tests_save();
     tests_settings();
