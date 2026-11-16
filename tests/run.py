@@ -41,6 +41,7 @@ GOLDEN_CASES = {
     'starter_pointshadow': (MM, {'MARSHMALLOW_STARTER': '1', 'POINTSHADOW': '1'}, 30, 0.006, 1.5),
     'starter_hemisphere': (MM, {'MARSHMALLOW_STARTER': '1', 'AMBIENT': '1'}, 30, 0.006, 1.5),
     'music': (MM, {'MARSHMALLOW_MUSIC': '1'}, 20, 0.01, 2.0),
+    'viewer': (MM, {'MARSHMALLOW_VIEWER': 'assets/models/bumpy.glb', 'MARSHMALLOW_MUTE': '1'}, 200, 0.02, 3.0),
     'level1': (MM, {'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'voxels': (MM, {'MARSHMALLOW_VOXELS': '1', 'MARSHMALLOW_FOLLOW': '1', 'MARSHMALLOW_MUTE': '1'}, 90, 0.02, 3.0),
     'ui_demo': (MM, {'MARSHMALLOW_UI': '1', 'MARSHMALLOW_MUTE': '1'}, 60, 0.02, 3.0),
@@ -49,6 +50,7 @@ GOLDEN_CASES = {
     'foundry_water': (HF, {'HF_WATER': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 60, 0.04, 4.0),
     'foundry_walk': (HF, {'HF_WALK': '1', 'HF_SEED': '1234', 'HF_MUTE': '1'}, 90, 0.04, 4.0),
     'foundry_pad': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_PAD': '1'}, 150, 0.03, 4.0),
+    'foundry_editor': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'HF_EDITOR': '1'}, 150, 0.03, 4.0),
     'foundry_big_ui': (HF, {'HF_DEMO': '1', 'HF_SEED': '1234', 'HF_MUTE': '1', 'ENGINE_UI_SCALE': '1.5'}, 150, 0.03, 4.0),
 }
 

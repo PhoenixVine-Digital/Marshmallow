@@ -11,6 +11,7 @@ use audio;
 use input;
 use actions;
 use stage;
+use editors;
 
 extern class JThreadTest = "java.lang.Thread" {
     static fn sleep(ms: Long) -> Unit;
@@ -841,6 +842,7 @@ fn tests_point_shadows() {
     tests_framework_scale_nav(&mut eng);
     tests_sim_clock(&mut eng);
     tests_pad_nav(&mut eng);
+    tests_editors(&mut eng);
     tests_framework_settings(&mut eng);
     eng.stop();
 }

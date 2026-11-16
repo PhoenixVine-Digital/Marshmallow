@@ -1,0 +1,33 @@
+// The model viewer: `MARSHMALLOW_VIEWER=assets/model.glb ./gradlew run` shows a model (.glb, .gltf, .obj or .bbmodel) turning in a panel, with what is known about it.
+// The file is watched: save it from Blockbench or Blender and the picture changes. Drag to turn it, the wheel zooms, Esc quits.
+use engine;
+
+extern class EnvViewer = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+pub fn run_viewer(path: String) {
+    var eng = Engine::start("Marshmallow model viewer: {path}", 900, 700);
+    eng.set_msaa(0);
+    eng.assets.set_watch(true);
+    var handle = eng.assets.load_model(path);
+    var model = model_empty();
+    var viewer = ModelViewer::new();
+    var shown = false;
+    while eng.begin_frame() {
+        if eng.assets.is_ready(handle) && (!shown || eng.assets.reloaded(handle)) {
+            model = eng.assets.model(handle);
+            shown = true;
+        }
+        let vw = eng.ui.vw;
+        let vh = eng.ui.vh;
+        eng.model_viewer_panel(path, 20.0f, 20.0f, vw - 40.0f, vh - 40.0f, &model, &mut viewer);
+        eng.begin_2d();
+        eng.batch.rect(0.0f, 0.0f, eng.width as Float, eng.height as Float, 0.84f, 0.81f, 0.89f, 1.0f);
+        eng.end_2d();
+        eng.finish_ui();
+        eng.draw_viewer(&model, &viewer);
+        eng.end_frame();
+    }
+    eng.stop();
+}

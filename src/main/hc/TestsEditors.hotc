@@ -1,0 +1,237 @@
+// Tests of the editors: patches by name and in files, the patch editor panel, the step grid and the preview slot (`editors.hotc`, `ui.hotc`). Called from `run_tests`
+// in Tests.hotc.
+
+fn tests_patch_settings() {
+    let keys = patch_keys();
+    check("the patch settings are listed ({keys.length()})", keys.length() >= 25 && keys.contains("attack") && keys.contains("cutoff") && keys.contains("wave1"));
+    var p = patch_bell();
+    // every setting can be read and written back unchanged
+    var same = true;
+    var i = 0;
+    while i < keys.length() {
+        let before = patch_get(&p, keys.get(i));
+        var q = patch_copy(&p);
+        if !patch_set(&mut q, keys.get(i), before) { same = false; }
+        if patch_get(&q, keys.get(i)) != before { same = false; }
+        i = i + 1;
+    }
+    check("every setting reads and writes back the same", same);
+    check("a name that is not a setting is refused", !patch_set(&mut p, "volume", 1.0f));
+    let ok_attack = patch_set(&mut p, "attack", 0.25f);
+    check("a setting is set", ok_attack && near(p.attack, 0.25f, 0.0001f));
+    let ok_high = patch_set(&mut p, "sustain", 5.0f);
+    check("a value is kept in range ({p.sustain})", ok_high && near(p.sustain, 1.0f, 0.0001f));
+    let ok_wave = patch_set(&mut p, "wave1", 2.6f);
+    check("a whole number setting is rounded ({p.wave1})", ok_wave && p.wave1 == 3);
+    let ok_oct = patch_set(&mut p, "octave2", -7.0f);
+    check("and may be below zero where it is meant to ({p.octave2})", ok_oct && p.octave2 == -3);
+
+    // JSON and files
+    var tuned = patch_pluck();
+    tuned.name = "my pluck";
+    tuned.cutoff = 2500.0f;
+    tuned.detune2 = -12.0f;
+    tuned.gain = 0.6f;
+    let doc = patch_to_json(&tuned);
+    let back = patch_from_json(&doc, &patch_default());
+    var round = back.name == "my pluck";
+    var k = 0;
+    while k < keys.length() {
+        if !near(patch_get(&back, keys.get(k)), patch_get(&tuned, keys.get(k)), 0.0001f) { round = false; }
+        k = k + 1;
+    }
+    check("a patch goes to JSON and back unchanged", round);
+    // a setting that is not in the file keeps the base's value
+    var partial = json_object();
+    json_set(&partial, "cutoff", json_num(900.0));
+    let merged = patch_from_json(&partial, &patch_bell());
+    check("a setting missing from the file keeps the base's ({merged.cutoff}, {merged.fm_index})", near(merged.cutoff, 900.0f, 0.001f) && near(merged.fm_index, patch_bell().fm_index, 0.0001f) && merged.name == "bell");
+
+    let dir = "build/test_patches";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let path = "{dir}/patches.json";
+    var list = Vec<Patch> { data: [], len: 0 };
+    list.push(tuned);
+    var second = patch_bell();
+    second.release = 2.5f;
+    list.push(second);
+    check("patches are saved", patches_save(&list, path, "test-game"));
+    var base = Vec<Patch> { data: [], len: 0 };
+    base.push(patch_default());
+    base.push(patch_default());
+    base.push(patch_organ());
+    let loaded = patches_load(&base, path, "test-game");
+    check("patches are loaded onto the base list ({loaded.length()})", loaded.length() == 3 && loaded.get(0).name == "my pluck" && near(loaded.get(0).cutoff, 2500.0f, 0.001f) && near(loaded.get(1).release, 2.5f, 0.001f));
+    check("a patch the file has no entry for is left as the base had it", loaded.get(2).name == patch_organ().name && near(loaded.get(2).gain, patch_organ().gain, 0.0001f));
+    let nofile = patches_load(&base, "{dir}/missing.json", "test-game");
+    check("no file: the base list unchanged", nofile.length() == 3 && nofile.get(0).name == "default");
+    fs_delete_all(dir);
+}
+
+// A frame of the patch editor with the mouse where it is.
+fn editor_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, p: &mut Patch, ed: &mut PatchEditor) -> PatchEdit {
+    eng.ui.begin(mx, my, down, 0.0f);
+    let e = patch_editor(&mut eng.ui, "Voice", 20.0f, 20.0f, 360.0f, 520.0f, p, ed);
+    eng.ui.end();
+    return e;
+}
+
+fn tests_patch_editor(eng: &mut Engine) {
+    var p = patch_bell();
+    var ed = PatchEditor::new();
+    let quiet = editor_frame(eng, 900.0f, 700.0f, false, &mut p, &mut ed);
+    check("an untouched editor reports nothing", !quiet.changed && !quiet.released && !quiet.audition);
+    // the second tab (envelope): find the first slider by where it is, drag it
+    var tab_x = 0.0f;
+    var tab_y = 0.0f;
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Voice", 20.0f, 20.0f, 360.0f, 520.0f);
+    eng.ui.row(4);
+    let t0 = eng.ui.tab("sound", true);
+    let t1 = eng.ui.tab("envelope", false);
+    tab_x = eng.ui.rx + eng.ui.rw * 0.5f;
+    tab_y = eng.ui.ry + 15.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+    var f = 0;
+    while f < 4 {
+        let e = editor_frame(eng, tab_x, tab_y, f == 1 || f == 2, &mut p, &mut ed);
+        f = f + 1;
+    }
+    check("a click on a tab opens it ({ed.page})", ed.page == 1);
+    // the first slider of the page is the attack: it sits under the tabs
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Voice", 20.0f, 20.0f, 360.0f, 520.0f);
+    eng.ui.row(4);
+    let a0 = eng.ui.tab("sound", false);
+    let a1 = eng.ui.tab("envelope", true);
+    let a2 = eng.ui.tab("filter", false);
+    let a3 = eng.ui.tab("motion", false);
+    let attack_value = eng.ui.slider("attack", 0.0f, 0.0f, 2.0f);
+    let track_left = eng.ui.rx + 4.0f;
+    let track_w = eng.ui.rw - 8.0f;
+    let track_y = eng.ui.ry + 30.0f;
+    eng.ui.end_panel();
+    eng.ui.end();
+    let before = p.attack;
+    var changed_any = false;
+    var released_any = false;
+    var seen_released_while_down = false;
+    f = 0;
+    while f < 8 {
+        // hover, press at the left of the track, drag to the middle, let go
+        var mx = track_left + 2.0f;
+        if f >= 3 { mx = track_left + track_w * 0.5f; }
+        let down = f >= 1 && f <= 5;
+        let e = editor_frame(eng, mx, track_y, down, &mut p, &mut ed);
+        if e.changed { changed_any = true; }
+        if e.released { released_any = true; if down { seen_released_while_down = true; } }
+        f = f + 1;
+    }
+    check("dragging a slider changes the patch ({before} to {p.attack})", changed_any && p.attack > before + 0.3f);
+    check("and `released` comes when the mouse is let go, not while dragging", released_any && !seen_released_while_down);
+}
+
+// A frame with a step grid, giving what was clicked.
+fn grid_frame(eng: &mut Engine, mx: Float, my: Float, down: Bool, values: &Vec<Int>, playing: Int) -> StepEvent {
+    eng.ui.begin(mx, my, down, 0.0f);
+    eng.ui.begin_panel("Steps", 20.0f, 20.0f, 400.0f, 300.0f);
+    let ev = eng.ui.step_grid(4, values, playing);
+    eng.ui.end_panel();
+    eng.ui.end();
+    return ev;
+}
+
+fn tests_step_grid(eng: &mut Engine) {
+    var values = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < 8 {
+        values.push(-1);
+        i = i + 1;
+    }
+    // where the cells are: the panel's content starts at x 30; the first row of cells is the top
+    let cell_w = 30.0f;
+    let origin_x = 20.0f + eng.ui.pad;
+    let origin_y = 20.0f + 32.0f + 6.0f;
+    let step_x = origin_x + 3.0f * (cell_w + 3.0f) + 10.0f;
+    // the highest row (3) is the top of the column; the lowest (0) is the bottom
+    let row3_y = origin_y + 8.0f;
+    let row0_y = origin_y + 3.0f * 27.0f + 8.0f;
+    var clicked = StepEvent { step: -1, row: -1 };
+    var f = 0;
+    while f < 5 {
+        let ev = grid_frame(eng, step_x, row3_y, f == 1 || f == 2, &values, -1);
+        if ev.step >= 0 { clicked = ev; }
+        f = f + 1;
+    }
+    check("a click on a cell reports the step and its row ({clicked.step}, {clicked.row})", clicked.step == 3 && clicked.row == 3);
+    values.set(3, 3);
+    clicked = StepEvent { step: -1, row: -1 };
+    f = 0;
+    while f < 5 {
+        let ev = grid_frame(eng, step_x, row3_y, f == 1 || f == 2, &values, -1);
+        if ev.step >= 0 { clicked = ev; }
+        f = f + 1;
+    }
+    check("a click on the row a step has makes it a rest ({clicked.step}, {clicked.row})", clicked.step == 3 && clicked.row == -1);
+    clicked = StepEvent { step: -1, row: -1 };
+    f = 0;
+    while f < 5 {
+        let ev = grid_frame(eng, step_x, row0_y, f == 1 || f == 2, &values, -1);
+        if ev.step >= 0 { clicked = ev; }
+        f = f + 1;
+    }
+    check("another row of the same step moves it there ({clicked.step}, {clicked.row})", clicked.step == 3 && clicked.row == 0);
+    let nothing = grid_frame(eng, 900.0f, 700.0f, false, &values, 2);
+    check("with no click nothing is reported", nothing.step == -1 && nothing.row == -1);
+    // the panel drew 8 by 4 cells and marked the playing step
+    let before = eng.ui.cmds.length();
+    check("the grid drew its cells ({before})", before > 32 * 20);
+    var empty = Vec<Int> { data: [], len: 0 };
+    let none = grid_frame(eng, 900.0f, 700.0f, false, &empty, -1);
+    check("no steps is fine", none.step == -1);
+}
+
+fn tests_preview_slot(eng: &mut Engine) {
+    let screen_before = eng.ui.screen_w;
+    eng.ui.set_scale(2.0f);
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Preview", 20.0f, 20.0f, 300.0f, 300.0f);
+    let slot = eng.ui.preview_slot(150.0f);
+    let layout_x = eng.ui.rx;
+    let layout_w = eng.ui.rw;
+    eng.ui.end_panel();
+    eng.ui.end();
+    check("a preview slot gives its place in window pixels at scale 2 ({slot.x}, {slot.w})", near(slot.x, (layout_x + 3.0f) * 2.0f, 0.01f) && near(slot.w, (layout_w - 6.0f) * 2.0f, 0.01f) && near(slot.h, 288.0f, 0.01f));
+    // dragging over it reports how far
+    var dragged = 0.0f;
+    var f = 0;
+    while f < 5 {
+        let mx = (layout_x + 20.0f) * 2.0f + (f as Float) * 10.0f;
+        eng.ui.begin(mx, (slot.y + 50.0f), f >= 1 && f <= 4, 0.0f);
+        eng.ui.begin_panel("Preview", 20.0f, 20.0f, 300.0f, 300.0f);
+        let s2 = eng.ui.preview_slot(150.0f);
+        dragged = dragged + s2.drag_x;
+        eng.ui.end_panel();
+        eng.ui.end();
+        f = f + 1;
+    }
+    check("dragging over it reports how far in layout units ({dragged})", dragged > 10.0f);
+    // too tall for the panel: it is partly out of sight, so there is nothing to draw into
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.begin_panel("Preview", 20.0f, 20.0f, 300.0f, 120.0f);
+    let cut = eng.ui.preview_slot(400.0f);
+    eng.ui.end_panel();
+    eng.ui.end();
+    check("a slot that does not fit in the panel's view gives an empty rectangle", cut.w == 0.0f && cut.h == 0.0f);
+    eng.ui.set_scale(1.0f);
+    check("(back to scale 1)", near(eng.ui.screen_w, screen_before, 0.5f));
+}
+
+fn tests_editors(eng: &mut Engine) {
+    tests_patch_settings();
+    tests_patch_editor(eng);
+    tests_step_grid(eng);
+    tests_preview_slot(eng);
+}
