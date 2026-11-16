@@ -1,0 +1,88 @@
+// Tests of the data table reader and text files that change while the game runs (`content.hotc`, `assets.hotc`). Called from `run_tests` in Tests.hotc.
+
+fn content_has_problem(r: &ContentReader, part: String) -> Bool {
+    var i = 0;
+    while i < r.errors.length() {
+        if str_index_of_from(r.errors.get(i), part, 0) >= 0 { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn tests_content_reader() {
+    check("the distance between words", content_distance("hits", "hits") == 0 && content_distance("hits", "hitz") == 1 && content_distance("need", "neeed") == 1 && content_distance("", "abc") == 3 && content_distance("kitten", "sitting") == 3);
+    var words = Vec<String> { data: [], len: 0 };
+    words.push("hits"); words.push("chords"); words.push("things");
+    check("a typing mistake gets a suggestion", content_suggest("hitz", &words) == "hits" && content_suggest("thngs", &words) == "things");
+    check("a word that is nothing like any gets none", content_suggest("banana", &words) == "" && content_suggest("x", &words) == "");
+
+    match json_parse("\{ \"n\": 4, \"f\": 2.5, \"t\": \"text\", \"list\": [1, 2], \"obj\": \{ \"a\": 1 \}, \"flag\": true, \"words\": \"nope\" \}") {
+        Ok { value: doc } => {
+            var r = ContentReader::new();
+            check("a number is read", r.num(&doc, "", "n", 0.0f) == 4.0f && r.int(&doc, "", "n", 0) == 4 && r.ok());
+            check("a missing value gives the default without a problem", r.num(&doc, "", "missing", 7.0f) == 7.0f && r.int(&doc, "", "missing", 3) == 3 && r.str(&doc, "", "missing", "d") == "d" && r.ok());
+            let s = r.str(&doc, "thing", "t", "");
+            check("text is read", s == "text" && r.ok());
+            let wrong = r.num(&doc, "thing", "t", 9.0f);
+            check("text where a number was wanted gives the default and a problem with where ({r.errors.length()})", wrong == 9.0f && content_has_problem(&r, "thing.t: expected a number, found text"));
+            let frac = r.int(&doc, "", "f", 1);
+            check("a fraction where a whole number was wanted is a problem", frac == 1 && content_has_problem(&r, "f: expected a whole number, found 2.5"));
+            let not_text = r.str(&doc, "", "n", "x");
+            check("a number where text was wanted is a problem", not_text == "x" && content_has_problem(&r, "n: expected text, found a number"));
+            check("a list and an object are read", json_len(&r.list(&doc, "", "list")) == 2 && json_has(&r.object(&doc, "", "obj"), "a"));
+            let bad_list = r.list(&doc, "", "obj");
+            let bad_obj = r.object(&doc, "p", "list");
+            check("the wrong one gives an empty one and a problem ({json_len(&bad_list)})", json_len(&bad_list) == 0 && content_has_problem(&r, "obj: expected a list, found an object") && content_has_problem(&r, "p.list: expected an object, found a list"));
+            var known = Vec<String> { data: [], len: 0 };
+            known.push("n"); known.push("f"); known.push("t"); known.push("list"); known.push("obj"); known.push("flag");
+            var r2 = ContentReader::new();
+            r2.check_keys(&doc, "root", &known);
+            check("a key that is not known is a problem with a suggestion when it is close ({r2.errors.length()})", content_has_problem(&r2, "root: unknown setting 'words'"));
+            match json_parse("\{ \"n\": 1, \"nn\": 2 \}") {
+                Ok { value: near_doc } => {
+                    var r3 = ContentReader::new();
+                    var known2 = Vec<String> { data: [], len: 0 };
+                    known2.push("n");
+                    r3.check_keys(&near_doc, "x", &known2);
+                    check("'nn' for 'n' is suggested", content_has_problem(&r3, "unknown setting 'nn' (did you mean 'n'?)"));
+                }
+                Err { error } => { check("the second test text parses", false); }
+            }
+            var r4 = ContentReader::new();
+            check("check_word accepts a known word and refuses another", r4.check_word("w", "hits", &words) && !r4.check_word("w", "hitz", &words) && content_has_problem(&r4, "w: 'hitz' is not known (did you mean 'hits'?)"));
+        }
+        Err { error } => { check("the test text parses", false); }
+    }
+}
+
+fn tests_text_assets() {
+    let dir = "build/test_text";
+    fs_delete_all(dir);
+    fs_create_dirs(dir);
+    let path = "{dir}/table.json";
+    let wrote = fs_write_file(path, "\{ \"version\": 1 \}");
+    var m = Mixer::open(44100, 50);
+    var assets = Assets::new(1, m.rate);
+    let h = assets.load_text(path);
+    assets.wait_all(&mut m);
+    check("a text file is loaded ({assets.text(h)})", assets.is_ready(h) && assets.text(h) == "\{ \"version\": 1 \}");
+    check("loading it is not a reload", !assets.reloaded(h));
+    check("what is not a text handle gives no text", assets.text(-1) == "" && assets.text(999) == "");
+    let missing = assets.load_text("{dir}/nothing.json");
+    check("a missing text file fails ({assets.failed(missing)})", assets.failed(missing) && assets.text(missing) == "");
+    // changed and watched: read again
+    assets.set_watch(true);
+    JThreadTest::sleep(30L);
+    let wrote2 = fs_write_file(path, "\{ \"version\": 2, \"more\": \"text\" \}");
+    check("a changed text file is read again", wait_reloaded(&mut assets, &mut m, h, 3000));
+    check("with the new text ({assets.text(h)})", assets.text(h) == "\{ \"version\": 2, \"more\": \"text\" \}");
+    check("the news is told once", !assets.reloaded(h));
+    assets.shutdown();
+    m.close();
+    fs_delete_all(dir);
+}
+
+fn tests_content() {
+    tests_content_reader();
+    tests_text_assets();
+}

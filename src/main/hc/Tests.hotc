@@ -13,6 +13,7 @@ use actions;
 use stage;
 use editors;
 use crash;
+use content;
 
 extern class JThreadTest = "java.lang.Thread" {
     static fn sleep(ms: Long) -> Unit;
@@ -846,6 +847,7 @@ fn tests_point_shadows() {
     tests_editors(&mut eng);
     tests_ui_blocks(&mut eng);
     tests_crash();
+    tests_content();
     tests_framework_settings(&mut eng);
     eng.stop();
 }

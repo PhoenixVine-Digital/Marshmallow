@@ -385,6 +385,30 @@ def tool_tests():
         ok = ok and good
     finally:
         shutil.rmtree(saves, ignore_errors=True)
+    good = 'rules selftest: ok' in r2.stdout
+    print('  %-40s %s' % ('foundry rules from content.json', 'ok' if good else 'FAILED: ' + r2.stdout[-400:]))
+    ok = ok and good
+    # the rules file is read again while the game runs: a good change is taken, a file with a mistake is refused with where it is, and the next good one is taken
+    rules_dir = tempfile.mkdtemp(prefix='engine_test_rules_')
+    try:
+        rules_file = os.path.join(rules_dir, 'content.json')
+        original = open(os.path.join(HF, 'assets', 'content.json')).read()
+        open(rules_file, 'w').write(original)
+        e = dict(os.environ)
+        e.update({'ENGINE_MUTE': '1', 'HF_MUTE': '1', 'ENGINE_AUTOCLOSE': '22', 'HF_SEED': '1234', 'HF_CONTENT': rules_file, 'HF_SAVES': rules_dir})
+        proc = subprocess.Popen([gradle(HF), 'run', '-q'], cwd=HF, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=(os.name == 'nt'))
+        time.sleep(9)
+        open(rules_file, 'w').write(original.replace('First sound', 'A new first sound'))
+        time.sleep(3)
+        open(rules_file, 'w').write(original.replace('"stat": "hits"', '"stat": "hitz"'))
+        time.sleep(3)
+        open(rules_file, 'w').write(original.replace('First sound', 'Another title'))
+        out, _ = proc.communicate(timeout=120)
+        good = out.count('rules: read again') >= 2 and 'rules: 1 problems: missions[0].stat: ' in out and "did you mean 'hits'" in out
+        print('  %-40s %s' % ('rules are read again while the game runs', 'ok' if good else 'FAILED: ' + '|'.join(l for l in out.splitlines() if l.startswith('rules'))[:300]))
+        ok = ok and good
+    finally:
+        shutil.rmtree(rules_dir, ignore_errors=True)
     good = 'machines selftest: ok' in r2.stdout
     print('  %-40s %s' % ('foundry machines on the stage', 'ok' if good else 'FAILED: ' + r2.stdout[-300:]))
     ok = ok and good
