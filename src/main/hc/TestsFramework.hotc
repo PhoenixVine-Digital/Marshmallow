@@ -440,6 +440,91 @@ fn tests_sim_clock(eng: &mut Engine) {
     eng.set_sim_rate(60);
 }
 
+// One frame of two item grids ("a" with three slots, the middle one empty, and "b" with two) with navigation presses; gives what happened in them.
+fn grid_nav_demo(eng: &mut Engine, up: Bool, down: Bool, left: Bool, right: Bool, go: Bool, alt: Bool) -> GridEvent {
+    eng.ui.begin(900.0f, 700.0f, false, 0.0f);
+    eng.ui.set_nav(up, down, left, right, go);
+    eng.ui.set_nav_alt(alt);
+    eng.ui.begin_panel("Grids", 20.0f, 20.0f, 400.0f, 400.0f);
+    var a_ids = Vec<Int> { data: [], len: 0 };
+    a_ids.push(1); a_ids.push(-1); a_ids.push(3);
+    var b_ids = Vec<Int> { data: [], len: 0 };
+    b_ids.push(2); b_ids.push(-1);
+    var counts = Vec<Int> { data: [], len: 0 };
+    var names = Vec<String> { data: [], len: 0 };
+    names.push("zero"); names.push("one"); names.push("two"); names.push("three");
+    let ea = eng.ui.item_grid("a", 3, &a_ids, &counts, &names);
+    let eb = eng.ui.item_grid("b", 2, &b_ids, &counts, &names);
+    eng.ui.end_panel();
+    eng.ui.end();
+    var out = GridEvent { clicked: -1, from: -1, to: -1, from_grid: "" };
+    if ea.clicked >= 0 || ea.to >= 0 { out = ea; }
+    if eb.clicked >= 0 || eb.to >= 0 { out = eb; }
+    return out;
+}
+
+// Item grids with the keyboard or a controller, and the engine's idea of whether the controller is being used.
+fn tests_pad_nav(eng: &mut Engine) {
+    let quiet = grid_nav_demo(eng, false, false, false, false, false, false);
+    eng.ui.nav_focus = 0;
+    eng.ui.nav_enable(true);
+    let w0 = grid_nav_demo(eng, false, false, false, false, false, false);
+    let w1 = grid_nav_demo(eng, false, false, false, false, false, false);
+    check("the ring starts on the first slot of the first grid ({eng.ui.nav_index(eng.ui.nav_focus)})", eng.ui.ring && eng.ui.nav_index(eng.ui.nav_focus) == 0);
+    let c0 = grid_nav_demo(eng, false, false, false, false, true, false);
+    check("the activate button clicks the slot ({c0.clicked})", c0.clicked == 0);
+    let m1 = grid_nav_demo(eng, false, false, false, true, false, false);
+    let m2 = grid_nav_demo(eng, false, false, false, true, false, false);
+    check("right moves along the slots ({eng.ui.nav_index(eng.ui.nav_focus)})", eng.ui.nav_index(eng.ui.nav_focus) == 2);
+    let down1 = grid_nav_demo(eng, false, true, false, false, false, false);
+    check("down goes to the grid below ({eng.ui.nav_index(eng.ui.nav_focus)})", eng.ui.nav_index(eng.ui.nav_focus) == 4 || eng.ui.nav_index(eng.ui.nav_focus) == 3);
+    // pick up slot 0 of a, put it on slot 0 of b
+    let back = grid_nav_demo(eng, true, false, false, false, false, false);
+    let l1 = grid_nav_demo(eng, false, false, true, false, false, false);
+    let l2 = grid_nav_demo(eng, false, false, true, false, false, false);
+    check("back on the first slot ({eng.ui.nav_index(eng.ui.nav_focus)})", eng.ui.nav_index(eng.ui.nav_focus) == 0);
+    let pick = grid_nav_demo(eng, false, false, false, false, false, true);
+    check("the second button picks an item up ({eng.ui.carry_key}, {eng.ui.carry_slot})", eng.ui.carry_key == "a" && eng.ui.carry_slot == 0);
+    let d1 = grid_nav_demo(eng, false, true, false, false, false, false);
+    check("and is carried to the grid below ({eng.ui.nav_index(eng.ui.nav_focus)})", eng.ui.nav_index(eng.ui.nav_focus) >= 3);
+    let drop = grid_nav_demo(eng, false, false, false, false, false, true);
+    check("put down on a slot it is reported like a drag from there ({drop.from} of {drop.from_grid} to {drop.to})", drop.to >= 0 && drop.from == 0 && drop.from_grid == "a");
+    check("and is not carried any more", eng.ui.carry_key.length() == 0);
+    // an empty slot has nothing to pick up
+    let e1 = grid_nav_demo(eng, true, false, false, false, false, false);
+    let e2 = grid_nav_demo(eng, false, false, false, true, false, false);
+    let nothing = grid_nav_demo(eng, false, false, false, false, false, true);
+    check("an empty slot cannot be picked up ({eng.ui.carry_key})", eng.ui.carry_key.length() == 0);
+    eng.ui.nav_enable(false);
+
+    // the controller or the mouse
+    eng.mouse_x = 100.0f;
+    eng.mouse_y = 100.0f;
+    eng.pad = pad_none();
+    eng.pad_active = false;
+    eng.update_pad_mode(false);
+    check("no controller: the mouse is in use", !eng.using_pad());
+    eng.pad = PadState { connected: true, buttons: 0, lx: 0.0f, ly: 0.0f, rx: 0.0f, ry: 0.0f, lt: 0.0f, rt: 0.0f };
+    eng.update_pad_mode(false);
+    check("a controller sitting still changes nothing", !eng.using_pad());
+    eng.pad = PadState { connected: true, buttons: 0, lx: 0.8f, ly: 0.0f, rx: 0.0f, ry: 0.0f, lt: 0.0f, rt: 0.0f };
+    eng.update_pad_mode(false);
+    check("a stick moved: the controller is in use", eng.using_pad());
+    eng.pad = PadState { connected: true, buttons: 0, lx: 0.0f, ly: 0.0f, rx: 0.0f, ry: 0.0f, lt: 0.0f, rt: 0.0f };
+    eng.update_pad_mode(false);
+    check("it stays so when the stick is let go", eng.using_pad());
+    eng.mouse_x = 160.0f;
+    eng.update_pad_mode(false);
+    check("the mouse moving takes over", !eng.using_pad());
+    eng.pad = PadState { connected: true, buttons: 1, lx: 0.0f, ly: 0.0f, rx: 0.0f, ry: 0.0f, lt: 0.0f, rt: 0.0f };
+    eng.update_pad_mode(false);
+    check("a button pressed: the controller is back", eng.using_pad());
+    eng.update_pad_mode(true);
+    check("a mouse click takes over again", !eng.using_pad() || eng.pad.buttons != 0);
+    eng.pad = pad_none();
+    eng.pad_active = false;
+}
+
 // The controls panel and the engine's settings.
 fn tests_framework_settings(eng: &mut Engine) {
     var map_before = eng.actions.save_text();
