@@ -71,18 +71,19 @@ extern class WallTime = "java.time.LocalTime" {
 component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 // A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
 component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
-// Where the animators of the level (see the `scene` module) put each wall, coin and goal this step: 7 numbers for the one with id n, from n * 7 -- 1 if it has an entry
-// (then the numbers of the entry: x, y, z and the half sizes), else 0. Empty when the level has no animators.
+// Where the animators of the level (see the `scene` module) put each wall, coin, goal, hazard and crate this step: 12 numbers for the one with id n, from n * 12 -- 1 if
+// it has an entry, then the numbers of the entry: x, y, z, half sizes (x, y, z), a hazard's two ends (x1, z1, x2, z2) and its speed. Empty when the level has no animators.
 resource WallPose { poses: Vec<Float> }
-// How far each of them moved sideways since the step before: 2 numbers for id n, from n * 2 (x, then z). The player standing on a wall is carried along with it.
+// How far each of them moved since the step before: 3 numbers for id n, from n * 3 (x, y, z). What stands on a wall is carried along with it, and the crates of an entry
+// move with the entry.
 resource WallMotion { moves: Vec<Float> }
 
 // A coin and the goal go where their animators put them, before anything is tested against them.
 @run_if(sim_phase)
 system CoinAnimate {
     fn run(coin: &mut Coin, pose: &WallPose) {
-        let o = coin.id * 7;
-        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+        let o = coin.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
             coin.x = pose.poses.get(o + 1);
             coin.y = pose.poses.get(o + 2);
             coin.z = pose.poses.get(o + 3);
@@ -90,11 +91,30 @@ system CoinAnimate {
     }
 }
 
+// A hazard swings between the ends its animators give it, at the speed they give it.
+@run_if(sim_phase)
+system HazardAnimate {
+    fn run(h: &mut Hazard, pose: &WallPose) {
+        let o = h.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            h.y = pose.poses.get(o + 2);
+            h.hx = pose.poses.get(o + 4);
+            h.hy = pose.poses.get(o + 5);
+            h.hz = pose.poses.get(o + 6);
+            h.x1 = pose.poses.get(o + 7);
+            h.z1 = pose.poses.get(o + 8);
+            h.x2 = pose.poses.get(o + 9);
+            h.z2 = pose.poses.get(o + 10);
+            h.speed = pose.poses.get(o + 11);
+        }
+    }
+}
+
 @run_if(sim_phase)
 system GoalAnimate {
     fn run(goal: &mut Goal, pose: &WallPose) {
-        let o = goal.id * 7;
-        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+        let o = goal.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
             goal.x = pose.poses.get(o + 1);
             goal.y = pose.poses.get(o + 2);
             goal.z = pose.poses.get(o + 3);
@@ -107,8 +127,8 @@ system GoalAnimate {
 @run_if(sim_phase)
 system WallAnimate {
     fn run(w: &mut Wall, pose: &WallPose) {
-        let o = w.id * 7;
-        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+        let o = w.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
             w.x = pose.poses.get(o + 1);
             w.y = pose.poses.get(o + 2);
             w.z = pose.poses.get(o + 3);
@@ -256,6 +276,7 @@ system WallBox {
 }
 
 // Hazards swing back and forth between their two ends on their own clock.
+@after(HazardAnimate)
 @run_if(sim_phase)
 system HazardMove {
     fn run(h: &mut Hazard) {
@@ -419,9 +440,9 @@ system PlayerMove {
             var carried = false;
             while u < under.length() && !carried {
                 let under_id = under.get(u);
-                if under_id * 2 + 1 < m.moves.length() && (m.moves.get(under_id * 2) != 0.0f || m.moves.get(under_id * 2 + 1) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
-                    p.body.x = p.body.x + m.moves.get(under_id * 2);
-                    p.body.z = p.body.z + m.moves.get(under_id * 2 + 1);
+                if under_id * 3 + 2 < m.moves.length() && (m.moves.get(under_id * 3) != 0.0f || m.moves.get(under_id * 3 + 2) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
+                    p.body.x = p.body.x + m.moves.get(under_id * 3);
+                    p.body.z = p.body.z + m.moves.get(under_id * 3 + 2);
                     carried = true;
                 }
                 u = u + 1;
@@ -533,10 +554,45 @@ system PlayerBox {
 @after(CrateBox, PlayerBox)
 @run_if(sim_phase)
 system CrateStep {
-    fn run(cr: &mut Crate, c: &mut Colliders) {
+    fn run(cr: &mut Crate, c: &mut Colliders, m: &WallMotion) {
+        // moved with the entry the crate came from (an animator on the entry moves the whole stack), and carried by a wall that moves under it
+        let crate_grounded = cr.body.grounded;
+        if m.moves.length() > 0 {
+            var cdx = 0.0f;
+            var cdy = 0.0f;
+            var cdz = 0.0f;
+            let own = cr.id * 3;
+            if own + 2 < m.moves.length() {
+                cdx = m.moves.get(own);
+                cdy = m.moves.get(own + 1);
+                cdz = m.moves.get(own + 2);
+            }
+            if crate_grounded {
+                let foot = aabb_from_center(cr.body.x, cr.body.y - 0.55f, cr.body.z, 0.45f, 0.1f, 0.45f);
+                var under = Vec<Int> { data: [], len: 0 };
+                c.grid.query(&foot, &mut under);
+                var u = 0;
+                var carried = false;
+                while u < under.length() && !carried {
+                    let under_id = under.get(u);
+                    if under_id != cr.id && under_id * 3 + 2 < m.moves.length() && (m.moves.get(under_id * 3) != 0.0f || m.moves.get(under_id * 3 + 2) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
+                        cdx = cdx + m.moves.get(under_id * 3);
+                        cdz = cdz + m.moves.get(under_id * 3 + 2);
+                        carried = true;
+                    }
+                    u = u + 1;
+                }
+            }
+            cr.body.x = cr.body.x + cdx;
+            cr.body.y = cr.body.y + cdy;
+            cr.body.z = cr.body.z + cdz;
+        }
         cr.px = cr.body.x;
         cr.py = cr.body.y;
         cr.pz = cr.body.z;
+        if DEBUG_PLAYER && cr.id == c.crate_first && PLAYER_STEPS % 30 == 0 {
+            print("crate x={cr.body.x} y={cr.body.y} z={cr.body.z} grounded={cr.body.grounded}");
+        }
         cr.body.integrate(-18.0f, sim_dt());
         if cr.body.y < -30.0f {
             // fell off the edge of the world: drop it back in over the middle
@@ -761,16 +817,18 @@ pub struct LevelInfo {
     animated: Bool,
 }
 
-// How far each id moved sideways between two sets of poses (see `WallMotion`); nothing when there is no earlier set.
+// How far each id moved between two sets of poses (see `WallMotion`); nothing when there is no earlier set.
 fn pose_motion(before: &Vec<Float>, now: &Vec<Float>) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     var id = 0;
-    while id * 7 + 6 < now.length() {
-        let o = id * 7;
-        if o + 6 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f {
+    while id * 12 + 11 < now.length() {
+        let o = id * 12;
+        if o + 11 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f {
             out.push(now.get(o + 1) - before.get(o + 1));
+            out.push(now.get(o + 2) - before.get(o + 2));
             out.push(now.get(o + 3) - before.get(o + 3));
         } else {
+            out.push(0.0f);
             out.push(0.0f);
             out.push(0.0f);
         }
@@ -794,9 +852,13 @@ fn pose_update(info: &LevelInfo, clock: Float) -> Vec<Float> {
                     out.push(1.0f);
                     out.push(scene_num(&e, "x", 0.0f)); out.push(scene_num(&e, "y", 0.0f)); out.push(scene_num(&e, "z", 0.0f));
                     out.push(scene_num(&e, "half_x", 0.5f)); out.push(scene_num(&e, "half_y", 0.5f)); out.push(scene_num(&e, "half_z", 0.5f));
+                    let end_x = scene_num(&e, "x1", 0.0f);
+                    let end_z = scene_num(&e, "z1", 0.0f);
+                    out.push(end_x); out.push(end_z); out.push(scene_num(&e, "x2", end_x)); out.push(scene_num(&e, "z2", end_z));
+                    out.push(scene_num(&e, "speed", 1.0f));
                 } else {
                     var k = 0;
-                    while k < 7 { out.push(0.0f); k = k + 1; }
+                    while k < 12 { out.push(0.0f); k = k + 1; }
                 }
                 id = id + 1;
             }
@@ -1213,6 +1275,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                 } else if e.prefab == "hazard" {
                     let hx1 = scene_num(&e, "x1", 0.0f);
                     let hz1 = scene_num(&e, "z1", 0.0f);
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
                     world.spawn(
                         Hazard {
                             id: next_id, x1: hx1, z1: hz1, x2: scene_num(&e, "x2", hx1), z2: scene_num(&e, "z2", hz1), y: scene_num(&e, "y", 0.0f),
@@ -1261,6 +1325,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                         let cx = scene_num(&e, "x", 0.0f) + (((ci % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
                         let cz = scene_num(&e, "z", 0.0f) + (((ci / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
                         let cy = scene_num(&e, "y", 4.0f) + ((ci % 3) as Float) * 1.5f;
+                        while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                        pose_entry.set(next_id, ki);
                         world.spawn(
                             Crate { id: next_id, body: Body::new(cx, cy, cz, 0.5f, 0.5f, 0.5f, 1.0f), px: cx, py: cy, pz: cz },
                         );

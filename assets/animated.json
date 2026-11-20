@@ -9,6 +9,9 @@
     { "prefab": "animator", "name": "slide", "target": "slider", "length": 4.0, "mode": "pingpong", "tracks": { "x": [ { "t": 0.0, "v": 5.0 }, { "t": 4.0, "v": -5.0, "ease": "smooth" } ] } },
     { "prefab": "coin", "name": "drifter", "x": -4.0, "y": 0.0, "z": 3.0 },
     { "prefab": "animator", "name": "drift", "target": "drifter", "length": 5.0, "mode": "pingpong", "tracks": { "x": [ { "t": 0.0, "v": -4.0 }, { "t": 5.0, "v": 4.0, "ease": "smooth" } ] } },
+    { "prefab": "crate", "name": "rider", "count": 1, "x": 5.0, "y": 0.9, "z": -4.0 },
+    { "prefab": "hazard", "name": "saw", "x1": -6.0, "z1": -6.0, "x2": -6.0, "z2": -6.0, "half_x": 0.6, "half_z": 0.6, "speed": 1.5 },
+    { "prefab": "animator", "name": "saw patrol", "target": "saw", "length": 6.0, "mode": "pingpong", "tracks": { "x2": [ { "t": 0.0, "v": -6.0 }, { "t": 6.0, "v": 6.0, "ease": "smooth" } ] } },
     { "prefab": "goal", "name": "pad", "x": 8.0, "z": 3.0, "half_x": 1.5, "half_z": 1.5 },
     { "prefab": "animator", "name": "pad swings", "target": "pad", "length": 8.0, "mode": "pingpong", "tracks": { "z": [ { "t": 0.0, "v": 3.0 }, { "t": 8.0, "v": -6.0, "ease": "smooth" } ] } }
   ]

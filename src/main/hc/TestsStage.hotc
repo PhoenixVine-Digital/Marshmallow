@@ -467,21 +467,22 @@ fn tests_scene_animation() {
 }
 
 fn tests_game_poses() {
-    let text = "\{ \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"floor\", \"y\": -1.0, \"half_x\": 9.0 \}, \{ \"prefab\": \"coin\", \"x\": 1.0 \}, \{ \"prefab\": \"wall\", \"name\": \"lift\", \"x\": 2.0, \"y\": 0.0, \"half_y\": 1.0 \}, \{ \"prefab\": \"animator\", \"target\": \"lift\", \"length\": 4.0, \"tracks\": \{ \"y\": [ \{ \"t\": 0.0, \"v\": 0.0 \}, \{ \"t\": 4.0, \"v\": 3.0 \} ], \"half_x\": [ \{ \"t\": 0.0, \"v\": 1.0 \} ] \} \} ] \}";
+    let text = "\{ \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"floor\", \"y\": -1.0, \"half_x\": 9.0 \}, \{ \"prefab\": \"coin\", \"x\": 1.0 \}, \{ \"prefab\": \"wall\", \"name\": \"lift\", \"x\": 2.0, \"y\": 0.0, \"half_y\": 1.0 \}, \{ \"prefab\": \"animator\", \"target\": \"lift\", \"length\": 4.0, \"tracks\": \{ \"y\": [ \{ \"t\": 0.0, \"v\": 0.0 \}, \{ \"t\": 4.0, \"v\": 3.0 \} ], \"half_x\": [ \{ \"t\": 0.0, \"v\": 1.0 \} ] \} \}, \{ \"prefab\": \"hazard\", \"name\": \"saw\", \"x1\": 1.0, \"z1\": 2.0, \"speed\": 0.5 \}, \{ \"prefab\": \"animator\", \"target\": \"saw\", \"length\": 2.0, \"tracks\": \{ \"x2\": [ \{ \"t\": 0.0, \"v\": 1.0 \}, \{ \"t\": 2.0, \"v\": 5.0 \} ], \"speed\": [ \{ \"t\": 0.0, \"v\": 2.0 \} ] \} \} ] \}";
     match scene_parse_raw(text) {
         Ok { value: raw } => {
-            // the loaded entries are the raw ones here (no instances): the floor is entry 0 and the lift entry 2, with ids 0 and 2 as the coin takes id 1
+            // the loaded entries are the raw ones here (no instances): the floor is entry 0, the lift entry 2 and the hazard entry 4, with ids 0, 2 and 3 as the coin takes id 1
             var pose_entry = Vec<Int> { data: [], len: 0 };
-            pose_entry.push(0); pose_entry.push(-1); pose_entry.push(2);
+            pose_entry.push(0); pose_entry.push(-1); pose_entry.push(2); pose_entry.push(4);
             let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, raw: raw.entities, pose_entry: pose_entry, animated: true };
-            let at_two = pose_update(&info, 2.0f);
-            check("a pose is 7 numbers for every id ({at_two.length()})", at_two.length() == 21);
-            check("a wall an animator names is where its tracks put it ({at_two.get(14)} high)", at_two.get(14) == 1.0f && anim_near(at_two.get(16), 1.5f) && anim_near(at_two.get(15), 2.0f) && anim_near(at_two.get(18), 1.0f) && anim_near(at_two.get(19), 1.0f));
+            let at_two = pose_update(&info, 1.0f);
+            check("a pose is 12 numbers for every id ({at_two.length()})", at_two.length() == 48);
+            check("a wall an animator names is where its tracks put it ({at_two.get(26)} high)", at_two.get(24) == 1.0f && anim_near(at_two.get(26), 0.75f) && anim_near(at_two.get(25), 2.0f) && anim_near(at_two.get(28), 1.0f) && anim_near(at_two.get(29), 1.0f));
             check("any other wall keeps its own numbers ({at_two.get(2)})", at_two.get(0) == 1.0f && anim_near(at_two.get(2), -1.0f) && anim_near(at_two.get(4), 9.0f));
-            check("an id that is no wall has no say", at_two.get(7) == 0.0f && at_two.get(8) == 0.0f);
+            check("an id that is no wall has no say", at_two.get(12) == 0.0f && at_two.get(13) == 0.0f);
+            check("a hazard has its ends and speed there, as its tracks have them ({at_two.get(43)}, {at_two.get(47)})", at_two.get(36) == 1.0f && anim_near(at_two.get(43), 1.0f) && anim_near(at_two.get(45), 3.0f) && anim_near(at_two.get(44), 2.0f) && anim_near(at_two.get(47), 2.0f));
             let at_start = pose_update(&info, 0.0f);
-            let at_loop = pose_update(&info, 6.0f);
-            check("at the start it is where it was written, and after a loop it is where it was ({at_start.get(16)}, {at_loop.get(16)})", anim_near(at_start.get(16), 0.0f) && anim_near(at_loop.get(16), 1.5f));
+            let at_loop = pose_update(&info, 5.0f);
+            check("at the start it is where it was written, and after a loop it is where it was ({at_start.get(26)}, {at_loop.get(26)})", anim_near(at_start.get(26), 0.0f) && anim_near(at_loop.get(26), 0.75f));
         }
         Err { error } => { check("the animated level parses ({error})", false); }
     }
@@ -490,14 +491,20 @@ fn tests_game_poses() {
 fn tests_game_motion() {
     var before = Vec<Float> { data: [], len: 0 };
     var now = Vec<Float> { data: [], len: 0 };
-    // two ids: the first moved from (1, 5, 2) to (3, 5, 1), the second has no entry in the earlier poses
-    before.push(1.0f); before.push(1.0f); before.push(5.0f); before.push(2.0f); before.push(0.5f); before.push(0.5f); before.push(0.5f);
-    now.push(1.0f); now.push(3.0f); now.push(5.0f); now.push(1.0f); now.push(0.5f); now.push(0.5f); now.push(0.5f);
-    now.push(1.0f); now.push(9.0f); now.push(9.0f); now.push(9.0f); now.push(0.5f); now.push(0.5f); now.push(0.5f);
+    // two ids: the first moved from (1, 5, 2) to (3, 6, 1), the second has no entry in the earlier poses
+    before.push(1.0f); before.push(1.0f); before.push(5.0f); before.push(2.0f);
+    var pad = 0;
+    while pad < 8 { before.push(0.5f); pad = pad + 1; }
+    now.push(1.0f); now.push(3.0f); now.push(6.0f); now.push(1.0f);
+    pad = 0;
+    while pad < 8 { now.push(0.5f); pad = pad + 1; }
+    now.push(1.0f); now.push(9.0f); now.push(9.0f); now.push(9.0f);
+    pad = 0;
+    while pad < 8 { now.push(0.5f); pad = pad + 1; }
     let moved = pose_motion(&before, &now);
-    check("two numbers for each id ({moved.length()})", moved.length() == 4);
-    check("an id that moved sideways says how far", anim_near(moved.get(0), 2.0f) && anim_near(moved.get(1), -1.0f));
-    check("one with no earlier pose has not moved", moved.get(2) == 0.0f && moved.get(3) == 0.0f);
+    check("three numbers for each id ({moved.length()})", moved.length() == 6);
+    check("an id that moved says how far", anim_near(moved.get(0), 2.0f) && anim_near(moved.get(1), 1.0f) && anim_near(moved.get(2), -1.0f));
+    check("one with no earlier pose has not moved", moved.get(3) == 0.0f && moved.get(4) == 0.0f && moved.get(5) == 0.0f);
     var nothing = Vec<Float> { data: [], len: 0 };
     check("with no earlier poses nothing has", pose_motion(&nothing, &now).get(0) == 0.0f);
 }
