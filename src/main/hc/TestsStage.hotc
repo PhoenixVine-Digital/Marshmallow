@@ -418,3 +418,50 @@ fn tests_emitter() {
     while n < 60 { up.step(1.0f / 60.0f, 1.0f, 2.0f, 3.0f); n = n + 1; }
     check("a particle thrown straight up from (1, 2, 3) is a second later 4 units higher ({up.sys.data[1]})", abs_walk(up.sys.data[0] - 1.0f) < 0.01f && abs_walk(up.sys.data[1] - 6.0f) < 0.1f && abs_walk(up.sys.data[2] - 3.0f) < 0.01f);
 }
+
+fn anim_near(a: Float, b: Float) -> Bool {
+    return abs_walk(a - b) < 0.001f;
+}
+
+fn tests_scene_animation() {
+    check("easing keeps the ends and bends the middle", anim_near(anim_ease("in", 0.5f), 0.25f) && anim_near(anim_ease("out", 0.5f), 0.75f) && anim_near(anim_ease("smooth", 0.5f), 0.5f)
+        && anim_near(anim_ease("smooth", 0.25f), 0.15625f) && anim_near(anim_ease("linear", 0.3f), 0.3f) && anim_near(anim_ease("step", 0.99f), 0.0f) && anim_near(anim_ease("step", 1.0f), 1.0f));
+    check("easing is held to 0 and 1 outside the range", anim_near(anim_ease("in", -2.0f), 0.0f) && anim_near(anim_ease("smooth", 5.0f), 1.0f));
+    let text = "\{ \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"platform\", \"x\": 1.0, \"y\": 0.0, \"half_x\": 1.0 \}, \{ \"prefab\": \"wall\", \"name\": \"other\", \"y\": 5.0 \}, \{ \"prefab\": \"animator\", \"name\": \"lift\", \"target\": \"platform\", \"length\": 4.0, \"mode\": \"loop\", \"tracks\": \{ \"y\": [ \{ \"t\": 0.0, \"v\": 0.0 \}, \{ \"t\": 2.0, \"v\": 3.0, \"ease\": \"in\" \}, \{ \"t\": 4.0, \"v\": 0.0 \} ], \"z\": [ \{ \"t\": 1.0, \"v\": 7.0 \} ] \} \} ] \}";
+    match scene_parse_raw(text) {
+        Ok { value: raw } => {
+            let track = json_get_or_null(&json_get_or_null(&raw.entities.get(2).data, "tracks"), "y");
+            check("a track is a straight line between its keys", anim_near(anim_track_value(&track, 1.0f, -1.0f), 1.5f) && anim_near(anim_track_value(&track, 0.0f, -1.0f), 0.0f));
+            check("by the easing of the first key of the two ({anim_track_value(&track, 3.0f, -1.0f)})", anim_near(anim_track_value(&track, 3.0f, -1.0f), 3.0f - 3.0f * 0.25f));
+            check("and holds the first value before the first key and the last after the last", anim_near(anim_track_value(&json_get_or_null(&json_get_or_null(&raw.entities.get(2).data, "tracks"), "z"), 0.0f, -1.0f), 7.0f) && anim_near(anim_track_value(&track, 9.0f, -1.0f), 0.0f));
+            check("a track with no keys gives the fallback", anim_near(anim_track_value(&json_array(), 1.0f, 42.0f), 42.0f));
+            let moved = scene_animated(&raw.entities, 1.0f);
+            check("the target is moved to where its tracks say", anim_near(scene_num(&moved.get(0), "y", -9.0f), 1.5f) && anim_near(scene_num(&moved.get(0), "z", -9.0f), 7.0f));
+            check("what is not named is the same and what is not tracked is kept", anim_near(scene_num(&moved.get(1), "y", -9.0f), 5.0f) && anim_near(scene_num(&moved.get(0), "x", -9.0f), 1.0f) && anim_near(scene_num(&moved.get(0), "half_x", -9.0f), 1.0f));
+            check("the entries given are not changed", anim_near(scene_num(&raw.entities.get(0), "y", -9.0f), 0.0f) && raw.entities.get(0).prefab == "wall");
+            check("the animator stays in the list", moved.length() == 3 && moved.get(2).prefab == "animator");
+            let looped = scene_animated(&raw.entities, 5.0f);
+            check("a loop goes round again", anim_near(scene_num(&looped.get(0), "y", -9.0f), 1.5f));
+        }
+        Err { error } => { check("the animated scene parses ({error})", false); }
+    }
+    match scene_parse_raw("\{ \"entities\": [ \{ \"prefab\": \"animator\", \"length\": 2.0, \"mode\": \"once\" \}, \{ \"prefab\": \"animator\", \"length\": 2.0, \"mode\": \"pingpong\" \}, \{ \"prefab\": \"animator\", \"length\": 2.0, \"speed\": 2.0, \"offset\": 0.5 \} ] \}") {
+        Ok { value: modes } => {
+            let once = modes.entities.get(0);
+            let pingpong = modes.entities.get(1);
+            let fast = modes.entities.get(2);
+            check("once stops at the end of its length", anim_near(anim_time(&once, 1.0f), 1.0f) && anim_near(anim_time(&once, 9.0f), 2.0f));
+            check("pingpong goes there and back and there again", anim_near(anim_time(&pingpong, 1.5f), 1.5f) && anim_near(anim_time(&pingpong, 2.5f), 1.5f) && anim_near(anim_time(&pingpong, 4.5f), 0.5f));
+            check("speed and offset change the clock", anim_near(anim_time(&fast, 0.25f), 1.0f) && anim_near(anim_time(&fast, 1.0f), 0.5f));
+        }
+        Err { error } => { check("the modes parse ({error})", false); }
+    }
+    // the targets inside one instance of a prefab are told apart from those of another by where they came from
+    match scene_parse_raw("\{ \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"door\", \"x\": 0.0, \"from\": \"a\" \}, \{ \"prefab\": \"wall\", \"name\": \"door\", \"x\": 0.0, \"from\": \"b\" \}, \{ \"prefab\": \"animator\", \"from\": \"b\", \"target\": \"door\", \"tracks\": \{ \"x\": [ \{ \"t\": 0.0, \"v\": 4.0 \} ] \} \} ] \}") {
+        Ok { value: groups } => {
+            let moved = scene_animated(&groups.entities, 0.0f);
+            check("an animator in an instance moves only that instance's entry", anim_near(scene_num(&moved.get(0), "x", -9.0f), 0.0f) && anim_near(scene_num(&moved.get(1), "x", -9.0f), 4.0f));
+        }
+        Err { error } => { check("the groups parse ({error})", false); }
+    }
+}

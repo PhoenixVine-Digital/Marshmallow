@@ -1317,6 +1317,7 @@ pub fn run_tests() {
     tests_stage();
     tests_walker();
     tests_prefabs();
+    tests_scene_animation();
     print("tests: saves and settings");
     tests_save();
     tests_settings();
