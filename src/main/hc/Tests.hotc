@@ -847,6 +847,7 @@ fn tests_point_shadows() {
     tests_pad_nav(&mut eng);
     tests_editors(&mut eng);
     tests_ui_blocks(&mut eng);
+    tests_shadow_sky(&mut eng);
     tests_crash();
     tests_content();
     tests_framework_settings(&mut eng);

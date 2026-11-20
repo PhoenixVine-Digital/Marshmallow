@@ -286,3 +286,76 @@ fn tests_prefabs() {
     }
     scene_cache(false);
 }
+
+// A box of half sizes (hx, hy, hz) at (cx, cy, cz), drawn with `shader` (the lit shader, or a shadow map's depth shader) by the unit cube.
+fn shadow_box(shader: &Shader, cube: &Mesh, vp: &Mat4, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float) {
+    var model = Mat4::translation(cx, cy, cz);
+    model.m00 = hx * 2.0f;
+    model.m11 = hy * 2.0f;
+    model.m22 = hz * 2.0f;
+    shader.set_mat4("uMVP", &vp.multiply(&model));
+    shader.set_mat4("uModel", &model);
+    shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+    cube.draw();
+}
+
+// A floor with its top at y 0 and a box above the middle of it.
+fn shadow_scene(shader: &Shader, cube: &Mesh, vp: &Mat4) {
+    shadow_box(shader, cube, vp, 0.0f, -0.5f, 0.0f, 10.0f, 0.5f, 10.0f);
+    shadow_box(shader, cube, vp, 0.0f, 2.0f, 0.0f, 1.0f, 1.0f, 1.0f);
+}
+
+// The brightness of the floor under the box and beside it, with the sun's shadow on or off.
+fn shadow_probes(eng: &mut Engine, shadow: &mut ShadowMap, cube: &Mesh, on: Bool) -> Vec<Float> {
+    let down = Vec3 { x: 0.0f, y: -1.0f, z: 0.3f };
+    shadow.begin(&down, 0.0f, 0.0f, 0.0f);
+    let light_vp = shadow.light_vp;
+    shadow_scene(&shadow.depth, cube, &light_vp);
+    shadow.end();
+    GL11::glViewport(0, 0, eng.width, eng.height);
+    let cam = Camera3::look(0.0f, 10.0f, 10.0f, 0.0f, 0.0f, 0.0f);
+    eng.begin_3d(&cam, 0.5f, 0.5f, 0.5f);
+    let lit = lit_shader();
+    lit.use_program();
+    lit.set_vec3("uLightDir", &down);
+    lit.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+    lit.set_vec3("uViewPos", &cam.eye());
+    lit.set_vec3("uAmbient", &Vec3 { x: 0.2f, y: 0.2f, z: 0.2f });
+    eng.white.bind();
+    shadow.apply(&lit, on);
+    let vp = eng.view_projection;
+    shadow_scene(&lit, cube, &vp);
+    eng.end_3d();
+    var out = Vec<Float> { data: [], len: 0 };
+    out.push(ps_probe(eng, &Vec3 { x: 0.0f, y: 0.0f, z: 1.5f }));
+    out.push(ps_probe(eng, &Vec3 { x: 4.0f, y: 0.0f, z: 1.5f }));
+    return out;
+}
+
+fn tests_shadow_sky(eng: &mut Engine) {
+    // the sun's shadow
+    let cube = Mesh::unit_cube_lit();
+    var shadow = ShadowMap::new(1024, 20.0f, 0.8f);
+    let with = shadow_probes(eng, &mut shadow, &cube, true);
+    let without = shadow_probes(eng, &mut shadow, &cube, false);
+    check("the floor beside the box is lit ({without.get(1)})", without.get(1) > 60.0f);
+    check("with the shadow on, the floor under the box is darker ({with.get(0)} against {without.get(0)})", with.get(0) < without.get(0) * 0.6f);
+    check("and the floor beside it is not ({with.get(1)} against {without.get(1)})", with.get(1) > without.get(1) * 0.9f);
+    check("with the shadow off nothing is shadowed ({without.get(0)} and {without.get(1)})", without.get(0) > without.get(1) * 0.9f);
+    // the sky: bluer up high than at the horizon, the ground colour below it
+    let sky = Sky::new();
+    let level = Camera3::look(0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+    eng.begin_3d(&level, 0.0f, 0.0f, 0.0f);
+    let forward = level.forward();
+    let right = forward.cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
+    let up = right.cross(&forward).normalize();
+    let tan_y = (Math::sin((level.fov * 0.5f) as Double) / Math::cos((level.fov * 0.5f) as Double)) as Float;
+    sky.draw(&right, &up, &forward, tan_y, tan_y, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }, &Vec3 { x: 0.2f, y: 0.2f, z: 0.9f }, &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f }, &Vec3 { x: 0.0f, y: 0.5f, z: 0.0f }, 0.0f);
+    eng.end_3d();
+    let high = eng.picture_rgb(64, 124);
+    let horizon = eng.picture_rgb(64, 66);
+    let low = eng.picture_rgb(64, 2);
+    check("the sky is darker and bluer up high than at the horizon ({high.get(0)}, {horizon.get(0)})", high.get(0) < horizon.get(0) - 40.0f && high.get(2) > high.get(0));
+    check("and the horizon is nearly white", horizon.get(0) > 200.0f && horizon.get(1) > 200.0f && horizon.get(2) > 200.0f);
+    check("below the horizon is the ground colour ({low.get(0)}, {low.get(1)}, {low.get(2)})", low.get(0) < 40.0f && low.get(1) > 90.0f && low.get(1) < 160.0f && low.get(2) < 40.0f);
+}
