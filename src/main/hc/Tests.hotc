@@ -1314,6 +1314,7 @@ pub fn run_tests() {
     print("tests: stage");
     tests_stage();
     tests_walker();
+    tests_prefabs();
     print("tests: saves and settings");
     tests_save();
     tests_settings();

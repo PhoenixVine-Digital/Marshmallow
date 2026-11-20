@@ -207,3 +207,82 @@ fn abs_walk(v: Float) -> Float {
     if v < 0.0f { return 0.0f - v; }
     return v;
 }
+
+fn tests_prefabs() {
+    let dir = "build/prefab_tests";
+    fs_create_dirs(dir);
+    let tower = fs_write_file("{dir}/tower.json", "\{ \"name\": \"tower\", \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"base\", \"x\": 0.0, \"y\": 0.0, \"z\": 0.0, \"half_x\": 1.0 \}, \{ \"prefab\": \"wall\", \"name\": \"top\", \"x\": 0.0, \"y\": 2.0, \"z\": 0.0, \"half_y\": 0.5 \}, \{ \"prefab\": \"hazard\", \"x1\": 0.0, \"z1\": 0.0, \"x2\": 2.0, \"z2\": 0.0 \}, \{ \"prefab\": \"coin\", \"x\": 1.0, \"z\": 1.0 \} ] \}");
+    let yard = fs_write_file("{dir}/yard.json", "\{ \"entities\": [ \{ \"prefab\": \"instance\", \"name\": \"inner\", \"source\": \"{dir}/tower.json\", \"x\": 1.0 \} ] \}");
+    let loop_a = fs_write_file("{dir}/a.json", "\{ \"entities\": [ \{ \"prefab\": \"instance\", \"source\": \"{dir}/b.json\" \} ] \}");
+    let loop_b = fs_write_file("{dir}/b.json", "\{ \"entities\": [ \{ \"prefab\": \"instance\", \"source\": \"{dir}/a.json\" \} ] \}");
+    let scene_text = "\{ \"name\": \"s\", \"entities\": [ \{ \"prefab\": \"player\", \"x\": 1.0 \}, \{ \"prefab\": \"instance\", \"name\": \"left\", \"source\": \"{dir}/tower.json\", \"x\": 5.0, \"y\": 1.0, \"z\": 3.0, \"overrides\": \{ \"top\": \{ \"half_y\": 3.0 \}, \"#3\": \{ \"x\": 0.0 \} \} \} ] \}";
+    match scene_parse_raw(scene_text) {
+        Ok { value: raw } => {
+            check("a raw scene keeps its instance as one entry ({raw.entities.length()})", raw.entities.length() == 2 && raw.entities.get(1).prefab == "instance");
+            match scene_expand(&raw, "") {
+                Ok { value: flat } => {
+                    check("an instance becomes what its prefab holds ({flat.entities.length()} entries)", flat.entities.length() == 5);
+                    let base = flat.entities.get(1);
+                    let top = flat.entities.get(2);
+                    check("moved by x, y and z", scene_num(&base, "x", -1.0f) == 5.0f && scene_num(&base, "z", -1.0f) == 3.0f && scene_num(&base, "y", -1.0f) == 1.0f && scene_num(&top, "y", -1.0f) == 3.0f);
+                    check("with a hazard's two ends moved and the entries marked with where they came from", scene_num(&flat.entities.get(3), "x1", -1.0f) == 5.0f && scene_num(&flat.entities.get(3), "x2", -1.0f) == 7.0f && scene_str(&base, "from", "") == "left");
+                    check("an override by name changes that entry", scene_num(&top, "half_y", 0.0f) == 3.0f && scene_num(&base, "half_y", 9.0f) == 9.0f);
+                    check("and one by place (#3, the coin) changes its x before the move", scene_num(&flat.entities.get(4), "x", -1.0f) == 5.0f && scene_num(&flat.entities.get(4), "z", -1.0f) == 4.0f);
+                    check("the entries outside the instance are left alone", flat.entities.get(0).prefab == "player" && scene_num(&flat.entities.get(0), "x", 0.0f) == 1.0f);
+                }
+                Err { error } => { check("the scene expands ({error})", false); }
+            }
+            let one = scene_expand_one(&raw.entities.get(1), "");
+            match one {
+                Ok { value: parts } => { check("one instance on its own gives its entries ({parts.length()})", parts.length() == 4); }
+                Err { error } => { check("one instance expands ({error})", false); }
+            }
+        }
+        Err { error } => { check("the scene parses ({error})", false); }
+    }
+    // an instance in a prefab, in an instance
+    match scene_parse("\{ \"entities\": [ \{ \"prefab\": \"instance\", \"source\": \"{dir}/yard.json\", \"x\": 10.0 \} ] \}") {
+        Ok { value: nested } => { check("prefabs inside prefabs add their moves ({nested.entities.length()} entries)", nested.entities.length() == 4 && scene_num(&nested.entities.get(0), "x", -1.0f) == 11.0f); }
+        Err { error } => { check("the nested scene parses ({error})", false); }
+    }
+    match scene_parse("\{ \"entities\": [ \{ \"prefab\": \"instance\", \"source\": \"{dir}/a.json\" \} ] \}") {
+        Ok { value: looped } => { check("a prefab that holds itself is refused", false); }
+        Err { error } => { check("a prefab that holds itself is refused: {error}", str_index_of_from(error, "holds itself", 0) >= 0); }
+    }
+    match scene_parse("\{ \"entities\": [ \{ \"prefab\": \"instance\", \"source\": \"{dir}/none.json\" \} ] \}") {
+        Ok { value: missing } => { check("a prefab that is missing is refused", false); }
+        Err { error } => { check("a prefab that is missing is refused: {error}", str_index_of_from(error, "none.json", 0) >= 0); }
+    }
+    match scene_parse("\{ \"entities\": [ \{ \"prefab\": \"instance\" \} ] \}") {
+        Ok { value: nothing } => { check("an instance with no source is refused", false); }
+        Err { error } => { check("an instance with no source is refused: {error}", str_index_of_from(error, "source", 0) >= 0); }
+    }
+    // the cache keeps what was read until asked to forget it
+    let cached_one = "\{ \"prefab\": \"instance\", \"source\": \"{dir}/tower.json\", \"x\": 2.0 \}";
+    scene_cache(true);
+    match scene_parse_raw("\{ \"entities\": [ " + cached_one + " ] \}") {
+        Ok { value: raw } => {
+            let first = scene_expand_one(&raw.entities.get(0), "");
+            let changed = fs_write_file("{dir}/tower.json", "\{ \"entities\": [ \{ \"prefab\": \"coin\", \"x\": 0.0 \} ] \}");
+            let second = scene_expand_one(&raw.entities.get(0), "");
+            scene_cache(true);
+            let third = scene_expand_one(&raw.entities.get(0), "");
+            match first {
+                Ok { value: a } => {
+                    match second {
+                        Ok { value: b } => {
+                            match third {
+                                Ok { value: c } => { check("a cached prefab is not read again until the cache is cleared ({a.length()}, {b.length()}, {c.length()})", a.length() == 4 && b.length() == 4 && c.length() == 1); }
+                                Err { error } => { check("the third expand ({error})", false); }
+                            }
+                        }
+                        Err { error } => { check("the second expand ({error})", false); }
+                    }
+                }
+                Err { error } => { check("the first expand ({error})", false); }
+            }
+        }
+        Err { error } => { check("the cached scene parses ({error})", false); }
+    }
+    scene_cache(false);
+}
