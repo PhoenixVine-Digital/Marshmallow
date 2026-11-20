@@ -1,0 +1,13 @@
+{
+  "name": "animated",
+  "entities": [
+    { "prefab": "wall", "name": "floor", "x": 0.0, "y": -1.0, "z": 0.0, "half_x": 14.0, "half_y": 0.5, "half_z": 14.0 },
+    { "prefab": "player", "x": 0.0, "y": 1.5, "z": 0.0 },
+    { "prefab": "wall", "name": "lift", "x": 0.0, "y": -0.2, "z": 0.0, "half_x": 1.6, "half_y": 0.3, "half_z": 1.6 },
+    { "prefab": "wall", "name": "slider", "x": 5.0, "y": 0.0, "z": -4.0, "half_x": 1.0, "half_y": 0.8, "half_z": 1.0 },
+    { "prefab": "animator", "name": "lift up and down", "target": "lift", "length": 6.0, "mode": "pingpong", "tracks": { "y": [ { "t": 0.0, "v": -0.2 }, { "t": 6.0, "v": 3.0, "ease": "smooth" } ] } },
+    { "prefab": "animator", "name": "slide", "target": "slider", "length": 4.0, "mode": "pingpong", "tracks": { "x": [ { "t": 0.0, "v": 5.0 }, { "t": 4.0, "v": -5.0, "ease": "smooth" } ] } },
+    { "prefab": "coin", "x": -4.0, "y": 0.0, "z": 3.0 },
+    { "prefab": "goal", "x": 8.0, "z": 3.0, "half_x": 1.5, "half_z": 1.5 }
+  ]
+}

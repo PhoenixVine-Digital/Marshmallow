@@ -71,6 +71,24 @@ extern class WallTime = "java.time.LocalTime" {
 component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 // A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
 component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
+// Where the animators of the level (see the `scene` module) put each wall this step: 7 numbers for the wall with id n, from n * 7 -- 1 if an animator has a say (then
+// x, y, z and the half sizes), else 0. Empty when the level has no animators.
+resource WallPose { poses: Vec<Float> }
+// A wall takes the place its animators give it, before it is put in the collision grid.
+@run_if(sim_phase)
+system WallAnimate {
+    fn run(w: &mut Wall, pose: &WallPose) {
+        let o = w.id * 7;
+        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            w.x = pose.poses.get(o + 1);
+            w.y = pose.poses.get(o + 2);
+            w.z = pose.poses.get(o + 3);
+            w.hx = pose.poses.get(o + 4);
+            w.hy = pose.poses.get(o + 5);
+            w.hz = pose.poses.get(o + 6);
+        }
+    }
+}
 // A falling, bouncing box (`crate` in the scene file): a physics `Body` plus where it was one step ago, for drawing between steps. Crates are
 // pushed around by the floor, the walls, the orbiters, the player and each other.
 component Crate { id: Int, body: Body, px: Float, py: Float, pz: Float }
@@ -199,6 +217,7 @@ system OrbiterBox {
     }
 }
 
+@after(WallAnimate)
 @run_if(sim_phase)
 system WallBox {
     fn run(w: &Wall, c: &mut Colliders) {
@@ -689,6 +708,38 @@ pub struct LevelInfo {
     player_id: Int,
     // the `emitter` entries of the scene: sources of particles (see `particles`), made into `Emitter`s by `make_emitters`
     emitters: Vec<SceneEntity>,
+    // for animators: the scene as it was written (instances and animators in it), the place in the loaded entries of the wall with each id (-1 for an id that is
+    // no wall) and whether the scene has any animator
+    raw: Vec<SceneEntity>,
+    wall_entry: Vec<Int>,
+    animated: Bool,
+}
+
+// The poses of the walls (see `WallPose`) `clock` seconds into the level: the scene is animated as written, then flattened the way loading does, and each wall takes the
+// numbers of its entry.
+fn pose_update(info: &LevelInfo, clock: Float) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    let moved = Scene { name: "", entities: scene_animated(&info.raw, clock) };
+    match scene_expand(&moved, "") {
+        Ok { value: flat } => {
+            var id = 0;
+            while id < info.wall_entry.length() {
+                let at = info.wall_entry.get(id);
+                if at >= 0 && at < flat.entities.length() {
+                    let e = flat.entities.get(at);
+                    out.push(1.0f);
+                    out.push(scene_num(&e, "x", 0.0f)); out.push(scene_num(&e, "y", 0.0f)); out.push(scene_num(&e, "z", 0.0f));
+                    out.push(scene_num(&e, "half_x", 0.5f)); out.push(scene_num(&e, "half_y", 0.5f)); out.push(scene_num(&e, "half_z", 0.5f));
+                } else {
+                    var k = 0;
+                    while k < 7 { out.push(0.0f); k = k + 1; }
+                }
+                id = id + 1;
+            }
+        }
+        Err { error: problem } => {}
+    }
+    return out;
 }
 
 // One `Emitter` for each emitter entry of the level, with the settings the entry gives.
@@ -1015,6 +1066,22 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     var crate_first = 0;
     var crate_end = 0;
     var emitter_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var wall_entry = Vec<Int> { data: [], len: 0 };
+    var raw_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var any_animator = false;
+    var raw_loaded = scene_load_raw(path);
+    if LEVEL_TEXT != "" { raw_loaded = scene_parse_raw(LEVEL_TEXT); }
+    match raw_loaded {
+        Ok { value: raw_scene } => {
+            var ri = 0;
+            while ri < raw_scene.entities.length() {
+                raw_entries.push(raw_scene.entities.get(ri));
+                if raw_scene.entities.get(ri).prefab == "animator" { any_animator = true; }
+                ri = ri + 1;
+            }
+        }
+        Err { error: raw_error } => {}
+    }
     var loaded = scene_load(path);
     if LEVEL_TEXT != "" { loaded = scene_parse(LEVEL_TEXT); }
     match loaded {
@@ -1028,6 +1095,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("hazard");
             known.push("terrain");
             known.push("emitter");
+            known.push("animator");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -1061,6 +1129,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                         oi = oi + 1;
                     }
                 } else if e.prefab == "wall" {
+                    while wall_entry.length() <= next_id { wall_entry.push(-1); }
+                    wall_entry.set(next_id, si);
                     world.spawn(
                         Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
@@ -1135,13 +1205,14 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
         }
         Err { error } => { print("scene error: {error}"); }
     }
-    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries };
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, raw: raw_entries, wall_entry: wall_entry, animated: any_animator };
 }
 
 // The resources the systems read, pointing at this level's ids.
 fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInfo) {
     world.set_resource(Colliders { grid: grid, crate_first: info.crate_first, crate_end: info.crate_end, player_id: info.player_id });
     world.set_resource(Game { state: state });
+    world.set_resource(WallPose { poses: Vec<Float> { data: [], len: 0 } });
 }
 
 // ---- key bindings ----
@@ -1568,6 +1639,8 @@ fn main() {
     bind_level(&mut world, &grid, &game_state, &level_info);
     let particle_dot = sprite_dot_texture(32);
     var level_emitters = make_emitters(&level_info);
+    // the seconds of simulated time since the level began, for its animators
+    var anim_clock = 0.0f;
     let coin_instances = InstanceBuffer::new(1024);
 
 
@@ -2169,6 +2242,7 @@ fn main() {
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
             level_emitters = make_emitters(&level_info);
+            anim_clock = 0.0f;
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
             eng.mixer.stop_voice(music_voice);
             music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
@@ -2198,6 +2272,10 @@ fn main() {
         var step_no = 0;
         while step_no < steps_to_run {
             grid.clear();
+            if level_info.animated {
+                world.set_resource(WallPose { poses: pose_update(&level_info, anim_clock) });
+                anim_clock = anim_clock + sim_dt();
+            }
             world.run_all();
             if !game_state.won { game_state.elapsed = game_state.elapsed + sim_dt(); }
             if game_state.cooldown > 0.0f { game_state.cooldown = game_state.cooldown - sim_dt(); }

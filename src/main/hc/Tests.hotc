@@ -1318,6 +1318,7 @@ pub fn run_tests() {
     tests_walker();
     tests_prefabs();
     tests_scene_animation();
+    tests_game_poses();
     print("tests: saves and settings");
     tests_save();
     tests_settings();

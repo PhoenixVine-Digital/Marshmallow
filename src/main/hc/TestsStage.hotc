@@ -465,3 +465,24 @@ fn tests_scene_animation() {
         Err { error } => { check("the groups parse ({error})", false); }
     }
 }
+
+fn tests_game_poses() {
+    let text = "\{ \"entities\": [ \{ \"prefab\": \"wall\", \"name\": \"floor\", \"y\": -1.0, \"half_x\": 9.0 \}, \{ \"prefab\": \"coin\", \"x\": 1.0 \}, \{ \"prefab\": \"wall\", \"name\": \"lift\", \"x\": 2.0, \"y\": 0.0, \"half_y\": 1.0 \}, \{ \"prefab\": \"animator\", \"target\": \"lift\", \"length\": 4.0, \"tracks\": \{ \"y\": [ \{ \"t\": 0.0, \"v\": 0.0 \}, \{ \"t\": 4.0, \"v\": 3.0 \} ], \"half_x\": [ \{ \"t\": 0.0, \"v\": 1.0 \} ] \} \} ] \}";
+    match scene_parse_raw(text) {
+        Ok { value: raw } => {
+            // the loaded entries are the raw ones here (no instances): the floor is entry 0 and the lift entry 2, with ids 0 and 2 as the coin takes id 1
+            var wall_entry = Vec<Int> { data: [], len: 0 };
+            wall_entry.push(0); wall_entry.push(-1); wall_entry.push(2);
+            let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, raw: raw.entities, wall_entry: wall_entry, animated: true };
+            let at_two = pose_update(&info, 2.0f);
+            check("a pose is 7 numbers for every id ({at_two.length()})", at_two.length() == 21);
+            check("a wall an animator names is where its tracks put it ({at_two.get(14)} high)", at_two.get(14) == 1.0f && anim_near(at_two.get(16), 1.5f) && anim_near(at_two.get(15), 2.0f) && anim_near(at_two.get(18), 1.0f) && anim_near(at_two.get(19), 1.0f));
+            check("any other wall keeps its own numbers ({at_two.get(2)})", at_two.get(0) == 1.0f && anim_near(at_two.get(2), -1.0f) && anim_near(at_two.get(4), 9.0f));
+            check("an id that is no wall has no say", at_two.get(7) == 0.0f && at_two.get(8) == 0.0f);
+            let at_start = pose_update(&info, 0.0f);
+            let at_loop = pose_update(&info, 6.0f);
+            check("at the start it is where it was written, and after a loop it is where it was ({at_start.get(16)}, {at_loop.get(16)})", anim_near(at_start.get(16), 0.0f) && anim_near(at_loop.get(16), 1.5f));
+        }
+        Err { error } => { check("the animated level parses ({error})", false); }
+    }
+}
