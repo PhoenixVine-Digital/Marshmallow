@@ -471,9 +471,9 @@ fn tests_game_poses() {
     match scene_parse_raw(text) {
         Ok { value: raw } => {
             // the loaded entries are the raw ones here (no instances): the floor is entry 0 and the lift entry 2, with ids 0 and 2 as the coin takes id 1
-            var wall_entry = Vec<Int> { data: [], len: 0 };
-            wall_entry.push(0); wall_entry.push(-1); wall_entry.push(2);
-            let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, raw: raw.entities, wall_entry: wall_entry, animated: true };
+            var pose_entry = Vec<Int> { data: [], len: 0 };
+            pose_entry.push(0); pose_entry.push(-1); pose_entry.push(2);
+            let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, raw: raw.entities, pose_entry: pose_entry, animated: true };
             let at_two = pose_update(&info, 2.0f);
             check("a pose is 7 numbers for every id ({at_two.length()})", at_two.length() == 21);
             check("a wall an animator names is where its tracks put it ({at_two.get(14)} high)", at_two.get(14) == 1.0f && anim_near(at_two.get(16), 1.5f) && anim_near(at_two.get(15), 2.0f) && anim_near(at_two.get(18), 1.0f) && anim_near(at_two.get(19), 1.0f));
@@ -485,4 +485,19 @@ fn tests_game_poses() {
         }
         Err { error } => { check("the animated level parses ({error})", false); }
     }
+}
+
+fn tests_game_motion() {
+    var before = Vec<Float> { data: [], len: 0 };
+    var now = Vec<Float> { data: [], len: 0 };
+    // two ids: the first moved from (1, 5, 2) to (3, 5, 1), the second has no entry in the earlier poses
+    before.push(1.0f); before.push(1.0f); before.push(5.0f); before.push(2.0f); before.push(0.5f); before.push(0.5f); before.push(0.5f);
+    now.push(1.0f); now.push(3.0f); now.push(5.0f); now.push(1.0f); now.push(0.5f); now.push(0.5f); now.push(0.5f);
+    now.push(1.0f); now.push(9.0f); now.push(9.0f); now.push(9.0f); now.push(0.5f); now.push(0.5f); now.push(0.5f);
+    let moved = pose_motion(&before, &now);
+    check("two numbers for each id ({moved.length()})", moved.length() == 4);
+    check("an id that moved sideways says how far", anim_near(moved.get(0), 2.0f) && anim_near(moved.get(1), -1.0f));
+    check("one with no earlier pose has not moved", moved.get(2) == 0.0f && moved.get(3) == 0.0f);
+    var nothing = Vec<Float> { data: [], len: 0 };
+    check("with no earlier poses nothing has", pose_motion(&nothing, &now).get(0) == 0.0f);
 }

@@ -71,9 +71,38 @@ extern class WallTime = "java.time.LocalTime" {
 component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
 // A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
 component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
-// Where the animators of the level (see the `scene` module) put each wall this step: 7 numbers for the wall with id n, from n * 7 -- 1 if an animator has a say (then
-// x, y, z and the half sizes), else 0. Empty when the level has no animators.
+// Where the animators of the level (see the `scene` module) put each wall, coin and goal this step: 7 numbers for the one with id n, from n * 7 -- 1 if it has an entry
+// (then the numbers of the entry: x, y, z and the half sizes), else 0. Empty when the level has no animators.
 resource WallPose { poses: Vec<Float> }
+// How far each of them moved sideways since the step before: 2 numbers for id n, from n * 2 (x, then z). The player standing on a wall is carried along with it.
+resource WallMotion { moves: Vec<Float> }
+
+// A coin and the goal go where their animators put them, before anything is tested against them.
+@run_if(sim_phase)
+system CoinAnimate {
+    fn run(coin: &mut Coin, pose: &WallPose) {
+        let o = coin.id * 7;
+        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            coin.x = pose.poses.get(o + 1);
+            coin.y = pose.poses.get(o + 2);
+            coin.z = pose.poses.get(o + 3);
+        }
+    }
+}
+
+@run_if(sim_phase)
+system GoalAnimate {
+    fn run(goal: &mut Goal, pose: &WallPose) {
+        let o = goal.id * 7;
+        if o + 6 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            goal.x = pose.poses.get(o + 1);
+            goal.y = pose.poses.get(o + 2);
+            goal.z = pose.poses.get(o + 3);
+            goal.hx = pose.poses.get(o + 4);
+            goal.hz = pose.poses.get(o + 6);
+        }
+    }
+}
 // A wall takes the place its animators give it, before it is put in the collision grid.
 @run_if(sim_phase)
 system WallAnimate {
@@ -133,7 +162,7 @@ component Coin { id: Int, x: Float, y: Float, z: Float, taken: Bool, phase: Floa
 // second along its sine swing. Touching it knocks the player back (and off an edge, if there is one). `t` is its own clock, `px/pz` where it was a step ago.
 component Hazard { id: Int, x1: Float, z1: Float, x2: Float, z2: Float, y: Float, hx: Float, hy: Float, hz: Float, speed: Float, t: Float, x: Float, z: Float, px: Float, pz: Float }
 // The finish pad (`goal`): reaching it with every coin collected wins.
-component Goal { x: Float, y: Float, z: Float, hx: Float, hz: Float }
+component Goal { id: Int, x: Float, y: Float, z: Float, hx: Float, hz: Float }
 // Coins are drawn in their own instanced call (gold), so they have their own instance buffer.
 resource CoinBatch { instances: InstanceBuffer }
 
@@ -287,7 +316,7 @@ system CrateBox {
 @after(OrbiterBox, WallBox, HazardBox)
 @run_if(sim_phase)
 system PlayerMove {
-    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr, vox: &Vox) {
+    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr, vox: &Vox, m: &WallMotion) {
         p.px = p.body.x;
         p.py = p.body.y;
         p.pz = p.body.z;
@@ -381,6 +410,23 @@ system PlayerMove {
         let fall_speed = p.body.vy;
         p.body.integrate(-18.0f, sim_dt());
 
+        // standing on a wall that moves sideways carries the player along with it (looked for under the feet, in what the grid holds this step)
+        if was_grounded && m.moves.length() > 0 {
+            let foot = aabb_from_center(p.body.x, p.body.y - 0.55f, p.body.z, 0.45f, 0.1f, 0.45f);
+            var under = Vec<Int> { data: [], len: 0 };
+            c.grid.query(&foot, &mut under);
+            var u = 0;
+            var carried = false;
+            while u < under.length() && !carried {
+                let under_id = under.get(u);
+                if under_id * 2 + 1 < m.moves.length() && (m.moves.get(under_id * 2) != 0.0f || m.moves.get(under_id * 2 + 1) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
+                    p.body.x = p.body.x + m.moves.get(under_id * 2);
+                    p.body.z = p.body.z + m.moves.get(under_id * 2 + 1);
+                    carried = true;
+                }
+                u = u + 1;
+            }
+        }
         let mine = p.body.aabb();
         var near = Vec<Int> { data: [], len: 0 };
         c.grid.query(&mine, &mut near);
@@ -528,7 +574,7 @@ system CrateCollect {
 }
 
 // Touching a coin collects it (the player's box is in the grid by now): the score goes up and `main()` plays the beep. `restart` puts every coin back.
-@after(PlayerBox)
+@after(PlayerBox, CoinAnimate)
 @run_if(sim_phase)
 system CoinPickup {
     fn run(coin: &mut Coin, c: &mut Colliders, g: &mut Game) {
@@ -548,7 +594,7 @@ system CoinPickup {
 }
 
 // Standing on the finish pad with every coin collected wins; standing on it too early just sets `at_goal` so the HUD can say what is missing.
-@after(CoinPickup)
+@after(CoinPickup, GoalAnimate)
 @run_if(sim_phase)
 system GoalCheck {
     fn run(goal: &Goal, c: &mut Colliders, g: &mut Game) {
@@ -711,8 +757,26 @@ pub struct LevelInfo {
     // for animators: the scene as it was written (instances and animators in it), the place in the loaded entries of the wall with each id (-1 for an id that is
     // no wall) and whether the scene has any animator
     raw: Vec<SceneEntity>,
-    wall_entry: Vec<Int>,
+    pose_entry: Vec<Int>,
     animated: Bool,
+}
+
+// How far each id moved sideways between two sets of poses (see `WallMotion`); nothing when there is no earlier set.
+fn pose_motion(before: &Vec<Float>, now: &Vec<Float>) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var id = 0;
+    while id * 7 + 6 < now.length() {
+        let o = id * 7;
+        if o + 6 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f {
+            out.push(now.get(o + 1) - before.get(o + 1));
+            out.push(now.get(o + 3) - before.get(o + 3));
+        } else {
+            out.push(0.0f);
+            out.push(0.0f);
+        }
+        id = id + 1;
+    }
+    return out;
 }
 
 // The poses of the walls (see `WallPose`) `clock` seconds into the level: the scene is animated as written, then flattened the way loading does, and each wall takes the
@@ -723,8 +787,8 @@ fn pose_update(info: &LevelInfo, clock: Float) -> Vec<Float> {
     match scene_expand(&moved, "") {
         Ok { value: flat } => {
             var id = 0;
-            while id < info.wall_entry.length() {
-                let at = info.wall_entry.get(id);
+            while id < info.pose_entry.length() {
+                let at = info.pose_entry.get(id);
                 if at >= 0 && at < flat.entities.length() {
                     let e = flat.entities.get(at);
                     out.push(1.0f);
@@ -1066,7 +1130,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     var crate_first = 0;
     var crate_end = 0;
     var emitter_entries = Vec<SceneEntity> { data: [], len: 0 };
-    var wall_entry = Vec<Int> { data: [], len: 0 };
+    var pose_entry = Vec<Int> { data: [], len: 0 };
     var raw_entries = Vec<SceneEntity> { data: [], len: 0 };
     var any_animator = false;
     var raw_loaded = scene_load_raw(path);
@@ -1129,8 +1193,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                         oi = oi + 1;
                     }
                 } else if e.prefab == "wall" {
-                    while wall_entry.length() <= next_id { wall_entry.push(-1); }
-                    wall_entry.set(next_id, si);
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
                     world.spawn(
                         Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
@@ -1139,6 +1203,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                 } else if e.prefab == "coin" {
                     let coin_x = scene_num(&e, "x", 0.0f);
                     let coin_z = scene_num(&e, "z", 0.0f);
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
                     world.spawn(
                         Coin { id: next_id, x: coin_x, y: scene_num(&e, "y", 0.0f), z: coin_z, taken: false, phase: (next_id as Float) * 0.7f },
                     );
@@ -1158,10 +1224,13 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                     );
                     next_id = next_id + 1;
                 } else if e.prefab == "goal" {
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
                     world.spawn(
-                        Goal { x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", -0.5f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
+                        Goal { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", -0.5f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
                         Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
                     );
+                    next_id = next_id + 1;
                 } else if e.prefab == "player" {
                     let px = scene_num(&e, "x", 4.0f);
                     let pz = scene_num(&e, "z", 0.0f);
@@ -1205,7 +1274,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
         }
         Err { error } => { print("scene error: {error}"); }
     }
-    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, raw: raw_entries, wall_entry: wall_entry, animated: any_animator };
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, raw: raw_entries, pose_entry: pose_entry, animated: any_animator };
 }
 
 // The resources the systems read, pointing at this level's ids.
@@ -1213,6 +1282,7 @@ fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInf
     world.set_resource(Colliders { grid: grid, crate_first: info.crate_first, crate_end: info.crate_end, player_id: info.player_id });
     world.set_resource(Game { state: state });
     world.set_resource(WallPose { poses: Vec<Float> { data: [], len: 0 } });
+    world.set_resource(WallMotion { moves: Vec<Float> { data: [], len: 0 } });
 }
 
 // ---- key bindings ----
@@ -1641,6 +1711,7 @@ fn main() {
     var level_emitters = make_emitters(&level_info);
     // the seconds of simulated time since the level began, for its animators
     var anim_clock = 0.0f;
+    var prev_poses = Vec<Float> { data: [], len: 0 };
     let coin_instances = InstanceBuffer::new(1024);
 
 
@@ -2243,6 +2314,7 @@ fn main() {
             bind_level(&mut world, &grid, &game_state, &level_info);
             level_emitters = make_emitters(&level_info);
             anim_clock = 0.0f;
+            prev_poses = Vec<Float> { data: [], len: 0 };
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
             eng.mixer.stop_voice(music_voice);
             music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
@@ -2273,7 +2345,12 @@ fn main() {
         while step_no < steps_to_run {
             grid.clear();
             if level_info.animated {
-                world.set_resource(WallPose { poses: pose_update(&level_info, anim_clock) });
+                let poses = pose_update(&level_info, anim_clock);
+                world.set_resource(WallMotion { moves: pose_motion(&prev_poses, &poses) });
+                prev_poses = Vec<Float> { data: [], len: 0 };
+                var pc = 0;
+                while pc < poses.length() { prev_poses.push(poses.get(pc)); pc = pc + 1; }
+                world.set_resource(WallPose { poses: poses });
                 anim_clock = anim_clock + sim_dt();
             }
             world.run_all();

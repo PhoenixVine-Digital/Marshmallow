@@ -1319,6 +1319,7 @@ pub fn run_tests() {
     tests_prefabs();
     tests_scene_animation();
     tests_game_poses();
+    tests_game_motion();
     print("tests: saves and settings");
     tests_save();
     tests_settings();

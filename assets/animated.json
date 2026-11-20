@@ -7,7 +7,9 @@
     { "prefab": "wall", "name": "slider", "x": 5.0, "y": 0.0, "z": -4.0, "half_x": 1.0, "half_y": 0.8, "half_z": 1.0 },
     { "prefab": "animator", "name": "lift up and down", "target": "lift", "length": 6.0, "mode": "pingpong", "tracks": { "y": [ { "t": 0.0, "v": -0.2 }, { "t": 6.0, "v": 3.0, "ease": "smooth" } ] } },
     { "prefab": "animator", "name": "slide", "target": "slider", "length": 4.0, "mode": "pingpong", "tracks": { "x": [ { "t": 0.0, "v": 5.0 }, { "t": 4.0, "v": -5.0, "ease": "smooth" } ] } },
-    { "prefab": "coin", "x": -4.0, "y": 0.0, "z": 3.0 },
-    { "prefab": "goal", "x": 8.0, "z": 3.0, "half_x": 1.5, "half_z": 1.5 }
+    { "prefab": "coin", "name": "drifter", "x": -4.0, "y": 0.0, "z": 3.0 },
+    { "prefab": "animator", "name": "drift", "target": "drifter", "length": 5.0, "mode": "pingpong", "tracks": { "x": [ { "t": 0.0, "v": -4.0 }, { "t": 5.0, "v": 4.0, "ease": "smooth" } ] } },
+    { "prefab": "goal", "name": "pad", "x": 8.0, "z": 3.0, "half_x": 1.5, "half_z": 1.5 },
+    { "prefab": "animator", "name": "pad swings", "target": "pad", "length": 8.0, "mode": "pingpong", "tracks": { "z": [ { "t": 0.0, "v": 3.0 }, { "t": 8.0, "v": -6.0, "ease": "smooth" } ] } }
   ]
 }
