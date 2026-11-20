@@ -359,3 +359,62 @@ fn tests_shadow_sky(eng: &mut Engine) {
     check("and the horizon is nearly white", horizon.get(0) > 200.0f && horizon.get(1) > 200.0f && horizon.get(2) > 200.0f);
     check("below the horizon is the ground colour ({low.get(0)}, {low.get(1)}, {low.get(2)})", low.get(0) < 40.0f && low.get(1) > 90.0f && low.get(1) < 160.0f && low.get(2) < 40.0f);
 }
+
+// An emitter with long-lived particles and no stream, for counting what it makes.
+fn emitter_for_test() -> Emitter {
+    var em = Emitter::new(2000);
+    em.set("life_min", 10.0f);
+    em.set("life_max", 10.0f);
+    em.set("rate", 0.0f);
+    return em;
+}
+
+fn tests_emitter() {
+    var steady = emitter_for_test();
+    steady.set("rate", 60.0f);
+    var n = 0;
+    while n < 60 { steady.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f); n = n + 1; }
+    check("a steady emitter makes its rate in a second ({steady.count()} of 60)", steady.count() >= 59 && steady.count() <= 60);
+    var slow = emitter_for_test();
+    slow.set("rate", 5.0f);
+    n = 0;
+    while n < 120 { slow.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f); n = n + 1; }
+    check("a rate that is not a whole number a step still comes out right over time ({slow.count()} of 10)", slow.count() >= 9 && slow.count() <= 10);
+    var once = emitter_for_test();
+    once.set("burst", 25.0f);
+    n = 0;
+    while n < 30 { once.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f); n = n + 1; }
+    check("a burst comes once when it starts ({once.count()})", once.count() == 25);
+    once.restart();
+    once.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f);
+    check("and again after a restart ({once.count()})", once.count() == 25);
+    var again = emitter_for_test();
+    again.set("burst", 10.0f);
+    again.set("burst_every", 0.5f);
+    n = 0;
+    while n < 70 { again.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f); n = n + 1; }
+    check("a burst every half second ({again.count()} after a second and a bit)", again.count() == 30);
+    var brief = emitter_for_test();
+    brief.set("life_min", 0.2f);
+    brief.set("life_max", 0.2f);
+    brief.set("burst", 5.0f);
+    n = 0;
+    while n < 30 { brief.step(1.0f / 60.0f, 0.0f, 0.0f, 0.0f); n = n + 1; }
+    check("particles die when their time is up ({brief.count()})", brief.count() == 0);
+    check("a setting is set and read by name", steady.set("spread", 0.9f) && steady.get("spread") == 0.9f && steady.get("rate") == 60.0f);
+    check("a name that is no setting changes nothing", !steady.set("colour", 1.0f) && steady.get("colour") == 0.0f);
+    check("every key has a default and the emitter starts with it", emitter_keys().length() == 25 && Emitter::new(1).get("size0") == emitter_default("size0") && emitter_default("gravity") == -1.5f);
+    // the particles go the way they are thrown and are pulled by gravity
+    var up = emitter_for_test();
+    up.set("burst", 1.0f);
+    up.set("spread", 0.0f);
+    up.set("radius", 0.0f);
+    up.set("dir_y", 1.0f);
+    up.set("speed_min", 4.0f);
+    up.set("speed_max", 4.0f);
+    up.set("gravity", 0.0f);
+    up.set("drag", 0.0f);
+    n = 0;
+    while n < 60 { up.step(1.0f / 60.0f, 1.0f, 2.0f, 3.0f); n = n + 1; }
+    check("a particle thrown straight up from (1, 2, 3) is a second later 4 units higher ({up.sys.data[1]})", abs_walk(up.sys.data[0] - 1.0f) < 0.01f && abs_walk(up.sys.data[1] - 6.0f) < 0.1f && abs_walk(up.sys.data[2] - 3.0f) < 0.01f);
+}

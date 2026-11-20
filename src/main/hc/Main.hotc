@@ -14,6 +14,8 @@ use noise;
 use terrain;
 use voxel;
 use ui;
+use sprite;
+use particles;
 
 extern class JProcessMm = "java.lang.Process" {}
 extern class JRuntimeMm = "java.lang.Runtime" {
@@ -685,6 +687,27 @@ pub struct LevelInfo {
     crate_first: Int,
     crate_end: Int,
     player_id: Int,
+    // the `emitter` entries of the scene: sources of particles (see `particles`), made into `Emitter`s by `make_emitters`
+    emitters: Vec<SceneEntity>,
+}
+
+// One `Emitter` for each emitter entry of the level, with the settings the entry gives.
+fn make_emitters(info: &LevelInfo) -> Vec<Emitter> {
+    var out = Vec<Emitter> { data: [], len: 0 };
+    let setting_names = emitter_keys();
+    var i = 0;
+    while i < info.emitters.length() {
+        var em = Emitter::new(1500);
+        let spec = info.emitters.get(i);
+        var k = 0;
+        while k < setting_names.length() {
+            em.set(setting_names.get(k), scene_num(&spec, setting_names.get(k), emitter_default(setting_names.get(k))));
+            k = k + 1;
+        }
+        out.push(em);
+        i = i + 1;
+    }
+    return out;
 }
 
 // Fills the (empty) world from a scene file and resets the game state for it: coin count, score, timer. `count_override` (above 0) replaces the first
@@ -991,6 +1014,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     var player_id = -1;
     var crate_first = 0;
     var crate_end = 0;
+    var emitter_entries = Vec<SceneEntity> { data: [], len: 0 };
     var loaded = scene_load(path);
     if LEVEL_TEXT != "" { loaded = scene_parse(LEVEL_TEXT); }
     match loaded {
@@ -1003,12 +1027,15 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("goal");
             known.push("hazard");
             known.push("terrain");
+            known.push("emitter");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
             while si < value.entities.length() {
                 let e = value.entities.get(si);
-                if e.prefab == "orbiter" {
+                if e.prefab == "emitter" {
+                    emitter_entries.push(e);
+                } else if e.prefab == "orbiter" {
                     var count = scene_int(&e, "count", 5);
                     var per_ring = scene_int(&e, "per_ring", count);
                     if count_override > 0 && orbiter_entries == 0 {
@@ -1108,7 +1135,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
         }
         Err { error } => { print("scene error: {error}"); }
     }
-    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id };
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries };
 }
 
 // The resources the systems read, pointing at this level's ids.
@@ -1539,6 +1566,8 @@ fn main() {
     var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
     var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
     bind_level(&mut world, &grid, &game_state, &level_info);
+    let particle_dot = sprite_dot_texture(32);
+    var level_emitters = make_emitters(&level_info);
     let coin_instances = InstanceBuffer::new(1024);
 
 
@@ -2139,6 +2168,7 @@ fn main() {
             world.clear();
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
+            level_emitters = make_emitters(&level_info);
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
             eng.mixer.stop_voice(music_voice);
             music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
@@ -2251,6 +2281,16 @@ fn main() {
             cube.attach_instances(&instances, 3);
         }
         eng.stats.end("instanced draw");
+        // the particles of the level's emitters, over the solid world
+        var emitter_at = 0;
+        while emitter_at < level_emitters.length() {
+            var em = level_emitters.get(emitter_at);
+            let spec = level_info.emitters.get(emitter_at);
+            em.step(eng.dt, scene_num(&spec, "x", 0.0f), scene_num(&spec, "y", 1.0f), scene_num(&spec, "z", 0.0f));
+            em.draw(&view, &projection, &particle_dot);
+            level_emitters.set(emitter_at, em);
+            emitter_at = emitter_at + 1;
+        }
 
         // The HUD goes on last, over the 3D scene.
         eng.stats.begin("hud");
