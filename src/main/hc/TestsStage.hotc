@@ -473,7 +473,7 @@ fn tests_game_poses() {
             // the loaded entries are the raw ones here (no instances): the floor is entry 0, the lift entry 2 and the hazard entry 4, with ids 0, 2 and 3 as the coin takes id 1
             var pose_entry = Vec<Int> { data: [], len: 0 };
             pose_entry.push(0); pose_entry.push(-1); pose_entry.push(2); pose_entry.push(4);
-            let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, raw: raw.entities, pose_entry: pose_entry, animated: true };
+            let info = LevelInfo { crate_first: 0, crate_end: 0, player_id: -1, emitters: Vec<SceneEntity> { data: [], len: 0 }, props: Vec<SceneEntity> { data: [], len: 0 }, prop_models: Vec<Model> { data: [], len: 0 }, raw: raw.entities, pose_entry: pose_entry, animated: true };
             let at_two = pose_update(&info, 1.0f);
             check("a pose is 12 numbers for every id ({at_two.length()})", at_two.length() == 48);
             check("a wall an animator names is where its tracks put it ({at_two.get(26)} high)", at_two.get(24) == 1.0f && anim_near(at_two.get(26), 0.75f) && anim_near(at_two.get(25), 2.0f) && anim_near(at_two.get(28), 1.0f) && anim_near(at_two.get(29), 1.0f));

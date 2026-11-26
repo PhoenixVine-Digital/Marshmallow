@@ -16,6 +16,7 @@ use voxel;
 use ui;
 use sprite;
 use particles;
+use model;
 
 extern class JProcessMm = "java.lang.Process" {}
 extern class JRuntimeMm = "java.lang.Runtime" {
@@ -810,6 +811,9 @@ pub struct LevelInfo {
     player_id: Int,
     // the `emitter` entries of the scene: sources of particles (see `particles`), made into `Emitter`s by `make_emitters`
     emitters: Vec<SceneEntity>,
+    // the `model` entries of the scene (a model of the project's `assets` stood in the level, turned and tinted: not solid) and the models they show, one each
+    props: Vec<SceneEntity>,
+    prop_models: Vec<Model>,
     // for animators: the scene as it was written (instances and animators in it), the place in the loaded entries of the wall with each id (-1 for an id that is
     // no wall) and whether the scene has any animator
     raw: Vec<SceneEntity>,
@@ -1192,6 +1196,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
     var crate_first = 0;
     var crate_end = 0;
     var emitter_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var prop_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var prop_models = Vec<Model> { data: [], len: 0 };
     var pose_entry = Vec<Int> { data: [], len: 0 };
     var raw_entries = Vec<SceneEntity> { data: [], len: 0 };
     var any_animator = false;
@@ -1222,6 +1228,8 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("terrain");
             known.push("emitter");
             known.push("animator");
+            known.push("model");
+            known.push("light");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -1229,6 +1237,16 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
                 let e = value.entities.get(si);
                 if e.prefab == "emitter" {
                     emitter_entries.push(e);
+                } else if e.prefab == "model" {
+                    let prop_model = model_load(scene_str(&e, "model", ""));
+                    if prop_model.ok {
+                        prop_entries.push(e);
+                        prop_models.push(prop_model);
+                    } else {
+                        print("scene: the model '{scene_str(&e, "model", "")}' could not be read, skipped");
+                    }
+                } else if e.prefab == "light" {
+                    // (a light is for programs that light with point lights, like the editor's view; this game's own shader has the sun only)
                 } else if e.prefab == "orbiter" {
                     var count = scene_int(&e, "count", 5);
                     var per_ring = scene_int(&e, "per_ring", count);
@@ -1340,7 +1358,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
         }
         Err { error } => { print("scene error: {error}"); }
     }
-    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, raw: raw_entries, pose_entry: pose_entry, animated: any_animator };
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, props: prop_entries, prop_models: prop_models, raw: raw_entries, pose_entry: pose_entry, animated: any_animator };
 }
 
 // The resources the systems read, pointing at this level's ids.
@@ -2510,6 +2528,26 @@ fn main() {
             cube.attach_instances(&instances, 3);
         }
         eng.stats.end("instanced draw");
+        // the models stood in the level
+        if level_info.props.length() > 0 {
+            cube_shader.use_program();
+            cube_shader.set_vec3("uLightDir", &light_dir);
+            cube_shader.set_vec3("uLightColor", &light_color);
+            cube_shader.set_vec3("uViewPos", &eye);
+            var prop_at = 0;
+            while prop_at < level_info.props.length() {
+                let pe = level_info.props.get(prop_at);
+                let pm = level_info.prop_models.get(prop_at);
+                let placed = pm.placement(scene_num(&pe, "x", 0.0f), scene_num(&pe, "y", 0.0f), scene_num(&pe, "z", 0.0f), scene_num(&pe, "height", 1.5f), scene_num(&pe, "yaw", 0.0f) * 0.017453292f);
+                cube_shader.set_mat4("uMVP", &view_proj.multiply(&placed));
+                cube_shader.set_mat4("uModel", &placed);
+                cube_shader.set_vec3("uTint", &Vec3 { x: scene_num(&pe, "r", 1.0f), y: scene_num(&pe, "g", 1.0f), z: scene_num(&pe, "b", 1.0f) });
+                pm.draw();
+                prop_at = prop_at + 1;
+            }
+            cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+            cube_texture.bind();
+        }
         // the particles of the level's emitters, over the solid world
         var emitter_at = 0;
         while emitter_at < level_emitters.length() {
