@@ -530,3 +530,59 @@ fn tests_engine_script(eng: &mut Engine) {
     let cut = engine_split("10:1,2,0;12:3,4,1", ";");
     check("the hooks cut their text at the separators ({cut.length()})", cut.length() == 2 && cut.get(0) == "10:1,2,0" && cut.get(1) == "12:3,4,1" && engine_split("x", ";").length() == 1);
 }
+
+// A picture of one colour, `w` by `h`.
+fn flat_pixels(w: Int, h: Int, argb: Int) -> ImagePixels {
+    var pixels = [0; w * h];
+    var i = 0;
+    while i < w * h { pixels[i] = argb; i = i + 1; }
+    return ImagePixels { width: w, height: h, pixels: pixels };
+}
+
+fn tests_atlas(eng: &mut Engine) {
+    var images = Vec<ImagePixels> { data: [], len: 0 };
+    images.push(flat_pixels(48, 128, -16711936));
+    images.push(flat_pixels(32, 128, -65536));
+    images.push(flat_pixels(64, 64, -16776961));
+    images.push(flat_pixels(32, 32, -256));
+    let atlas = atlas_build(&images, 1);
+    check("the atlas is a power of two across and keeps every picture ({atlas.tex.width} by {atlas.tex.height})", atlas.regions.length() == 4 && atlas.tex.width == 256 && atlas.tex.height == 256);
+    var overlap = false;
+    var apart_ok = true;
+    var a = 0;
+    while a < 4 {
+        let ra = atlas.regions.get(a);
+        if ra.x < 0 || ra.y < 0 || ra.x + ra.w > atlas.tex.width || ra.y + ra.h > atlas.tex.height { apart_ok = false; }
+        var b = a + 1;
+        while b < 4 {
+            let rb = atlas.regions.get(b);
+            if ra.x < rb.x + rb.w && rb.x < ra.x + ra.w && ra.y < rb.y + rb.h && rb.y < ra.y + ra.h { overlap = true; }
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+    check("the pictures lie inside it and do not overlap", apart_ok && !overlap);
+    let r1 = atlas.regions.get(1);
+    check("a picture's coordinates are its place as a share of the atlas ({r1.u0}, {r1.v1})", near(r1.u0, (r1.x as Float) / 256.0f, 0.0001f) && near(r1.v1, ((r1.y + 128) as Float) / 256.0f, 0.0001f) && near(r1.u1 - r1.u0, 32.0f / 256.0f, 0.0001f));
+    check("with a clear pixel round each ({r1.x}, {r1.y})", atlas.regions.get(0).x >= 1 && atlas.regions.get(0).y >= 1);
+    // sprites that take turns between pictures are sent once, not once each
+    eng.batch.begin(128, 128);
+    var k = 0;
+    while k < 12 {
+        eng.batch.draw_atlas(&atlas, k % 4, 64.0f, 64.0f, 20.0f, 20.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+        k = k + 1;
+    }
+    eng.batch.end();
+    check("twelve sprites from four pictures of an atlas are one send ({eng.batch.draw_calls})", eng.batch.draw_calls == 1 && eng.batch.sprites_drawn == 12);
+    let white = Texture::white();
+    let other = Texture::white();
+    eng.batch.begin(128, 128);
+    k = 0;
+    while k < 12 {
+        if k % 2 == 0 { eng.batch.draw_tinted(&white, 0.0f, 0.0f, 10.0f, 10.0f, 1.0f, 1.0f, 1.0f, 1.0f); }
+        else { eng.batch.draw_tinted(&other, 0.0f, 0.0f, 10.0f, 10.0f, 1.0f, 1.0f, 1.0f, 1.0f); }
+        k = k + 1;
+    }
+    eng.batch.end();
+    check("while the same sprites from two textures taking turns are a send each ({eng.batch.draw_calls})", eng.batch.draw_calls == 12);
+}
