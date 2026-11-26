@@ -588,3 +588,60 @@ fn tests_ui_culling(eng: &mut Engine) {
     ui_frame_end(eng);
     check("a short panel leaves out nothing of its own ({eng.ui.culled})", eng.ui.culled == 0 && eng.ui.drawn >= 4);
 }
+
+// A virtual list leaves the panel exactly as a built one would (the same height, the same widget numbers, the same clicks) and builds only the rows that show.
+fn tests_ui_virtual_list(eng: &mut Engine) {
+    // built in full
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    let c0 = eng.ui.cy;
+    var r = 0;
+    while r < 400 {
+        if eng.ui.button("row {r}") { r = r + 0; }
+        r = r + 1;
+    }
+    eng.ui.label("after");
+    let full_h = eng.ui.cy - c0;
+    let full_id = eng.ui.next_id;
+    ui_frame_end(eng);
+    // as a virtual list
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    let v0 = eng.ui.cy;
+    let range = eng.ui.list_begin(400, eng.ui.row_height(30.0f), 1);
+    var built = 0;
+    var i = range.first;
+    while i <= range.last {
+        if eng.ui.button("row {i}") { built = built + 0; }
+        built = built + 1;
+        i = i + 1;
+    }
+    eng.ui.list_end(&range);
+    eng.ui.label("after");
+    let virt_h = eng.ui.cy - v0;
+    let virt_id = eng.ui.next_id;
+    ui_frame_end(eng);
+    check("a virtual list builds only the rows that show ({built} of 400)", built > 10 && built < 40 && range.first == 0);
+    check("and leaves the panel as tall as the full list ({virt_h} and {full_h})", near(virt_h, full_h, 0.01f));
+    check("and the widget numbers where they would be ({virt_id} and {full_id})", virt_id == full_id);
+    // scrolled well down: the rows from the middle, the same height still
+    var s = 0;
+    while s < 12 {
+        eng.ui.begin(100.0f, 100.0f, false, -20.0f);
+        eng.ui.begin_panel("Test", 20.0f, 20.0f, 400.0f, 600.0f);
+        let rg = eng.ui.list_begin(400, eng.ui.row_height(30.0f), 1);
+        var k = rg.first;
+        while k <= rg.last { if eng.ui.button("row {k}") { s = s + 0; } k = k + 1; }
+        eng.ui.list_end(&rg);
+        eng.ui.end_panel();
+        eng.ui.end();
+        s = s + 1;
+    }
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    let w0 = eng.ui.cy;
+    let down = eng.ui.list_begin(400, eng.ui.row_height(30.0f), 1);
+    check("scrolled down it builds rows from further on ({down.first} to {down.last}, panel at {eng.ui.panel_scroll.get(0)})", down.first > 20 && down.last - down.first < 40 && down.last <= 399);
+    var j = down.first;
+    while j <= down.last { if eng.ui.button("row {j}") { s = s + 0; } j = j + 1; }
+    eng.ui.list_end(&down);
+    check("and still the full height ({eng.ui.cy - w0})", near(eng.ui.cy - w0, 400.0f * 37.0f, 0.01f));
+    ui_frame_end(eng);
+}
