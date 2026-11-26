@@ -756,3 +756,24 @@ fn tests_triggers() {
     check("and a second later it is a second in", near(anim_time(&anim, 6.0f), 1.0f, 0.0001f));
     check("a once animator stops at its length", near(anim_time(&anim, 20.0f), 2.0f, 0.0001f));
 }
+
+// ---- parents ----
+
+fn tests_parents() {
+    let text = "\{\"entities\": [" + "\{\"prefab\": \"wall\", \"name\": \"base\", \"x\": 10, \"y\": 1, \"z\": 20\}" + ", " + "\{\"prefab\": \"wall\", \"name\": \"arm\", \"parent\": \"base\", \"x\": 1, \"z\": 2\}" + ", " + "\{\"prefab\": \"coin\", \"name\": \"tip\", \"parent\": \"arm\", \"x\": 0.5, \"y\": 2, \"z\": 0\}" + ", " + "\{\"prefab\": \"hazard\", \"name\": \"saw\", \"parent\": \"base\", \"x1\": 0, \"z1\": 0, \"x2\": 3, \"z2\": 0\}" + ", " + "\{\"prefab\": \"coin\", \"name\": \"lost\", \"parent\": \"nothing\", \"x\": 4, \"z\": 5\}" + ", " + "\{\"prefab\": \"coin\", \"name\": \"a\", \"parent\": \"b\", \"x\": 1\}" + ", " + "\{\"prefab\": \"coin\", \"name\": \"b\", \"parent\": \"a\", \"x\": 2\}" + "]\}";
+    match scene_parse_raw(text) {
+        Ok { value: raw } => {
+            let moved = scene_apply_parents(&raw.entities);
+            check("parenting keeps the entries and their order ({moved.length()})", moved.length() == 7 && moved.get(0).name == "base" && moved.get(2).name == "tip");
+            check("a parent itself stays where it is written", near(scene_num(&moved.get(0), "x", 0.0f), 10.0f, 0.001f));
+            check("a child is put by its parent's place", near(scene_num(&moved.get(1), "x", 0.0f), 11.0f, 0.001f) && near(scene_num(&moved.get(1), "z", 0.0f), 22.0f, 0.001f));
+            check("a child gets the height of its parent when it has none of its own", near(scene_num(&moved.get(1), "y", 0.0f), 1.0f, 0.001f));
+            check("a child of a child is put by the whole chain", near(scene_num(&moved.get(2), "x", 0.0f), 11.5f, 0.001f) && near(scene_num(&moved.get(2), "y", 0.0f), 3.0f, 0.001f) && near(scene_num(&moved.get(2), "z", 0.0f), 22.0f, 0.001f));
+            check("the two ends of a hazard move too", near(scene_num(&moved.get(3), "x1", 0.0f), 10.0f, 0.001f) && near(scene_num(&moved.get(3), "x2", 0.0f), 13.0f, 0.001f) && near(scene_num(&moved.get(3), "z2", 0.0f), 20.0f, 0.001f));
+            check("a parent that is not there leaves the child where it is written", near(scene_num(&moved.get(4), "x", 0.0f), 4.0f, 0.001f) && near(scene_num(&moved.get(4), "z", 0.0f), 5.0f, 0.001f));
+            check("a chain that goes round ends and does not hang", moved.length() == 7 && scene_num(&moved.get(5), "x", 0.0f) > 0.0f);
+            check("the raw entries are not changed (the file keeps the offsets)", near(scene_num(&raw.entities.get(1), "x", 0.0f), 1.0f, 0.001f));
+        }
+        Err { error: bad } => { check("the parent test scene reads ({bad})", false); }
+    }
+}

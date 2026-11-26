@@ -1281,6 +1281,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("model");
             known.push("light");
             known.push("trigger");
+            known.push("camera");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
