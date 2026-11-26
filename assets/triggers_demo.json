@@ -1,0 +1,16 @@
+{
+  "name": "triggers",
+  "entities": [
+    { "prefab": "wall", "name": "floor", "x": 0.0, "y": -1.0, "z": 0.0, "half_x": 14.0, "half_y": 0.5, "half_z": 14.0 },
+    { "prefab": "player", "x": -6.0, "z": 0.0 },
+    { "prefab": "wall", "name": "door", "x": 0.0, "y": 1.5, "z": 0.0, "half_x": 0.5, "half_y": 2.0, "half_z": 14.0 },
+    { "prefab": "model", "name": "lamp post", "model": "assets/models/tree.obj", "x": -3.0, "y": -0.5, "z": 2.0, "height": 2.5, "yaw": 0.0 },
+    { "prefab": "trigger", "name": "welcome", "x": -6.0, "y": 0.5, "z": 0.0, "half_x": 2.0, "half_y": 2.0, "half_z": 2.0,
+      "on": "enter", "once": true, "action": "message", "text": "Find the switch and press E" },
+    { "prefab": "trigger", "name": "switch", "x": -3.0, "y": 0.5, "z": 0.0, "half_x": 1.5, "half_y": 2.0, "half_z": 1.5,
+      "on": "interact", "once": true, "action": "disable", "target": "door" },
+    { "prefab": "trigger", "name": "opened", "x": -3.0, "y": 0.5, "z": 0.0, "half_x": 1.5, "half_y": 2.0, "half_z": 1.5,
+      "on": "interact", "once": true, "action": "message", "text": "The door is open" },
+    { "prefab": "goal", "x": 6.0, "z": 0.0, "half_x": 1.5, "half_z": 1.5 }
+  ]
+}

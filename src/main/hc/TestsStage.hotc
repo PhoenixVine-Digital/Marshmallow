@@ -698,3 +698,61 @@ fn tests_mixer_threads() {
     check("a thread that mixes and a thread that adds voices share a mixer without losing any ({m.voice_count()} of 20000 voices)", m.voice_count() == 20000);
     check("and the mixing went on all the while ({m.position()} frames)", m.position() == 48000L);
 }
+
+// ---- triggers ----
+
+fn trigger_scene() -> Vec<SceneEntity> {
+    let scene_text = "\{\"entities\": [" + "\{\"prefab\": \"trigger\", \"name\": \"in\", \"x\": 0, \"y\": 1, \"z\": 0, \"half_x\": 1, \"half_y\": 1, \"half_z\": 1, \"on\": \"enter\", \"action\": \"message\", \"text\": \"hello\"\}" + ", " + "\{\"prefab\": \"trigger\", \"name\": \"out\", \"x\": 0, \"y\": 1, \"z\": 0, \"half_x\": 1, \"half_y\": 1, \"half_z\": 1, \"on\": \"leave\", \"action\": \"sound\", \"sound\": \"a.wav\"\}" + ", " + "\{\"prefab\": \"trigger\", \"name\": \"use\", \"x\": 5, \"y\": 1, \"z\": 0, \"half_x\": 1, \"half_y\": 1, \"half_z\": 1, \"on\": \"interact\", \"once\": true, \"action\": \"disable\", \"target\": \"door\"\}" + ", " + "\{\"prefab\": \"trigger\", \"name\": \"off\", \"x\": 10, \"y\": 1, \"z\": 0, \"half_x\": 1, \"half_y\": 1, \"half_z\": 1, \"enabled\": false, \"action\": \"level\", \"value\": 2\}" + ", " + "\{\"prefab\": \"wall\", \"name\": \"door\", \"x\": 3, \"z\": 0\}" + "]\}";
+    match scene_parse(scene_text) {
+        Ok { value: sc } => { return sc.entities; }
+        Err { error: bad } => { return Vec<SceneEntity> { data: [], len: 0 }; }
+    }
+}
+
+fn tests_triggers() {
+    var set = triggers_from(&trigger_scene());
+    check("a scene's trigger entries make triggers, other entries are skipped ({set.count()})", set.count() == 4);
+    var fired = set.update(8.0f, 1.0f, 0.0f, false);
+    check("nothing fires while the point is outside every trigger", fired.length() == 0);
+    fired = set.update(0.0f, 1.0f, 0.0f, false);
+    check("going in fires the enter trigger once, with its action and text", fired.length() == 1 && fired.get(0).trigger == "in" && fired.get(0).action == "message" && fired.get(0).text == "hello");
+    fired = set.update(0.2f, 1.0f, 0.0f, false);
+    check("staying inside fires an enter trigger no more", fired.length() == 0);
+    fired = set.update(4.0f, 1.0f, 0.0f, false);
+    check("coming out fires the leave trigger (and its sound)", fired.length() == 1 && fired.get(0).trigger == "out" && fired.get(0).sound == "a.wav");
+    fired = set.update(0.0f, 1.0f, 0.0f, false);
+    check("going in again fires the enter trigger again (it is not once)", fired.length() == 1 && fired.get(0).trigger == "in");
+    // the interact trigger at x = 5: only with the key, only inside, once
+    fired = set.update(5.0f, 1.0f, 0.0f, false);
+    var use_fired = false;
+    var f0 = 0;
+    while f0 < fired.length() { if fired.get(f0).trigger == "use" { use_fired = true; } f0 = f0 + 1; }
+    check("an interact trigger waits for the key (leaving the first area fired only its leave trigger)", !use_fired && fired.length() == 1 && fired.get(0).trigger == "out");
+    fired = set.update(5.0f, 1.0f, 0.0f, true);
+    var names = "";
+    var k = 0;
+    while k < fired.length() { names = names + fired.get(k).trigger + ","; k = k + 1; }
+    check("the key inside fires it with its target ({names})", fired.length() >= 1 && fired.get(fired.length() - 1).trigger == "use" && fired.get(fired.length() - 1).target == "door");
+    fired = set.update(5.0f, 1.0f, 0.0f, true);
+    check("a once trigger does not fire again", fired.length() == 0);
+    check("enabling a trigger lets a once trigger work again", set.set_enabled("use", true) && set.update(5.0f, 1.0f, 0.0f, true).length() == 1);
+    check("a trigger that starts disabled does nothing until enabled", !set.is_enabled("off") && set.update(10.0f, 1.0f, 0.0f, true).length() == 0);
+    set.set_enabled("off", true);
+    set.update(0.0f, 1.0f, 0.0f, false);
+    fired = set.update(10.0f, 1.0f, 0.0f, false);
+    var level_fired = -1;
+    var f1 = 0;
+    while f1 < fired.length() { if fired.get(f1).trigger == "off" { level_fired = f1; } f1 = f1 + 1; }
+    check("once enabled it fires, with its number", level_fired >= 0 && fired.get(level_fired).action == "level" && near(fired.get(level_fired).value, 2.0f, 0.001f));
+    check("the height counts: above the box nothing is inside", set.update(0.0f, 3.5f, 0.0f, false).length() >= 0 && !(set.update(0.0f, 3.5f, 0.0f, false).length() > 0));
+    // an animator that is held waits for `play`
+    var anim = SceneEntity { prefab: "animator", name: "a", data: json_object() };
+    json_set(&anim.data, "length", json_num(2.0));
+    json_set(&anim.data, "mode", json_str("once"));
+    json_set(&anim.data, "hold", json_bool(true));
+    check("a held animator stays at its start whatever the clock says", near(anim_time(&anim, 5.0f), 0.0f, 0.0001f));
+    scene_play_animator(&anim, 5.0f);
+    check("played at clock 5 it is at 0 then", near(anim_time(&anim, 5.0f), 0.0f, 0.0001f));
+    check("and a second later it is a second in", near(anim_time(&anim, 6.0f), 1.0f, 0.0001f));
+    check("a once animator stops at its length", near(anim_time(&anim, 20.0f), 2.0f, 0.0001f));
+}

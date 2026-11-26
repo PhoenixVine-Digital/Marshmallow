@@ -821,13 +821,61 @@ pub struct LevelInfo {
     animated: Bool,
 }
 
+fn scene_has_prefab(list: &Vec<SceneEntity>, prefab: String) -> Bool {
+    var i = 0;
+    while i < list.length() {
+        if list.get(i).prefab == prefab { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// What a trigger's enable, disable and toggle actions do to the entries named `target` (mode 0 disable, 1 enable, 2 toggle): a wall is moved out of the world
+// (see `pose_update`), a model is not drawn, and a trigger of that name stops or starts working.
+fn trigger_set_enabled(info: &LevelInfo, triggers: &mut TriggerSet, target: String, mode: Int) {
+    var i = 0;
+    while i < info.raw.length() {
+        let e = info.raw.get(i);
+        if e.name == target && e.prefab != "trigger" {
+            var next = mode == 1;
+            if mode == 2 { next = !scene_bool(&e, "enabled", true); }
+            json_set(&e.data, "enabled", json_bool(next));
+        }
+        i = i + 1;
+    }
+    var p = 0;
+    while p < info.props.length() {
+        let e = info.props.get(p);
+        if e.name == target {
+            var next = mode == 1;
+            if mode == 2 { next = !scene_bool(&e, "enabled", true); }
+            json_set(&e.data, "enabled", json_bool(next));
+        }
+        p = p + 1;
+    }
+    var next_t = mode == 1;
+    if mode == 2 { next_t = !triggers.is_enabled(target); }
+    triggers.set_enabled(target, next_t);
+}
+
+// Starts the animators named `target` from their beginning.
+fn trigger_play(info: &LevelInfo, target: String, clock: Float) {
+    var i = 0;
+    while i < info.raw.length() {
+        let e = info.raw.get(i);
+        if e.prefab == "animator" && e.name == target { scene_play_animator(&e, clock); }
+        i = i + 1;
+    }
+}
+
 // How far each id moved between two sets of poses (see `WallMotion`); nothing when there is no earlier set.
 fn pose_motion(before: &Vec<Float>, now: &Vec<Float>) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     var id = 0;
     while id * 12 + 11 < now.length() {
         let o = id * 12;
-        if o + 11 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f {
+        // (a wall that was switched off or on jumped by a great distance: it carries nothing with it)
+        if o + 11 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f && now.get(o + 2) - before.get(o + 2) < 50.0f && before.get(o + 2) - now.get(o + 2) < 50.0f {
             out.push(now.get(o + 1) - before.get(o + 1));
             out.push(now.get(o + 2) - before.get(o + 2));
             out.push(now.get(o + 3) - before.get(o + 3));
@@ -854,7 +902,9 @@ fn pose_update(info: &LevelInfo, clock: Float) -> Vec<Float> {
                 if at >= 0 && at < flat.entities.length() {
                     let e = flat.entities.get(at);
                     out.push(1.0f);
-                    out.push(scene_num(&e, "x", 0.0f)); out.push(scene_num(&e, "y", 0.0f)); out.push(scene_num(&e, "z", 0.0f));
+                    var wall_y = scene_num(&e, "y", 0.0f);
+                    if !scene_bool(&e, "enabled", true) { wall_y = -100000.0f; }
+                    out.push(scene_num(&e, "x", 0.0f)); out.push(wall_y); out.push(scene_num(&e, "z", 0.0f));
                     out.push(scene_num(&e, "half_x", 0.5f)); out.push(scene_num(&e, "half_y", 0.5f)); out.push(scene_num(&e, "half_z", 0.5f));
                     let end_x = scene_num(&e, "x1", 0.0f);
                     let end_z = scene_num(&e, "z1", 0.0f);
@@ -1230,6 +1280,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
             known.push("animator");
             known.push("model");
             known.push("light");
+            known.push("trigger");
             let unknown = scene_unknown_prefabs(&value, &known);
             if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
             var si = 0;
@@ -1358,7 +1409,7 @@ fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mes
         }
         Err { error } => { print("scene error: {error}"); }
     }
-    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, props: prop_entries, prop_models: prop_models, raw: raw_entries, pose_entry: pose_entry, animated: any_animator };
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, props: prop_entries, prop_models: prop_models, raw: raw_entries, pose_entry: pose_entry, animated: any_animator || scene_has_prefab(&raw_entries, "trigger") };
 }
 
 // The resources the systems read, pointing at this level's ids.
@@ -1801,6 +1852,11 @@ fn main() {
     bind_level(&mut world, &grid, &game_state, &level_info);
     let particle_dot = sprite_dot_texture(32);
     var level_emitters = make_emitters(&level_info);
+    var triggers = triggers_from(&level_info.raw);
+    // what a trigger shows (and for how long), and a level it asked for
+    var trigger_text = "";
+    var trigger_age = 99.0f;
+    var pending_level = -1;
     // the seconds of simulated time since the level began, for its animators
     var anim_clock = 0.0f;
     var prev_poses = Vec<Float> { data: [], len: 0 };
@@ -1972,6 +2028,11 @@ fn main() {
         }
         // 0: nothing, 1: start this level over, 2: after a win, the next level
         var reload_request = 0;
+        if pending_level >= 0 {
+            level_no = pending_level;
+            pending_level = -1;
+            reload_request = 1;
+        }
         if esc_pressed {
             if capturing {
                 capturing = false;
@@ -2405,6 +2466,9 @@ fn main() {
             level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
             bind_level(&mut world, &grid, &game_state, &level_info);
             level_emitters = make_emitters(&level_info);
+            triggers = triggers_from(&level_info.raw);
+            trigger_text = "";
+            trigger_age = 99.0f;
             anim_clock = 0.0f;
             prev_poses = Vec<Float> { data: [], len: 0 };
             print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
@@ -2434,6 +2498,9 @@ fn main() {
         SIM_PHASE = true;
         DRAW_PHASE = false;
         var step_no = 0;
+        // E uses what is near (a trigger set to `interact`)
+        let use_pressed = follow_mode && eng.key_pressed(69);
+        trigger_age = trigger_age + eng.dt;
         while step_no < steps_to_run {
             grid.clear();
             if level_info.animated {
@@ -2446,6 +2513,25 @@ fn main() {
                 anim_clock = anim_clock + sim_dt();
             }
             world.run_all();
+            if triggers.count() > 0 && !game_state.won {
+                let fired = triggers.update(game_state.px, game_state.py, game_state.pz, use_pressed && step_no == 0);
+                var tf = 0;
+                while tf < fired.length() {
+                    let f = fired.get(tf);
+                    print("trigger {f.trigger}: {f.action} {f.target}");
+                    if f.action == "message" { trigger_text = f.text; trigger_age = 0.0f; }
+                    if f.action == "sound" && f.sound.length() > 0 { let trigger_clip = Sound::load(f.sound); trigger_clip.play(); }
+                    if f.action == "disable" { trigger_set_enabled(&level_info, &mut triggers, f.target, 0); }
+                    if f.action == "enable" { trigger_set_enabled(&level_info, &mut triggers, f.target, 1); }
+                    if f.action == "toggle" { trigger_set_enabled(&level_info, &mut triggers, f.target, 2); }
+                    if f.action == "play" { trigger_play(&level_info, f.target, anim_clock); }
+                    if f.action == "level" {
+                        let wanted = (f.value as Int) - 1;
+                        if wanted >= 0 && wanted < level_paths.length() { pending_level = wanted; }
+                    }
+                    tf = tf + 1;
+                }
+            }
             if !game_state.won { game_state.elapsed = game_state.elapsed + sim_dt(); }
             if game_state.cooldown > 0.0f { game_state.cooldown = game_state.cooldown - sim_dt(); }
             step_no = step_no + 1;
@@ -2538,6 +2624,7 @@ fn main() {
             while prop_at < level_info.props.length() {
                 let pe = level_info.props.get(prop_at);
                 let pm = level_info.prop_models.get(prop_at);
+                if !scene_bool(&pe, "enabled", true) { prop_at = prop_at + 1; continue; }
                 let placed = pm.placement(scene_num(&pe, "x", 0.0f), scene_num(&pe, "y", 0.0f), scene_num(&pe, "z", 0.0f), scene_num(&pe, "height", 1.5f), scene_num(&pe, "yaw", 0.0f) * 0.017453292f);
                 cube_shader.set_mat4("uMVP", &view_proj.multiply(&placed));
                 cube_shader.set_mat4("uModel", &placed);
@@ -2597,6 +2684,12 @@ fn main() {
             eng.text_renderer.draw(ouch_line, (800.0f - eng.text_renderer.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
         }
         eng.text_renderer.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
+        if trigger_age < 4.0f && trigger_text.length() > 0 {
+            var shade = 1.0f;
+            if trigger_age > 3.0f { shade = 4.0f - trigger_age; }
+            eng.text_renderer.fill_rect(0.0f, 500.0f, 800.0f, 40.0f, 0.0f, 0.0f, 0.0f, 0.55f * shade);
+            eng.text_renderer.draw(trigger_text, (800.0f - eng.text_renderer.width(trigger_text, 2.0f)) * 0.5f, 510.0f, 2.0f, 1.0f, 1.0f, 1.0f, shade);
+        }
         if game_state.won {
             var win_line = "LEVEL COMPLETE!";
             var again_line = "time {ft_fmt1(game_state.elapsed)} s     press Enter for level {level_no + 2}";
