@@ -56,12 +56,14 @@ fn stress_synth(rate: Int) {
 fn stress_stall(rate: Int) {
     let ahead_setting = au_int("A_AHEAD", 50);
     var mixer = Mixer::open(rate, ahead_setting);
+    // (A_THREAD=1: the sound card is fed by its own thread, as the engine does; without it this test feeds it from its own loop, as a game did)
+    if EnvAu::getenv("A_THREAD") != null { mixer.start_pump(); }
     let tone = mixer.add_sample(synth_render(&patch_pad(), 57, 8.0f, 0.5f, rate));
     mixer.play_loop(0, tone, 0.05f, 0.0f);
     let ahead_ms = (mixer.ahead * 1000) / rate;
     print("  the mixer keeps about {ahead_ms} ms of sound ahead of the sound card");
     var stalls = Vec<Int> { data: [], len: 0 };
-    stalls.push(30); stalls.push(60); stalls.push(100); stalls.push(150); stalls.push(300);
+    stalls.push(30); stalls.push(60); stalls.push(100); stalls.push(150); stalls.push(300); stalls.push(600); stalls.push(1500);
     var s = 0;
     while s < stalls.length() {
         // some normal frames first, so the queue is as full as it gets

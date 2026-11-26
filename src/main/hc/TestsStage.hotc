@@ -668,3 +668,33 @@ fn tests_audio_ahead() {
     check("and too much cut to 500 ms", engine_audio_ahead() == 500);
     ENGINE_AUDIO_AHEAD_MS = 50;
 }
+
+// What the thread of `tests_mixer_threads` does: mixes 400 short blocks of the mixer it finds in `AUDIO_PUMPED`.
+fn mixer_thread_body() {
+    let m = AUDIO_PUMPED.get() as Mixer;
+    var b = 0;
+    while b < 3000 {
+        m.mix_block(16);
+        b = b + 1;
+    }
+}
+
+// One thread mixes while the program's own thread keeps adding voices and changing the gain: with the lock none is lost and nothing breaks; without it the voices that are added while a block is
+// being mixed are lost when the list of voices that go on is put back.
+fn tests_mixer_threads() {
+    var m = Mixer::offline(8000);
+    let id = m.add_sample(MixSample { data: [0.1f; 50], right: [0.0f; 0] });
+    AUDIO_PUMPED.set(&m as JObjectAudio);
+    let t = JThreadAudio::new(|| { mixer_thread_body(); });
+    t.start();
+    var k = 0;
+    while k < 20000 {
+        m.play_at(id, 1000000000L + (k as Long), 0.5f, 0.0f);
+        if k % 40 == 0 { m.set_bus_gain(0, 0.9f); }
+        if k % 400 == 0 { m.set_volume(0.8f); }
+        k = k + 1;
+    }
+    t.join();
+    check("a thread that mixes and a thread that adds voices share a mixer without losing any ({m.voice_count()} of 20000 voices)", m.voice_count() == 20000);
+    check("and the mixing went on all the while ({m.position()} frames)", m.position() == 48000L);
+}
