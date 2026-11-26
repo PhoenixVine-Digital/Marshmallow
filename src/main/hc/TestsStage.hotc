@@ -617,3 +617,54 @@ fn tests_skin_matrices() {
     }
     check("a different moment of the animation gives different matrices ({differing} numbers differ)", differing > 10);
 }
+
+// The 16 bit left value of frame `f` in what the mixer last mixed.
+fn mixed_left(m: &Mixer, f: Int) -> Int {
+    let v = ((m.scratch[f * 4] as Int) & 255) | (((m.scratch[f * 4 + 1] as Int) & 255) << 8);
+    if v > 32767 { return v - 65536; }
+    return v;
+}
+
+fn tests_mixer_voices() {
+    // a sample of a steady 0.5 for 100 frames, played at frame 10 and again at frame 5000
+    let steady = MixSample { data: [0.5f; 100], right: [0.0f; 0] };
+    var m = Mixer::offline(1000);
+    let id = m.add_sample(MixSample { data: [0.5f; 100], right: [0.0f; 0] });
+    m.play_at(id, 10L, 0.8f, 0.0f);
+    m.play_at(id, 5000L, 0.8f, 0.0f);
+    m.mix_block(200);
+    let want = ((0.5f * 0.8f * 0.70710678f) * 32767.0f) as Int;
+    check("nothing sounds before a voice starts ({mixed_left(&m, 5)})", mixed_left(&m, 5) == 0 && mixed_left(&m, 9) == 0);
+    check("from its frame a voice is its sample times its gain ({mixed_left(&m, 20)}, want {want})", mixed_left(&m, 10) - want < 3 && want - mixed_left(&m, 10) < 3 && mixed_left(&m, 99) - want < 3 && want - mixed_left(&m, 99) < 3);
+    check("and nothing sounds after it has finished ({mixed_left(&m, 150)})", mixed_left(&m, 110) == 0 && mixed_left(&m, 150) == 0 && mixed_left(&m, 199) == 0);
+    check("the voice that has finished is forgotten and the one that waits is kept ({m.voice_count()})", m.voice_count() == 1);
+    // two voices at once add; and thousands waiting for later change nothing about what is heard now
+    var plain = Mixer::offline(1000);
+    let p1 = plain.add_sample(MixSample { data: [0.25f; 100], right: [0.0f; 0] });
+    plain.play_at(p1, 0L, 1.0f, -1.0f);
+    plain.play_at(p1, 50L, 1.0f, -1.0f);
+    plain.mix_block(300);
+    var crowded = Mixer::offline(1000);
+    let c1 = crowded.add_sample(MixSample { data: [0.25f; 100], right: [0.0f; 0] });
+    var k = 0;
+    while k < 3000 { crowded.play_at(c1, 100000L + (k as Long) * 7L, 1.0f, 0.3f); k = k + 1; }
+    crowded.play_at(c1, 0L, 1.0f, -1.0f);
+    crowded.play_at(c1, 50L, 1.0f, -1.0f);
+    crowded.mix_block(300);
+    var same = true;
+    var b = 0;
+    while b < 300 * 4 { if plain.scratch[b] != crowded.scratch[b] { same = false; } b = b + 1; }
+    check("two voices at once add up ({mixed_left(&plain, 25)} then {mixed_left(&plain, 75)})", mixed_left(&plain, 75) > mixed_left(&plain, 25) * 19 / 10 && mixed_left(&plain, 75) < mixed_left(&plain, 25) * 21 / 10);
+    check("and three thousand voices waiting for later change nothing that is mixed now", same && crowded.voice_count() == 3000);
+}
+
+fn tests_audio_ahead() {
+    check("the engine keeps 50 ms of sound ahead unless told otherwise ({engine_audio_ahead()})", engine_audio_ahead() == 50);
+    ENGINE_AUDIO_AHEAD_MS = 150;
+    check("a game can ask for more before it starts the engine", engine_audio_ahead() == 150);
+    ENGINE_AUDIO_AHEAD_MS = 5;
+    check("too little is raised to 20 ms", engine_audio_ahead() == 20);
+    ENGINE_AUDIO_AHEAD_MS = 100000;
+    check("and too much cut to 500 ms", engine_audio_ahead() == 500);
+    ENGINE_AUDIO_AHEAD_MS = 50;
+}

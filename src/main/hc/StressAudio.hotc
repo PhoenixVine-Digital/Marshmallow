@@ -1,0 +1,158 @@
+// A stress test of the mixer without a sound card: `MARSHMALLOW_STRESSAUDIO=1 ./gradlew run`. An offline mixer mixes some seconds of sound with many voices waiting to play and says
+// how long that took (a mixer that takes longer than the sound lasts could not keep a sound card fed).
+//
+//   A_VOICES=n    n notes, spread evenly over the length (default 2000)
+//   A_SECONDS=s   the length mixed (default 20)
+//   A_FX=1        a reverb and an echo on the notes (they run through the effects)
+//   A_LIVE=1      the notes are given to the mixer a few at a time as the sound goes by, as a game does (the default gives it them all at the start, as a song being exported does)
+use engine;
+use synth;
+use audio;
+use time;
+
+extern class JIntegerAu = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+extern class EnvAu = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+fn au_int(name: String, default_value: Int) -> Int {
+    let v = EnvAu::getenv(name);
+    if v == null { return default_value; }
+    return JIntegerAu::parseInt(v);
+}
+
+// How long the synth takes to make a second of sound from each of its presets (A_SYNTH=1), and how long a long WAV file takes to read in (A_DECODE=<seconds of sound>).
+fn stress_synth(rate: Int) {
+    var names = Vec<String> { data: [], len: 0 };
+    var patches = Vec<Patch> { data: [], len: 0 };
+    names.push("pluck"); patches.push(patch_pluck());
+    names.push("bell (FM)"); patches.push(patch_bell());
+    names.push("pad"); patches.push(patch_pad());
+    names.push("bass"); patches.push(patch_bass());
+    names.push("lead"); patches.push(patch_lead());
+    names.push("organ"); patches.push(patch_organ());
+    names.push("kick"); patches.push(patch_kick());
+    names.push("snare"); patches.push(patch_snare());
+    names.push("hat"); patches.push(patch_hat());
+    // (warm up first: the first notes run before the code is compiled)
+    var w = 0;
+    while w < 5 { let warm = synth_render(&patches.get(0), 60, 2.0f, 0.8f, rate); w = w + 1; }
+    var i = 0;
+    while i < patches.length() {
+        let t0 = time_now_ms();
+        var n = 0;
+        while n < 10 { let made = synth_render(&patches.get(i), 48 + n, 2.0f, 0.8f, rate); n = n + 1; }
+        let ms = time_now_ms() - t0;
+        print("  {names.get(i)}: 10 notes of 2 s in {ms} ms ({fmt_fixed((20.0 * 1000.0) / (ms as Double + 0.001), 0)}x real time)");
+        i = i + 1;
+    }
+}
+
+// A live mixer on the sound card, kept fed as a game keeps it fed (`update` once a frame, a frame every 10 ms) while the program stalls for a while now and then (A_STALL=1). After each
+// stall it says whether the sound card ran out of sound: what was queued when the stall began against how long it lasted.
+fn stress_stall(rate: Int) {
+    let ahead_setting = au_int("A_AHEAD", 50);
+    var mixer = Mixer::open(rate, ahead_setting);
+    let tone = mixer.add_sample(synth_render(&patch_pad(), 57, 8.0f, 0.5f, rate));
+    mixer.play_loop(0, tone, 0.05f, 0.0f);
+    let ahead_ms = (mixer.ahead * 1000) / rate;
+    print("  the mixer keeps about {ahead_ms} ms of sound ahead of the sound card");
+    var stalls = Vec<Int> { data: [], len: 0 };
+    stalls.push(30); stalls.push(60); stalls.push(100); stalls.push(150); stalls.push(300);
+    var s = 0;
+    while s < stalls.length() {
+        // some normal frames first, so the queue is as full as it gets
+        var f = 0;
+        while f < 40 { mixer.update(); time_sleep_ms(10L); f = f + 1; }
+        let queued = (mixer.rendered - mixer.line.getLongFramePosition()) as Int;
+        let queued_ms = (queued * 1000) / rate;
+        let before = mixer.line.getLongFramePosition();
+        time_sleep_ms(stalls.get(s) as Long);
+        let played_during = (mixer.line.getLongFramePosition() - before) as Int;
+        let played_ms = (played_during * 1000) / rate;
+        var verdict = "the sound carried on";
+        if played_ms + 5 < stalls.get(s) { verdict = "THE SOUND CARD RAN OUT (it played {played_ms} ms of the {stalls.get(s)} ms)"; }
+        print("  a stall of {stalls.get(s)} ms with {queued_ms} ms queued: {verdict}");
+        mixer.update();
+        s = s + 1;
+    }
+    mixer.close();
+}
+
+pub fn run_stress_audio() {
+    let rate = 44100;
+    if EnvAu::getenv("A_STALL") != null {
+        stress_stall(rate);
+        return;
+    }
+    if EnvAu::getenv("A_SYNTH") != null {
+        stress_synth(rate);
+        return;
+    }
+    let decode_seconds = au_int("A_DECODE", 0);
+    if decode_seconds > 0 {
+        // a long recording made by the mixer itself, then read back the way a music file is
+        var maker = Mixer::offline(rate);
+        let tone = maker.add_sample(synth_render(&patch_pad(), 55, 3.0f, 0.8f, rate));
+        var k = 0;
+        while k < decode_seconds / 2 { maker.play_at(tone, ((k * 2 * rate) as Long), 0.4f, 0.0f); k = k + 1; }
+        let t0 = time_now_ms();
+        let wrote = maker.render_wav("build/stress_long.wav", decode_seconds as Float);
+        print("  made a {decode_seconds} s WAV file in {time_now_ms() - t0} ms");
+        let t1 = time_now_ms();
+        let sample = audio_decode("build/stress_long.wav", rate);
+        print("  read it back in {time_now_ms() - t1} ms ({sample.data.length} frames)");
+        let t2 = time_now_ms();
+        let sample2 = audio_decode("build/stress_long.wav", 48000);
+        print("  read it again resampled to 48000 in {time_now_ms() - t2} ms ({sample2.data.length} frames)");
+        return;
+    }
+    let voices = au_int("A_VOICES", 2000);
+    let seconds = au_int("A_SECONDS", 20);
+    let live = EnvAu::getenv("A_LIVE") != null;
+    var mixer = Mixer::offline(rate);
+    let note = mixer.add_sample(synth_render(&patch_pluck(), 60, 0.4f, 0.8f, rate));
+    if EnvAu::getenv("A_FX") != null {
+        mixer.set_reverb(0.75f, 0.5f, 0.9f);
+        mixer.set_bus_reverb(0, 0.5f);
+        mixer.set_bus_echo(0, 0.4f);
+    }
+    let total = (seconds * rate) as Long;
+    var next = 0;
+    let t0 = time_now_ms();
+    var peak = 0;
+    // a checksum of every byte mixed, to show that a change to the mixer changes nothing that is heard
+    var check = 17;
+    if !live {
+        while next < voices {
+            mixer.play_at(note, ((next as Long) * total) / (voices as Long), 0.2f, ((next % 7) as Float - 3.0f) / 3.0f);
+            next = next + 1;
+        }
+    }
+    while mixer.position() < total {
+        if live {
+            // the notes due in the next block are given to the mixer now
+            let horizon = mixer.position() + 8192L;
+            while next < voices && ((next as Long) * total) / (voices as Long) < horizon {
+                mixer.play_at(note, ((next as Long) * total) / (voices as Long), 0.2f, ((next % 7) as Float - 3.0f) / 3.0f);
+                next = next + 1;
+            }
+        }
+        var block = 8192;
+        if total - mixer.position() < 8192L { block = (total - mixer.position()) as Int; }
+        mixer.mix_block(block);
+        var cb = 0;
+        while cb < block * 4 {
+            check = (check * 31 + ((mixer.scratch[cb] as Int) & 255)) & 2147483647;
+            cb = cb + 1;
+        }
+        if mixer.voice_count() > peak { peak = mixer.voice_count(); }
+    }
+    let ms = time_now_ms() - t0;
+    var factor = 0.0;
+    if ms > 0L { factor = ((seconds as Double) * 1000.0) / (ms as Double); }
+    print("{voices} notes over {seconds} s ({peak} voices waiting or playing at most): mixed in {ms} ms, {fmt_fixed(factor, 1)}x real time, checksum {check}");
+}
