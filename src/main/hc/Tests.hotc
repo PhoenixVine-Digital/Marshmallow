@@ -854,6 +854,7 @@ fn tests_point_shadows() {
     tests_crash();
     tests_content();
     tests_big_numbers();
+    tests_number_literals();
     tests_framework_settings(&mut eng);
     eng.stop();
 }

@@ -91,8 +91,8 @@ fn tests_big_numbers() {
     check("small numbers keep their digits ({fmt_big(0.0)}, {fmt_big(3.14159)}, {fmt_big(42.5)})", fmt_big(0.0) == "0" && fmt_big(3.14159) == "3.14" && fmt_big(42.5) == "42.5" && fmt_big(7.0) == "7");
     check("hundreds are whole ({fmt_big(950.4)})", fmt_big(950.4) == "950" && fmt_big(999.0) == "999");
     check("thousands and up have a name and two decimals ({fmt_big(1500.0)}, {fmt_big(12345678.0)}, {fmt_big(4000000000.0)})", fmt_big(1500.0) == "1.50K" && fmt_big(12345678.0) == "12.35M" && fmt_big(4000000000.0) == "4.00B");
-    check("up to the last name ({fmt_big(ten_to(12))}, {fmt_big(2.5 * ten_to(15))}, {fmt_big(ten_to(33))})", fmt_big(ten_to(12)) == "1.00T" && fmt_big(2.5 * ten_to(15)) == "2.50Qa" && fmt_big(ten_to(33)) == "1.00Dc");
-    check("past that it is scientific ({fmt_big(ten_to(36))}, {fmt_big(1.234 * ten_to(45))}, {fmt_big(ten_to(100))})", fmt_big(ten_to(36)) == "1.00e36" && fmt_big(1.234 * ten_to(45)) == "1.23e45" && fmt_big(ten_to(100)) == "1.00e100");
+    check("up to the last name ({fmt_big(1.0e12)}, {fmt_big(2.5e15)}, {fmt_big(1.0e33)})", fmt_big(1.0e12) == "1.00T" && fmt_big(2.5e15) == "2.50Qa" && fmt_big(1.0e33) == "1.00Dc");
+    check("past that it is scientific ({fmt_big(1.0e36)}, {fmt_big(1.234e45)}, {fmt_big(1.0e100)})", fmt_big(1.0e36) == "1.00e36" && fmt_big(1.234e45) == "1.23e45" && fmt_big(1.0e100) == "1.00e100");
     check("a value that rounds up to 1000 moves to the next name ({fmt_big(999999.0)})", fmt_big(999999.0) == "1.00M");
     check("a negative number has its sign ({fmt_big(-2500.0)})", fmt_big(-2500.0) == "-2.50K");
     var r = ContentReader::new();
@@ -106,10 +106,15 @@ fn tests_big_numbers() {
     }
 }
 
-// 10 to the power n, by multiplying (the language has no literal like 1e12 yet).
-fn ten_to(n: Int) -> Double {
-    var v = 1.0;
-    var i = 0;
-    while i < n { v = v * 10.0; i = i + 1; }
-    return v;
+// Numbers with an exponent: `1e3`, `2.5e-3`, `1.5E+2`, a Float with `f`; and what must not turn into one.
+fn tests_number_literals() {
+    check("an exponent makes a Double ({1e3}, {2.5e-3}, {1.5E+2})", 1e3 == 1000.0 && 2.5e-3 == 0.0025 && 1.5E+2 == 150.0);
+    check("a mantissa with a fraction and a sign", 1.0e+12 == 1000000000000.0 && 4e-6 == 0.000004 && 6.02e23 > 6.0e23);
+    let f = 1e3f;
+    check("a Float with the suffix after the exponent", f == 1000.0f && 2.5e-1f == 0.25f);
+    check("an exponent of zero", 7e0 == 7.0 && 3.5e0 == 3.5);
+    check("it works in arithmetic", 1e2 + 2.0e1 - 5e-1 == 119.5 && 2e3 * 3e-3 > 5.99 && 2e3 * 3e-3 < 6.01);
+    check("a hex number with an e in it is still hex", 0x1e == 30 && 0xe == 14 && 0x1E5 == 485);
+    check("plain numbers are as they were", 10 == 10 && 3.25 == 3.25 && 12L == 12L && 2.5f == 2.5f);
+    check("a huge exponent", 1e300 > 1.0e299 && 1e-300 < 1.0e-299);
 }
