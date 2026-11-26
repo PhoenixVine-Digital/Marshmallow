@@ -586,3 +586,34 @@ fn tests_atlas(eng: &mut Engine) {
     eng.batch.end();
     check("while the same sprites from two textures taking turns are a send each ({eng.batch.draw_calls})", eng.batch.draw_calls == 12);
 }
+
+fn tests_skin_matrices() {
+    let puppet = model_load("assets/models/puppet.glb");
+    let walk = puppet.animation("walk");
+    let pose = puppet.pose(walk, 0.37f);
+    check("a pose has the matrices of each skin's joints, made with it ({pose.skin_mats.length()} skins of {puppet.skins.length()})", puppet.skins.length() > 0 && pose.skin_mats.length() == puppet.skins.length());
+    var all_match = true;
+    var s = 0;
+    while s < puppet.skins.length() {
+        let skin = puppet.skins.get(s);
+        let flat = pose.skin_mats.get(s);
+        if flat.length() != skin.joints.length() * 16 { all_match = false; }
+        var j = 0;
+        while j < skin.joints.length() && j < 96 {
+            let want = pose.world.get(skin.joints.get(j)).multiply(&skin.ibm.get(j));
+            let o = j * 16;
+            if !near(flat.get(o), want.m00, 0.0001f) || !near(flat.get(o + 5), want.m11, 0.0001f) || !near(flat.get(o + 10), want.m22, 0.0001f) || !near(flat.get(o + 3), want.m03, 0.0001f) || !near(flat.get(o + 7), want.m13, 0.0001f) || !near(flat.get(o + 11), want.m23, 0.0001f) { all_match = false; }
+            j = j + 1;
+        }
+        s = s + 1;
+    }
+    check("and they are each joint's place in the pose times its inverse bind matrix, row by row", all_match);
+    let later = puppet.pose(walk, 0.9f);
+    var differing = 0;
+    var d = 0;
+    while d < pose.skin_mats.get(0).length() && d < later.skin_mats.get(0).length() {
+        if !near(later.skin_mats.get(0).get(d), pose.skin_mats.get(0).get(d), 0.00001f) { differing = differing + 1; }
+        d = d + 1;
+    }
+    check("a different moment of the animation gives different matrices ({differing} numbers differ)", differing > 10);
+}

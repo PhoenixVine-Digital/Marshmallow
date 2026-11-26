@@ -1,0 +1,134 @@
+// A stress test of the 3D side of the engine: `MARSHMALLOW_STRESS3D=1 ./gradlew run`, shaped by environment variables, so frame times and where they go can be compared.
+//
+//   S3D_BOXES=n      n lit boxes in a square grid, each bobbing, drawn one by one with `draw_box` (default 2000)
+//   S3D_TREES=n      n trees (the model of the starter) instead of boxes
+//   S3D_SINGLE=1     draw the trees one by one with `draw_model` instead of in one go per part with the instance buffer
+//   S3D_PUPPETS=n    n animated characters (the starter's puppet, walking), each posed every frame and drawn with `draw_model_pose`
+//   S3D_SHADOWS=0    no shadows (they draw everything a second time, from the sun)
+//   S3D_LIGHTS=n     n point lights (up to 8)
+//   S3D_FX=1         bloom, outlines, fog and vignette on (the engine's post effects)
+//
+// Run with ENGINE_VSYNC=0 ENGINE_STATS=1 ENGINE_AUTOCLOSE=10 to see the frame time and its parts ("shadow", "main").
+use engine;
+use model;
+
+extern class JIntegerS3 = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+extern class EnvS3 = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+fn s3_int(name: String, default_value: Int) -> Int {
+    let v = EnvS3::getenv(name);
+    if v == null { return default_value; }
+    return JIntegerS3::parseInt(v);
+}
+
+// The scene: a floor and `n` things in a square, a little apart, bobbing with the time. Drawn the same way in the shadow pass and the main one.
+fn s3_draw(eng: &Engine, tree: &Model, trees: &ModelInstances, puppet: &Model, walk: Int, puppet_count: Int, boxes: Int, count_trees: Int, single: Bool, t: Float) {
+    eng.draw_box(0.0f, -0.6f, 0.0f, 400.0f, 0.5f, 400.0f, 0.55f, 0.6f, 0.5f);
+    var side = 1;
+    while side * side < boxes + count_trees { side = side + 1; }
+    var i = 0;
+    while i < boxes {
+        let gx = ((i % side) as Float - (side as Float) * 0.5f) * 1.7f;
+        let gz = ((i / side) as Float - (side as Float) * 0.5f) * 1.7f;
+        let bob = 0.5f + 0.25f * (PhMathS3::sin((t * 1.5f + (i as Float) * 0.37f) as Double) as Float);
+        let shade = 0.4f + 0.6f * (((i * 7) % 11) as Float) / 11.0f;
+        eng.draw_box(gx, bob, gz, 0.5f, 0.5f, 0.5f, shade, 0.5f + 0.4f * (((i * 3) % 7) as Float) / 7.0f, 1.0f - shade * 0.6f);
+        i = i + 1;
+    }
+    // animated characters in a grid, each a little out of step with the next
+    var pside = 1;
+    while pside * pside < puppet_count { pside = pside + 1; }
+    var p = 0;
+    while p < puppet_count {
+        let px = ((p % pside) as Float - (pside as Float) * 0.5f) * 2.0f;
+        let pz = ((p / pside) as Float - (pside as Float) * 0.5f) * 2.0f;
+        let pose = puppet.pose(walk, t + (p as Float) * 0.13f);
+        eng.draw_model_pose(puppet, &pose, px, 0.0f, pz, 1.7f, (p as Float) * 0.5f, 1.0f, 1.0f, 1.0f);
+        p = p + 1;
+    }
+    if count_trees > 0 {
+        trees.clear();
+        var k = 0;
+        while k < count_trees {
+            let gx = ((k % side) as Float - (side as Float) * 0.5f) * 2.4f;
+            let gz = ((k / side) as Float - (side as Float) * 0.5f) * 2.4f;
+            let yaw = (k as Float) * 0.7f;
+            if single {
+                eng.draw_model(tree, gx, 0.0f, gz, 2.2f, yaw, 0.45f, 0.7f, 0.5f);
+            } else {
+                let added = eng.instance_add(trees, tree, gx, 0.0f, gz, 2.2f, yaw);
+            }
+            k = k + 1;
+        }
+        if !single { eng.draw_instances(tree, trees, 0.45f, 0.7f, 0.5f); }
+    }
+}
+
+pub fn run_stress3d() {
+    var eng = Engine::start("3D stress", 1280, 720);
+    let tree_count = s3_int("S3D_TREES", 0);
+    let puppet_count = s3_int("S3D_PUPPETS", 0);
+    var box_count = s3_int("S3D_BOXES", 2000);
+    if (tree_count > 0 || puppet_count > 0) && EnvS3::getenv("S3D_BOXES") == null { box_count = 0; }
+    let single = EnvS3::getenv("S3D_SINGLE") != null;
+    let shadows = s3_int("S3D_SHADOWS", 1) != 0;
+    let lights = s3_int("S3D_LIGHTS", 0);
+    var side = 1;
+    while side * side < box_count + tree_count + puppet_count { side = side + 1; }
+    let reach = (side as Float) * 1.0f;
+    if shadows { eng.enable_shadows(2048, reach); }
+    // S3D_FX=1 turns them all on; S3D_FX=bloom,outline,fog,vignette,grain,ssao,pixel turns on just those named (to see what each costs)
+    let fx_text = EnvS3::getenv("S3D_FX");
+    if fx_text != null {
+        let all = fx_text == "1";
+        if all || fx_text.indexOf("bloom") >= 0 { eng.fx.bloom = 0.4f; }
+        if all || fx_text.indexOf("outline") >= 0 { eng.fx.outline = 0.8f; }
+        if all || fx_text.indexOf("vignette") >= 0 { eng.fx.vignette = 0.4f; }
+        if all || fx_text.indexOf("fog") >= 0 { eng.fx.fog_density = 0.01f; eng.fx.fog_r = 0.84f; eng.fx.fog_g = 0.81f; eng.fx.fog_b = 0.89f; }
+        if fx_text.indexOf("grain") >= 0 { eng.fx.grain = 0.05f; }
+        if fx_text.indexOf("ssao") >= 0 { eng.fx.ssao = 0.8f; eng.fx.ssao_radius = 0.6f; }
+        if fx_text.indexOf("pixel") >= 0 { eng.fx.pixel_size = 3.0f; }
+    }
+    let tree = model_load("assets/models/tree.obj");
+    let trees = ModelInstances::new(tree_count + 1);
+    let puppet = model_load("assets/models/puppet.glb");
+    let walk = puppet.animation("walk");
+    var t = 0.0f;
+    while eng.begin_frame() {
+        t = t + eng.dt;
+        var l = 0;
+        while l < lights {
+            let a = (l as Float) * 0.8f + t * 0.5f;
+            eng.add_light((PhMathS3::cos(a as Double) as Float) * reach * 0.5f, 2.0f, (PhMathS3::sin(a as Double) as Float) * reach * 0.5f, 12.0f, 1.0f, 0.7f, 0.4f);
+            l = l + 1;
+        }
+        if shadows {
+            eng.stats.begin("shadow");
+            if eng.begin_shadow(0.0f, 0.0f, 0.0f) {
+                s3_draw(&eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
+                eng.end_shadow();
+            }
+            eng.stats.end("shadow");
+        }
+        let cam = Camera3::orbit(0.0f, 1.0f, 0.0f, t * 0.15f, 0.55f, reach * 0.9f + 6.0f);
+        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+        eng.stats.begin("main");
+        s3_draw(&eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
+        eng.stats.end("main");
+        eng.stats.begin("post");
+        eng.end_3d();
+        eng.stats.end("post");
+        eng.end_frame();
+    }
+    eng.stop();
+}
+
+extern class PhMathS3 = "java.lang.Math" {
+    static fn sin(a: Double) -> Double;
+    static fn cos(a: Double) -> Double;
+}

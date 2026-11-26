@@ -1517,6 +1517,10 @@ fn main() {
         run_starter();
         return;
     }
+    if EnvM::getenv("MARSHMALLOW_STRESS3D") != null {
+        run_stress3d();
+        return;
+    }
     if EnvM::getenv("MARSHMALLOW_SHOWCASE") != null {
         run_showcase();
         return;

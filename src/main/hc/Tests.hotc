@@ -853,6 +853,7 @@ fn tests_point_shadows() {
     tests_engine_script(&mut eng);
     tests_atlas(&mut eng);
     tests_ui_culling(&mut eng);
+    tests_skin_matrices();
     tests_crash();
     tests_content();
     tests_big_numbers();
