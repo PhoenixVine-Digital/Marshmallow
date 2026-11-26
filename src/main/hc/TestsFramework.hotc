@@ -570,3 +570,21 @@ fn tests_framework_settings(eng: &mut Engine) {
     eng.actions.load_text(saved);
     eng.actions.load_text(map_before);
 }
+
+// A long list in a panel: what shows is drawn, what is scrolled out of the panel is left out.
+fn tests_ui_culling(eng: &mut Engine) {
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    var r = 0;
+    while r < 300 {
+        eng.ui.label("row {r}");
+        if eng.ui.button("button {r}") { r = r + 0; }
+        r = r + 1;
+    }
+    ui_frame_end(eng);
+    check("only what shows in the panel is drawn ({eng.ui.drawn} drawn, {eng.ui.culled} left out)", eng.ui.drawn > 10 && eng.ui.drawn < 150 && eng.ui.culled > 800);
+    ui_frame_start(eng, 900.0f, 700.0f, false);
+    eng.ui.label("a short panel");
+    if eng.ui.button("everything shows") { r = 0; }
+    ui_frame_end(eng);
+    check("a short panel leaves out nothing of its own ({eng.ui.culled})", eng.ui.culled == 0 && eng.ui.drawn >= 4);
+}
