@@ -95,6 +95,9 @@ fn tests_big_numbers() {
     check("past that it is scientific ({fmt_big(1.0e36)}, {fmt_big(1.234e45)}, {fmt_big(1.0e100)})", fmt_big(1.0e36) == "1.00e36" && fmt_big(1.234e45) == "1.23e45" && fmt_big(1.0e100) == "1.00e100");
     check("a value that rounds up to 1000 moves to the next name ({fmt_big(999999.0)})", fmt_big(999999.0) == "1.00M");
     check("a negative number has its sign ({fmt_big(-2500.0)})", fmt_big(-2500.0) == "-2.50K");
+    let infinity = 1.0e308 * 10.0;
+    check("infinity and not a number print as words and do not hang ({fmt_big(infinity)}, {fmt_big(infinity - infinity)}, {fmt_big(0.0 - infinity)})", fmt_big(infinity) == "Infinity" && fmt_big(infinity - infinity) == "NaN" && fmt_big(0.0 - infinity) == "-Infinity");
+    check("the largest number there is still has a power of ten ({fmt_big(1.7976931348623157e308)})", fmt_big(1.7976931348623157e308) == "1.80e308");
     var r = ContentReader::new();
     match json_parse("\{ \"cost\": 12345678901234.0, \"name\": \"x\" \}") {
         Ok { value: doc } => {
