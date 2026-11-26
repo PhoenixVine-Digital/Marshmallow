@@ -508,3 +508,25 @@ fn tests_game_motion() {
     var nothing = Vec<Float> { data: [], len: 0 };
     check("with no earlier poses nothing has", pose_motion(&nothing, &now).get(0) == 0.0f);
 }
+
+fn tests_engine_script(eng: &mut Engine) {
+    let saved_frame = eng.frame;
+    eng.script_frames.push(5); eng.script_x.push(100.0f); eng.script_y.push(50.0f); eng.script_down.push(false);
+    eng.script_frames.push(8); eng.script_x.push(120.0f); eng.script_y.push(60.0f); eng.script_down.push(true);
+    eng.key_frames.push(9); eng.key_codes.push(32);
+    eng.frame = 4;
+    check("before the script's first frame the real mouse is used (index {eng.script_index()})", eng.script_index() < 0);
+    eng.frame = 6;
+    check("from its frame the script holds the mouse (index {eng.script_index()}, button down {eng.left_down()})", eng.script_index() == 0 && !eng.left_down() && !eng.mouse_down(0));
+    eng.frame = 8;
+    check("and the next entry takes over from its own frame", eng.script_index() == 1 && eng.left_down() && eng.mouse_down(0));
+    eng.frame = 9;
+    check("a scripted key is pressed in its frame only", eng.key_pressed(32) && !eng.key_pressed(65));
+    eng.frame = 10;
+    check("and not after", !eng.key_pressed(32));
+    eng.script_frames.clear(); eng.script_x.clear(); eng.script_y.clear(); eng.script_down.clear();
+    eng.key_frames.clear(); eng.key_codes.clear();
+    eng.frame = saved_frame;
+    let cut = engine_split("10:1,2,0;12:3,4,1", ";");
+    check("the hooks cut their text at the separators ({cut.length()})", cut.length() == 2 && cut.get(0) == "10:1,2,0" && cut.get(1) == "12:3,4,1" && engine_split("x", ";").length() == 1);
+}
