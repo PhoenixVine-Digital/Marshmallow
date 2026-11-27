@@ -8,3 +8,10 @@ controls.json
 saves/
 
 tests/out/
+
+# the editor's own files, written next to the program
+crash.log
+marshmallow_theme.txt
+marshmallow_pick_result.txt
+hotchocolate.txt
+project.txt

@@ -1,0 +1,776 @@
+// The modeler of Marshmallow: a mesh made of faces (four corners or three) grouped into named groups that turn about a pivot, with a picture painted onto it.
+// A model is saved as glTF (`name.gltf` with `name.bin` and `name.png` beside it), which the engine's `model_load` reads: each group is a node, so the groups
+// can be animated (see the keyframes, later).
+//
+// The data: `pos` holds three numbers a vertex; `faces` holds four vertex numbers a face (the fourth is -1 for a triangle); `uvs` holds eight numbers a face
+// (u, v of each corner, v counted down from the top of the picture); `group_of` says which group a face is in. `groups` are the nodes: each has a parent
+// (-1 for none) and a pivot in model space (a group's own place is its pivot, and it turns about it).
+
+extern class JFloatBitsM = "java.lang.Float" {
+    static fn floatToIntBits(value: Float) -> Int;
+}
+
+struct MGroup {
+    name: String,
+    parent: Int,
+    px: Float,
+    py: Float,
+    pz: Float,
+}
+
+struct EditMesh {
+    pos: Vec<Float>,
+    faces: Vec<Int>,
+    uvs: Vec<Float>,
+    group_of: Vec<Int>,
+    groups: Vec<MGroup>,
+    tex_w: Int,
+    tex_h: Int,
+    // the picture: one number a pixel, 0xAARRGGBB
+    pixels: Vec<Int>,
+    // the animations (see ModelerAnim.hotc)
+    anims: Vec<MAnim>,
+}
+
+fn em_argb(a: Int, r: Int, g: Int, b: Int) -> Int {
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+fn em_new(tex_w: Int, tex_h: Int) -> EditMesh {
+    var px = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < tex_w * tex_h { px.push(em_argb(255, 200, 200, 200)); i = i + 1; }
+    return EditMesh {
+        pos: Vec<Float> { data: [], len: 0 }, faces: Vec<Int> { data: [], len: 0 }, uvs: Vec<Float> { data: [], len: 0 },
+        group_of: Vec<Int> { data: [], len: 0 }, groups: Vec<MGroup> { data: [], len: 0 }, tex_w: tex_w, tex_h: tex_h, pixels: px, anims: Vec<MAnim> { data: [], len: 0 },
+    };
+}
+
+fn em_add_group(m: &mut EditMesh, name: String, parent: Int, px: Float, py: Float, pz: Float) -> Int {
+    m.groups.push(MGroup { name: name, parent: parent, px: px, py: py, pz: pz });
+    return m.groups.length() - 1;
+}
+
+fn em_vertex_count(m: &EditMesh) -> Int { return m.pos.length() / 3; }
+fn em_face_count(m: &EditMesh) -> Int { return m.faces.length() / 4; }
+
+fn em_add_vertex(m: &mut EditMesh, x: Float, y: Float, z: Float) -> Int {
+    m.pos.push(x); m.pos.push(y); m.pos.push(z);
+    return m.pos.length() / 3 - 1;
+}
+
+// A face from vertices a, b, c, d (d = -1: a triangle) with its corners' picture places.
+fn em_add_face(m: &mut EditMesh, a: Int, b: Int, c: Int, d: Int, group: Int, uv: &Vec<Float>) {
+    m.faces.push(a); m.faces.push(b); m.faces.push(c); m.faces.push(d);
+    var i = 0;
+    while i < 8 { m.uvs.push(uv.get(i)); i = i + 1; }
+    m.group_of.push(group);
+}
+
+// The picture places of a quad filling cell `cell` of a grid of 3 by 2 cells on the picture.
+fn em_cell_quad(cell: Int) -> Vec<Float> {
+    let u0 = ((cell % 3) as Float) / 3.0f;
+    let u1 = u0 + 1.0f / 3.0f;
+    let v0 = ((cell / 3) as Float) / 2.0f;
+    let v1 = v0 + 0.5f;
+    var uv = vec_of(u0);
+    uv.push(v1); uv.push(u1); uv.push(v1); uv.push(u1); uv.push(v0); uv.push(u0); uv.push(v0);
+    return uv;
+}
+
+// A box centred on (cx, cy, cz) with half sizes hx, hy, hz, in `group`.
+fn em_add_box(m: &mut EditMesh, group: Int, cx: Float, cy: Float, cz: Float, hx: Float, hy: Float, hz: Float) {
+    let v0 = em_add_vertex(m, cx - hx, cy - hy, cz - hz);
+    let v1 = em_add_vertex(m, cx + hx, cy - hy, cz - hz);
+    let v2 = em_add_vertex(m, cx + hx, cy + hy, cz - hz);
+    let v3 = em_add_vertex(m, cx - hx, cy + hy, cz - hz);
+    let v4 = em_add_vertex(m, cx - hx, cy - hy, cz + hz);
+    let v5 = em_add_vertex(m, cx + hx, cy - hy, cz + hz);
+    let v6 = em_add_vertex(m, cx + hx, cy + hy, cz + hz);
+    let v7 = em_add_vertex(m, cx - hx, cy + hy, cz + hz);
+    em_add_face(m, v4, v5, v6, v7, group, &em_cell_quad(0));
+    em_add_face(m, v1, v0, v3, v2, group, &em_cell_quad(1));
+    em_add_face(m, v5, v1, v2, v6, group, &em_cell_quad(2));
+    em_add_face(m, v0, v4, v7, v3, group, &em_cell_quad(3));
+    em_add_face(m, v3, v7, v6, v2, group, &em_cell_quad(4));
+    em_add_face(m, v0, v1, v5, v4, group, &em_cell_quad(5));
+}
+
+// A cylinder standing on `cy - half_h` with `sides` sides (3 or more), in `group`.
+fn em_add_cylinder(m: &mut EditMesh, group: Int, cx: Float, cy: Float, cz: Float, radius: Float, half_h: Float, sides: Int) {
+    let first = em_vertex_count(m);
+    var i = 0;
+    while i < sides {
+        let a = (i as Float) / (sides as Float) * 6.2831853f;
+        let x = cx + radius * (Math::cos(a as Double) as Float);
+        let z = cz + radius * (Math::sin(a as Double) as Float);
+        em_add_vertex(m, x, cy - half_h, z);
+        em_add_vertex(m, x, cy + half_h, z);
+        i = i + 1;
+    }
+    let bottom_mid = em_add_vertex(m, cx, cy - half_h, cz);
+    let top_mid = em_add_vertex(m, cx, cy + half_h, cz);
+    i = 0;
+    while i < sides {
+        let j = (i + 1) % sides;
+        let u0 = (i as Float) / (sides as Float) / 3.0f;
+        let u1 = ((i + 1) as Float) / (sides as Float) / 3.0f;
+        var side_uv = vec_of(u1);
+        side_uv.push(0.5f); side_uv.push(u0); side_uv.push(0.5f); side_uv.push(u0); side_uv.push(0.0f); side_uv.push(u1); side_uv.push(0.0f);
+        em_add_face(m, first + 2 * j, first + 2 * i, first + 2 * i + 1, first + 2 * j + 1, group, &side_uv);
+        let a0 = (i as Float) / (sides as Float) * 6.2831853f;
+        let a1 = ((i + 1) as Float) / (sides as Float) * 6.2831853f;
+        let c0 = 0.5f * (Math::cos(a0 as Double) as Float);
+        let s0 = 0.5f * (Math::sin(a0 as Double) as Float);
+        let c1 = 0.5f * (Math::cos(a1 as Double) as Float);
+        let s1 = 0.5f * (Math::sin(a1 as Double) as Float);
+        var top_uv = vec_of(0.5f);
+        top_uv.push(0.75f); top_uv.push(1.0f / 3.0f + 0.1667f + c1 * 0.3333f); top_uv.push(0.25f + s1 * 0.5f); top_uv.push(1.0f / 3.0f + 0.1667f + c0 * 0.3333f); top_uv.push(0.25f + s0 * 0.5f);
+        var cap_a = vec_of(top_uv.get(0));
+        cap_a.push(top_uv.get(1)); cap_a.push(top_uv.get(2)); cap_a.push(top_uv.get(3)); cap_a.push(top_uv.get(4)); cap_a.push(top_uv.get(5)); cap_a.push(0.0f); cap_a.push(0.0f);
+        em_add_face(m, top_mid, first + 2 * j + 1, first + 2 * i + 1, -1, group, &cap_a);
+        em_add_face(m, bottom_mid, first + 2 * i, first + 2 * j, -1, group, &cap_a);
+        i = i + 1;
+    }
+}
+
+// ---- saving as glTF ----
+
+fn em_put_f(out: &mut Vec<Int>, v: Float) {
+    let b = JFloatBitsM::floatToIntBits(v);
+    out.push(b & 255); out.push((b >> 8) & 255); out.push((b >> 16) & 255); out.push((b >> 24) & 255);
+}
+
+fn em_put_u(out: &mut Vec<Int>, v: Int) {
+    out.push(v & 255); out.push((v >> 8) & 255); out.push((v >> 16) & 255); out.push((v >> 24) & 255);
+}
+
+fn em_base_name(path: String) -> String {
+    let cut = str_last_index_of(path, "/");
+    if cut < 0 { return path; }
+    return path.substring(cut + 1, path.length());
+}
+
+// Adds a buffer view (and its accessor) for `count` things of `kind` that were just written to `bin` from byte `start`; returns the accessor's number.
+fn em_accessor(views: &Json, accessors: &Json, bin: &Vec<Int>, start: Int, component: Int, count: Int, kind: String, target: Int, lo: &Vec<Float>, hi: &Vec<Float>) -> Int {
+    let view = json_object();
+    json_set(&view, "buffer", json_num(0.0));
+    json_set(&view, "byteOffset", json_num(start as Double));
+    json_set(&view, "byteLength", json_num((bin.length() - start) as Double));
+    if target > 0 { json_set(&view, "target", json_num(target as Double)); }
+    json_push(views, view);
+    let acc = json_object();
+    json_set(&acc, "bufferView", json_num((json_len(views) - 1) as Double));
+    json_set(&acc, "componentType", json_num(component as Double));
+    json_set(&acc, "count", json_num(count as Double));
+    json_set(&acc, "type", json_str(kind));
+    if lo.length() > 0 {
+        let a = json_array();
+        let b = json_array();
+        var i = 0;
+        while i < lo.length() { json_push(&a, json_num(lo.get(i) as Double)); json_push(&b, json_num(hi.get(i) as Double)); i = i + 1; }
+        json_set(&acc, "min", a);
+        json_set(&acc, "max", b);
+    }
+    json_push(accessors, acc);
+    return json_len(accessors) - 1;
+}
+
+// Writes `<base>.gltf`, `<base>.bin` and `<base>.png`; the empty string when it worked, otherwise what went wrong.
+fn em_save_gltf(m: &EditMesh, base: String) -> String {
+    var bin = Vec<Int> { data: [], len: 0 };
+    let views = json_array();
+    let accessors = json_array();
+    let meshes = json_array();
+    let nodes = json_array();
+    var node_of = Vec<Int> { data: [], len: 0 };
+    var g = 0;
+    while g < m.groups.length() { node_of.push(g); g = g + 1; }
+    g = 0;
+    while g < m.groups.length() {
+        let grp = m.groups.get(g);
+        // the group's corners, one set a face corner (so every face is flat and has its own picture places)
+        var p = Vec<Float> { data: [], len: 0 };
+        var n = Vec<Float> { data: [], len: 0 };
+        var t = Vec<Float> { data: [], len: 0 };
+        var idx = Vec<Int> { data: [], len: 0 };
+        var f = 0;
+        while f < em_face_count(m) {
+            if m.group_of.get(f) == g {
+                let corners = if_face_corners(m, f);
+                let a = m.faces.get(4 * f);
+                let b = m.faces.get(4 * f + 1);
+                let c = m.faces.get(4 * f + 2);
+                let ux = m.pos.get(3 * b) - m.pos.get(3 * a);
+                let uy = m.pos.get(3 * b + 1) - m.pos.get(3 * a + 1);
+                let uz = m.pos.get(3 * b + 2) - m.pos.get(3 * a + 2);
+                let vx = m.pos.get(3 * c) - m.pos.get(3 * a);
+                let vy = m.pos.get(3 * c + 1) - m.pos.get(3 * a + 1);
+                let vz = m.pos.get(3 * c + 2) - m.pos.get(3 * a + 2);
+                var nx = uy * vz - uz * vy;
+                var ny = uz * vx - ux * vz;
+                var nz = ux * vy - uy * vx;
+                let len = Math::sqrt((nx * nx + ny * ny + nz * nz) as Double) as Float;
+                if len > 0.000001f { nx = nx / len; ny = ny / len; nz = nz / len; }
+                let base_at = p.length() / 3;
+                var k = 0;
+                while k < corners {
+                    let vi = m.faces.get(4 * f + k);
+                    p.push(m.pos.get(3 * vi) - grp.px); p.push(m.pos.get(3 * vi + 1) - grp.py); p.push(m.pos.get(3 * vi + 2) - grp.pz);
+                    n.push(nx); n.push(ny); n.push(nz);
+                    t.push(m.uvs.get(8 * f + 2 * k)); t.push(m.uvs.get(8 * f + 2 * k + 1));
+                    k = k + 1;
+                }
+                var tri = 1;
+                while tri + 1 < corners {
+                    idx.push(base_at); idx.push(base_at + tri); idx.push(base_at + tri + 1);
+                    tri = tri + 1;
+                }
+            }
+            f = f + 1;
+        }
+        let node = json_object();
+        json_set(&node, "name", json_str(grp.name));
+        var tx = grp.px;
+        var ty = grp.py;
+        var tz = grp.pz;
+        if grp.parent >= 0 {
+            tx = tx - m.groups.get(grp.parent).px; ty = ty - m.groups.get(grp.parent).py; tz = tz - m.groups.get(grp.parent).pz;
+        }
+        let tr = json_array();
+        json_push(&tr, json_num(tx as Double)); json_push(&tr, json_num(ty as Double)); json_push(&tr, json_num(tz as Double));
+        json_set(&node, "translation", tr);
+        if p.length() > 0 {
+            var lo = vec_of(p.get(0));
+            lo.push(p.get(1)); lo.push(p.get(2));
+            var hi = vec_of(p.get(0));
+            hi.push(p.get(1)); hi.push(p.get(2));
+            var v = 1;
+            while v < p.length() / 3 {
+                var c = 0;
+                while c < 3 {
+                    if p.get(3 * v + c) < lo.get(c) { lo.set(c, p.get(3 * v + c)); }
+                    if p.get(3 * v + c) > hi.get(c) { hi.set(c, p.get(3 * v + c)); }
+                    c = c + 1;
+                }
+                v = v + 1;
+            }
+            let none = Vec<Float> { data: [], len: 0 };
+            var at = bin.length();
+            var i = 0;
+            while i < p.length() { em_put_f(&mut bin, p.get(i)); i = i + 1; }
+            let a_pos = em_accessor(&views, &accessors, &bin, at, 5126, p.length() / 3, "VEC3", 34962, &lo, &hi);
+            at = bin.length();
+            i = 0;
+            while i < n.length() { em_put_f(&mut bin, n.get(i)); i = i + 1; }
+            let a_nrm = em_accessor(&views, &accessors, &bin, at, 5126, n.length() / 3, "VEC3", 34962, &none, &none);
+            at = bin.length();
+            i = 0;
+            while i < t.length() { em_put_f(&mut bin, t.get(i)); i = i + 1; }
+            let a_uv = em_accessor(&views, &accessors, &bin, at, 5126, t.length() / 2, "VEC2", 34962, &none, &none);
+            at = bin.length();
+            i = 0;
+            while i < idx.length() { em_put_u(&mut bin, idx.get(i)); i = i + 1; }
+            let a_idx = em_accessor(&views, &accessors, &bin, at, 5125, idx.length(), "SCALAR", 34963, &none, &none);
+            let prim = json_object();
+            let attrs = json_object();
+            json_set(&attrs, "POSITION", json_num(a_pos as Double));
+            json_set(&attrs, "NORMAL", json_num(a_nrm as Double));
+            json_set(&attrs, "TEXCOORD_0", json_num(a_uv as Double));
+            json_set(&prim, "attributes", attrs);
+            json_set(&prim, "indices", json_num(a_idx as Double));
+            json_set(&prim, "material", json_num(0.0));
+            let prims = json_array();
+            json_push(&prims, prim);
+            let mesh = json_object();
+            json_set(&mesh, "primitives", prims);
+            json_push(&meshes, mesh);
+            json_set(&node, "mesh", json_num((json_len(&meshes) - 1) as Double));
+        }
+        // the children of this group
+        let kids = json_array();
+        var h = 0;
+        while h < m.groups.length() {
+            if m.groups.get(h).parent == g { json_push(&kids, json_num(h as Double)); }
+            h = h + 1;
+        }
+        if json_len(&kids) > 0 { json_set(&node, "children", kids); }
+        json_push(&nodes, node);
+        g = g + 1;
+    }
+    // the animations: for each group with keys, its translation (the rest place plus the offset), turn (a quaternion) and scale over the times of its keys
+    let animations = json_array();
+    var an = 0;
+    while an < m.anims.length() {
+        let anim = m.anims.get(an);
+        let samplers = json_array();
+        let channels = json_array();
+        var ag = 0;
+        while ag < m.groups.length() {
+            let ks = em_group_keys(&anim, ag);
+            if ks.length() > 0 {
+                let rest = em_rest_offset(m, ag);
+                // the times to write: every key, and between two keys of which the first is eased a few more (the glTF can only go straight between two samples, so the easing is
+                // written as the points it passes through; "hold, then jump" is one more just before the next key)
+                var ts = Vec<Float> { data: [], len: 0 };
+                var ki = 0;
+                while ki < ks.length() {
+                    let kt = anim.keys.get(ks.get(ki)).time;
+                    ts.push(kt);
+                    if ki + 1 < ks.length() {
+                        let e = anim.keys.get(ks.get(ki)).ease;
+                        let nt = anim.keys.get(ks.get(ki + 1)).time;
+                        if e == 2 && nt - kt > 0.004f { ts.push(nt - 0.001f); }
+                        if (e == 1 || e == 3 || e == 4) && nt - kt > 0.02f {
+                            var step = 1;
+                            while step < 6 { ts.push(kt + (nt - kt) * (step as Float) / 6.0f); step = step + 1; }
+                        }
+                    }
+                    ki = ki + 1;
+                }
+                var at = bin.length();
+                ki = 0;
+                while ki < ts.length() { em_put_f(&mut bin, ts.get(ki)); ki = ki + 1; }
+                let lo = vec_of(ts.get(0));
+                let hi = vec_of(ts.get(ts.length() - 1));
+                let none = Vec<Float> { data: [], len: 0 };
+                let a_time = em_accessor(&views, &accessors, &bin, at, 5126, ts.length(), "SCALAR", 0, &lo, &hi);
+                at = bin.length();
+                ki = 0;
+                while ki < ts.length() {
+                    let pv = em_sample_euler(&anim, ag, ts.get(ki));
+                    em_put_f(&mut bin, rest.x + pv.get(0)); em_put_f(&mut bin, rest.y + pv.get(1)); em_put_f(&mut bin, rest.z + pv.get(2));
+                    ki = ki + 1;
+                }
+                let a_move = em_accessor(&views, &accessors, &bin, at, 5126, ts.length(), "VEC3", 0, &none, &none);
+                at = bin.length();
+                ki = 0;
+                while ki < ts.length() {
+                    let q = em_sample_quat(&anim, ag, ts.get(ki));
+                    em_put_f(&mut bin, q.get(0)); em_put_f(&mut bin, q.get(1)); em_put_f(&mut bin, q.get(2)); em_put_f(&mut bin, q.get(3));
+                    ki = ki + 1;
+                }
+                let a_turn = em_accessor(&views, &accessors, &bin, at, 5126, ts.length(), "VEC4", 0, &none, &none);
+                at = bin.length();
+                ki = 0;
+                while ki < ts.length() {
+                    let sv = em_sample_euler(&anim, ag, ts.get(ki));
+                    em_put_f(&mut bin, sv.get(6)); em_put_f(&mut bin, sv.get(7)); em_put_f(&mut bin, sv.get(8));
+                    ki = ki + 1;
+                }
+                let a_size = em_accessor(&views, &accessors, &bin, at, 5126, ts.length(), "VEC3", 0, &none, &none);
+                var out_of = vec_of(a_move);
+                out_of.push(a_turn); out_of.push(a_size);
+                let paths = vec_of("translation");
+                var path_list = paths;
+                path_list.push("rotation"); path_list.push("scale");
+                var pi = 0;
+                while pi < 3 {
+                    let sampler = json_object();
+                    json_set(&sampler, "input", json_num(a_time as Double));
+                    json_set(&sampler, "output", json_num(out_of.get(pi) as Double));
+                    json_set(&sampler, "interpolation", json_str("LINEAR"));
+                    json_push(&samplers, sampler);
+                    let target = json_object();
+                    json_set(&target, "node", json_num(ag as Double));
+                    json_set(&target, "path", json_str(path_list.get(pi)));
+                    let channel = json_object();
+                    json_set(&channel, "sampler", json_num((json_len(&samplers) - 1) as Double));
+                    json_set(&channel, "target", target);
+                    json_push(&channels, channel);
+                    pi = pi + 1;
+                }
+            }
+            ag = ag + 1;
+        }
+        if json_len(&channels) > 0 {
+            let ao = json_object();
+            json_set(&ao, "name", json_str(anim.name));
+            json_set(&ao, "samplers", samplers);
+            json_set(&ao, "channels", channels);
+            let extras = json_object();
+            json_set(&extras, "loop", json_bool(anim.looping));
+            json_set(&extras, "length", json_num(anim.length as Double));
+            json_set(&ao, "extras", extras);
+            json_push(&animations, ao);
+        }
+        an = an + 1;
+    }
+    let roots = json_array();
+    g = 0;
+    while g < m.groups.length() {
+        if m.groups.get(g).parent < 0 { json_push(&roots, json_num(g as Double)); }
+        g = g + 1;
+    }
+    let scene = json_object();
+    json_set(&scene, "nodes", roots);
+    let scenes = json_array();
+    json_push(&scenes, scene);
+
+    let doc = json_object();
+    let asset = json_object();
+    json_set(&asset, "version", json_str("2.0"));
+    json_set(&asset, "generator", json_str("Marshmallow modeler"));
+    json_set(&doc, "asset", asset);
+    json_set(&doc, "scene", json_num(0.0));
+    json_set(&doc, "scenes", scenes);
+    json_set(&doc, "nodes", nodes);
+    json_set(&doc, "meshes", meshes);
+    json_set(&doc, "accessors", accessors);
+    json_set(&doc, "bufferViews", views);
+    let buffer = json_object();
+    json_set(&buffer, "uri", json_str("{em_base_name(base)}.bin"));
+    json_set(&buffer, "byteLength", json_num(bin.length() as Double));
+    let buffers = json_array();
+    json_push(&buffers, buffer);
+    json_set(&doc, "buffers", buffers);
+    if json_len(&animations) > 0 { json_set(&doc, "animations", animations); }
+    // the picture, sampled crisply (pixel art)
+    let image = json_object();
+    json_set(&image, "uri", json_str("{em_base_name(base)}.png"));
+    let images = json_array();
+    json_push(&images, image);
+    json_set(&doc, "images", images);
+    let sampler = json_object();
+    json_set(&sampler, "magFilter", json_num(9728.0));
+    json_set(&sampler, "minFilter", json_num(9728.0));
+    let samplers = json_array();
+    json_push(&samplers, sampler);
+    json_set(&doc, "samplers", samplers);
+    let texture = json_object();
+    json_set(&texture, "source", json_num(0.0));
+    json_set(&texture, "sampler", json_num(0.0));
+    let textures = json_array();
+    json_push(&textures, texture);
+    json_set(&doc, "textures", textures);
+    let base_tex = json_object();
+    json_set(&base_tex, "index", json_num(0.0));
+    let pbr = json_object();
+    json_set(&pbr, "baseColorTexture", base_tex);
+    json_set(&pbr, "metallicFactor", json_num(0.0));
+    json_set(&pbr, "roughnessFactor", json_num(1.0));
+    let material = json_object();
+    json_set(&material, "pbrMetallicRoughness", pbr);
+    json_set(&material, "alphaMode", json_str("MASK"));
+    let materials = json_array();
+    json_push(&materials, material);
+    json_set(&doc, "materials", materials);
+
+    match fs_write_bytes("{base}.bin", &bin) {
+        Ok { value: done } => {}
+        Err { error: e } => { return "could not write {base}.bin: {e}"; }
+    }
+    match fs_write_file("{base}.gltf", json_to_string(&doc)) {
+        Ok { value: done } => {}
+        Err { error: e } => { return "could not write {base}.gltf: {e}"; }
+    }
+    let image_out = JImageW::new(m.tex_w, m.tex_h, 2);
+    var y = 0;
+    while y < m.tex_h {
+        var x = 0;
+        while x < m.tex_w { image_out.setRGB(x, y, m.pixels.get(y * m.tex_w + x)); x = x + 1; }
+        y = y + 1;
+    }
+    ImageIOW::write(image_out as JRenderedW, "png", JFileW::new("{base}.png"));
+    return "";
+}
+
+// How many corners face `f` has (3 or 4).
+fn if_face_corners(m: &EditMesh, f: Int) -> Int {
+    if m.faces.get(4 * f + 3) < 0 { return 3; }
+    return 4;
+}
+
+// ---- a small model for tests and for starting from ----
+
+fn em_sample() -> EditMesh {
+    var m = em_new(48, 32);
+    let body = em_add_group(&mut m, "body", -1, 0.0f, 0.0f, 0.0f);
+    let head = em_add_group(&mut m, "head", body, 0.0f, 1.2f, 0.0f);
+    em_add_box(&mut m, body, 0.0f, 0.6f, 0.0f, 0.5f, 0.6f, 0.3f);
+    em_add_cylinder(&mut m, head, 0.0f, 1.5f, 0.0f, 0.3f, 0.3f, 8);
+    // a checker so the picture can be told from a flat colour
+    var y = 0;
+    while y < m.tex_h {
+        var x = 0;
+        while x < m.tex_w {
+            var c = em_argb(255, 91, 63, 160);
+            if ((x / 4) + (y / 4)) % 2 == 0 { c = em_argb(255, 232, 184, 74); }
+            m.pixels.set(y * m.tex_w + x, c);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return m;
+}
+
+// `WHISK_MODEL_TEST=<path without extension>`: makes the sample model, saves it, reads it back with the engine's loader and says what it found.
+fn modeler_selftest(base: String) {
+    let m = em_sample();
+    let problem = em_save_gltf(&m, base);
+    if problem != "" { print("model test: {problem}"); return; }
+    let loaded = model_parse("{base}.gltf");
+    print("model test: ok={loaded.ok} triangles={loaded.triangles} parts={loaded.parts.length()} nodes={loaded.nodes.length()} textured={loaded.textured}");
+    modeler_edit_selftest();
+    picker_selftest();
+    modeler_paint_selftest();
+    modeler_anim_selftest(base);
+    modeler_ease_selftest("{base}_ease");
+    modeler_import_selftest("{base}_import");
+}
+
+// The editing operations on a box, counted: extrude, merge, mirror, delete faces, and a copy that can be put back. Prints one line.
+fn modeler_edit_selftest() {
+    var ok = true;
+    var m = em_new(16, 16);
+    let g = em_add_group(&mut m, "g", -1, 0.0f, 0.0f, 0.0f);
+    em_add_box(&mut m, g, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f);
+    let before = em_clone(&m);
+    em_extrude(&mut m, &vec_of(4), 0.25f);
+    let extruded = em_face_count(&m);
+    if extruded != 10 { ok = false; }
+    // the extruded top is 0.25 above the old one
+    var top_y = 0.0f;
+    var k = 0;
+    while k < 4 { top_y = top_y + m.pos.get(3 * m.faces.get(16 + k) + 1); k = k + 1; }
+    if abs_f(top_y / 4.0f - 0.75f) > 0.001f { ok = false; }
+    em_restore(&mut m, &before);
+    let restored = em_face_count(&m);
+    if restored != 6 { ok = false; }
+    em_merge(&mut m, &vec_of(0));
+    var two = vec_of(0);
+    two.push(1);
+    em_merge(&mut m, &two);
+    var tris = 0;
+    var f = 0;
+    while f < em_face_count(&m) { if m.faces.get(4 * f + 3) < 0 { tris = tris + 1; } f = f + 1; }
+    if em_face_count(&m) != 6 || tris != 2 { ok = false; }
+    var n = em_new(16, 16);
+    em_add_group(&mut n, "g", -1, 0.0f, 0.0f, 0.0f);
+    em_add_box(&mut n, 0, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f);
+    let made = em_mirror_group(&mut n, 0, 0);
+    if made != 6 || em_face_count(&n) != 12 { ok = false; }
+    var doomed = vec_of(0);
+    doomed.push(1);
+    em_delete_faces(&mut n, &doomed);
+    if em_face_count(&n) != 10 { ok = false; }
+    print("model edit test: extruded={extruded} restored={restored} merged={em_face_count(&m)} triangles={tris} mirrored={made} left={em_face_count(&n)} ok={ok}");
+}
+
+// The picture: faces get rectangles that do not overlap (the picture grows to fit them), painting, fill, and a new layout that takes the paint along. Prints one line.
+fn modeler_paint_selftest() {
+    var ok = true;
+    var m = em_new(16, 16);
+    em_add_group(&mut m, "g", -1, 0.0f, 0.0f, 0.0f);
+    em_add_box(&mut m, 0, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f, 0.5f);
+    em_place_new(&mut m, 0, 16.0f);
+    let after_box = em_face_count(&m);
+    let first_cyl = em_face_count(&m);
+    em_add_cylinder(&mut m, 0, 2.0f, 0.0f, 0.0f, 0.4f, 0.4f, 8);
+    em_place_new(&mut m, first_cyl, 16.0f);
+    // no two faces share a pixel, and all are inside the picture
+    var seen = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < m.tex_w * m.tex_h { seen.push(0); i = i + 1; }
+    var rect = Vec<Int> { data: [], len: 0 };
+    var overlap = 0;
+    var f = 0;
+    while f < em_face_count(&m) {
+        em_face_rect(&m, f, &mut rect);
+        if rect.get(0) < 0 || rect.get(1) < 0 || rect.get(0) + rect.get(2) > m.tex_w || rect.get(1) + rect.get(3) > m.tex_h { ok = false; }
+        var y = rect.get(1);
+        while y < rect.get(1) + rect.get(3) && y < m.tex_h {
+            var x = rect.get(0);
+            while x < rect.get(0) + rect.get(2) && x < m.tex_w {
+                if seen.get(y * m.tex_w + x) > 0 { overlap = overlap + 1; }
+                seen.set(y * m.tex_w + x, 1);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        f = f + 1;
+    }
+    if overlap > 0 { ok = false; }
+    let sheet = m.tex_w;
+    // paint: a dot, a line, a fill
+    let red = em_argb(255, 255, 0, 77);
+    em_paint_dot(&mut m, 1, 1, 3, red);
+    var painted = 0;
+    i = 0;
+    while i < m.pixels.length() { if m.pixels.get(i) == red { painted = painted + 1; } i = i + 1; }
+    if painted != 9 { ok = false; }
+    em_paint_line(&mut m, 5, 5, 10, 5, 1, red);
+    let blue = em_argb(255, 41, 173, 255);
+    em_fill(&mut m, m.tex_w - 1, m.tex_h - 1, blue);
+    var blues = 0;
+    i = 0;
+    while i < m.pixels.length() { if m.pixels.get(i) == blue { blues = blues + 1; } i = i + 1; }
+    // everything but the 9 + 6 red pixels is joined and filled
+    if blues != m.tex_w * m.tex_h - 15 { ok = false; }
+    // a new layout takes the paint of a face along: paint the first pixel of face 0 and find it again
+    em_face_rect(&m, 0, &mut rect);
+    em_set_pixel(&mut m, rect.get(0), rect.get(1), em_argb(255, 1, 2, 3));
+    em_relayout_all(&mut m, 16.0f);
+    em_face_rect(&m, 0, &mut rect);
+    let moved = m.pixels.get(rect.get(1) * m.tex_w + rect.get(0)) == em_argb(255, 1, 2, 3);
+    if !moved { ok = false; }
+    print("model paint test: faces={em_face_count(&m)} box={after_box} sheet={sheet} overlap={overlap} painted={painted} blues={blues} kept={moved} ok={ok}");
+}
+
+// Animation: blending between keys, the matrices of a posed group, and saving (glTF read back by the loader, mesh.json read back by the editor). Prints one line.
+fn modeler_anim_selftest(base: String) {
+    var ok = true;
+    var m = em_sample();
+    var wave = em_anim_new("wave");
+    // the head turns 90 degrees about y over a second; the body moves 1 along x over the same second
+    var head_a = em_pose_rest();
+    var head_b = em_pose_rest();
+    head_b.set(4, 90.0f);
+    em_key_set(&mut wave, 1, 0.0f, &head_a);
+    em_key_set(&mut wave, 1, 1.0f, &head_b);
+    var body_a = em_pose_rest();
+    var body_b = em_pose_rest();
+    body_b.set(0, 1.0f);
+    em_key_set(&mut wave, 0, 1.0f, &body_b);
+    em_key_set(&mut wave, 0, 0.0f, &body_a);
+    // (keys went in out of order: they are kept in time order)
+    if wave.keys.get(0).time > wave.keys.get(1).time || wave.keys.get(1).time > wave.keys.get(2).time { ok = false; }
+    let half = em_sample_euler(&wave, 1, 0.5f);
+    if abs_f(half.get(4) - 45.0f) > 0.001f { ok = false; }
+    // before the first key and after the last key the pose holds
+    if abs_f(em_sample_euler(&wave, 0, 5.0f).get(0) - 1.0f) > 0.001f || abs_f(em_sample_euler(&wave, 1, -1.0f).get(4)) > 0.001f { ok = false; }
+    // an animation with no keys for a group leaves it at rest
+    if abs_f(em_sample_euler(&wave, 7, 0.3f).get(6) - 1.0f) > 0.001f { ok = false; }
+    // where the head's own space goes at 0.5 s: its pivot at (0.5, 1.2, 0), and a point one unit ahead of it (z) turned 45 degrees about y
+    let w = em_group_world(&m, &wave, true, 1, 0.5f, 0);
+    var ox = w.m03;
+    var oy = w.m13;
+    var oz = w.m23;
+    if abs_f(ox - 0.5f) > 0.001f || abs_f(oy - 1.2f) > 0.001f || abs_f(oz) > 0.001f { ok = false; }
+    let tx = w.m00 * 0.0f + w.m01 * 0.0f + w.m02 * 1.0f + w.m03;
+    let tz = w.m20 * 0.0f + w.m21 * 0.0f + w.m22 * 1.0f + w.m23;
+    if abs_f(tx - (0.5f + 0.70710678f)) > 0.001f || abs_f(tz - 0.70710678f) > 0.001f { ok = false; }
+    // at rest (not posed) the matrix is just the pivot
+    let rest = em_group_world(&m, &wave, false, 1, 0.5f, 0);
+    if abs_f(rest.m13 - 1.2f) > 0.001f || abs_f(rest.m03) > 0.001f { ok = false; }
+    m.anims.push(wave);
+    let problem = em_save_all(&m, base);
+    if problem != "" { print("model anim test: {problem}"); return; }
+    let loaded = model_parse("{base}.gltf");
+    var duration = 0.0f;
+    var channels = 0;
+    if loaded.anims.length() > 0 { duration = loaded.anims.get(0).duration; channels = loaded.anims.get(0).ch_node.length(); }
+    if loaded.anims.length() != 1 || abs_f(duration - 1.0f) > 0.001f || channels != 6 { ok = false; }
+    var back = em_new(8, 8);
+    let again = em_load(base, &mut back);
+    if again != "" || back.anims.length() != 1 || back.anims.get(0).keys.length() != 4 || back.anims.get(0).name != "wave" { ok = false; }
+    // taking a group away takes its keys with it and renumbers the rest
+    em_delete_group(&mut back, 0);
+    let left = back.anims.get(0).keys.length();
+    if left != 2 || back.anims.get(0).keys.get(0).group != 0 { ok = false; }
+    print("model anim test: loaded={loaded.anims.length()} duration={duration} channels={channels} keys={back.anims.length()} after_delete={left} ok={ok}");
+}
+
+// Importing a model made elsewhere (the project's puppet.glb, when it has one): groups, faces, colours and animations come through, and the result saves and reads back.
+fn modeler_import_selftest(base: String) {
+    let src = "{PREFAB_ROOT}/assets/models/puppet.glb";
+    if !fs_is_file(src) { print("model import test: no {src}, skipped"); return; }
+    var ok = true;
+    let original = model_parse(src);
+    var m = em_new(8, 8);
+    let problem = em_import(src, 16.0f, &mut m);
+    if problem != "" { print("model import test: {problem}"); return; }
+    if m.groups.length() != original.nodes.length() || em_face_count(&m) < 100 || m.anims.length() != original.anims.length() { ok = false; }
+    // the head's group exists under the spine, and the legs have keys in the walk
+    let walk = m.anims.get(original.animation("walk"));
+    var leg = -1;
+    var g = 0;
+    while g < m.groups.length() { if m.groups.get(g).name == "leg left" { leg = g; } g = g + 1; }
+    let leg_keys = em_group_keys(&walk, leg).length();
+    if leg < 0 || leg_keys < 2 { ok = false; }
+    // the leg is turned at some time of the walk (a swing), and rests at 0 turn elsewhere
+    var most = 0.0f;
+    var k = 0;
+    while k < leg_keys {
+        let key = walk.keys.get(em_group_keys(&walk, leg).get(k));
+        if abs_f(key.rx) > most { most = abs_f(key.rx); }
+        k = k + 1;
+    }
+    if most < 5.0f { ok = false; }
+    // every face has a colour of its own on the picture (not left at the grey of an empty one)
+    var grey = 0;
+    var f = 0;
+    var rect = Vec<Int> { data: [], len: 0 };
+    while f < em_face_count(&m) {
+        em_face_rect(&m, f, &mut rect);
+        if m.pixels.get(rect.get(1) * m.tex_w + rect.get(0)) == em_pixel_default() { grey = grey + 1; }
+        f = f + 1;
+    }
+    if grey > 0 { ok = false; }
+    let saved = em_save_all(&m, base);
+    if saved != "" { print("model import test: {saved}"); return; }
+    let again = model_parse("{base}.gltf");
+    if again.anims.length() != original.anims.length() || again.nodes.length() != original.nodes.length() { ok = false; }
+    print("model import test: groups={m.groups.length()} faces={em_face_count(&m)} anims={m.anims.length()} walk_leg_keys={leg_keys} swing={most} sheet={m.tex_w} grey_faces={grey} reloaded_anims={again.anims.length()} ok={ok}");
+}
+
+// The picker's answer from the system's file window: inside the project it is a relative path; outside, a model may be saved (the whole path after a "/") and nothing else may be opened.
+fn picker_selftest() {
+    var ok = true;
+    var p = picker_new();
+    picker_resolve(&mut p, "C:/work/Marshmallow", "C:/work/Marshmallow/assets/models/vase.obj", false, "../Marshmallow");
+    if p.pending != 1 || p.result != "assets/models/vase.obj" { ok = false; }
+    var q = picker_new();
+    picker_resolve(&mut q, "C:/work/Marshmallow", "C:/elsewhere/vase.obj", false, "../Marshmallow");
+    if q.pending != 2 || q.result != "" || q.note.length() == 0 { ok = false; }
+    var r = picker_new();
+    picker_resolve(&mut r, "C:/work/Marshmallow", "C:/elsewhere/new_model.mesh.json", true, "../Marshmallow");
+    if r.pending != 1 || r.result != "/C:/elsewhere/new_model.mesh.json" { ok = false; }
+    // a folder whose name only starts like the project's is not inside it
+    var t = picker_new();
+    picker_resolve(&mut t, "C:/work/Marshmallow", "C:/work/MarshmallowOld/x.glb", false, "../Marshmallow");
+    if t.pending != 2 { ok = false; }
+    if picker_slashes("C:\\work\\a") != "C:/work/a" { ok = false; }
+    print("picker test: inside={p.result} outside_open={q.pending} outside_save={r.result} lookalike={t.pending} ok={ok}");
+}
+
+// Easing: the pose between two keys by each kind, it is kept when a key is changed, saved and read back, and written into the glTF as extra samples. Prints one line.
+fn modeler_ease_selftest(base: String) {
+    var ok = true;
+    var m = em_sample();
+    var anim = em_anim_new("ease");
+    var a = em_pose_rest();
+    var b = em_pose_rest();
+    b.set(0, 1.0f);
+    em_key_set(&mut anim, 0, 0.0f, &a);
+    em_key_set(&mut anim, 0, 1.0f, &b);
+    // straight: half way is half
+    if abs_f(em_sample_euler(&anim, 0, 0.25f).get(0) - 0.25f) > 0.001f { ok = false; }
+    em_key_set_ease(&mut anim, 0, 0.0f, 1);
+    let slow_both = em_sample_euler(&anim, 0, 0.25f).get(0);
+    if abs_f(slow_both - 0.15625f) > 0.001f || abs_f(em_sample_euler(&anim, 0, 0.5f).get(0) - 0.5f) > 0.001f { ok = false; }
+    em_key_set_ease(&mut anim, 0, 0.0f, 3);
+    if abs_f(em_sample_euler(&anim, 0, 0.5f).get(0) - 0.25f) > 0.001f { ok = false; }
+    em_key_set_ease(&mut anim, 0, 0.0f, 4);
+    if abs_f(em_sample_euler(&anim, 0, 0.5f).get(0) - 0.75f) > 0.001f { ok = false; }
+    em_key_set_ease(&mut anim, 0, 0.0f, 2);
+    if abs_f(em_sample_euler(&anim, 0, 0.99f).get(0)) > 0.001f || abs_f(em_sample_euler(&anim, 0, 1.0f).get(0) - 1.0f) > 0.001f { ok = false; }
+    // changing the numbers of the key keeps how it eases
+    var c = em_pose_rest();
+    c.set(1, 2.0f);
+    em_key_set(&mut anim, 0, 0.0f, &c);
+    if anim.keys.get(em_key_at(&anim, 0, 0.0f)).ease != 2 { ok = false; }
+    // eased "slow at both ends" in the glTF: more samples than keys
+    em_key_set_ease(&mut anim, 0, 0.0f, 1);
+    m.anims.push(anim);
+    let problem = em_save_all(&m, base);
+    if problem != "" { print("model ease test: {problem}"); return; }
+    let loaded = model_parse("{base}.gltf");
+    var samples = 0;
+    if loaded.anims.length() > 0 && loaded.anims.get(0).ch_t_len.length() > 0 { samples = loaded.anims.get(0).ch_t_len.get(0); }
+    if samples != 7 { ok = false; }
+    var back = em_new(8, 8);
+    let again = em_load(base, &mut back);
+    if again != "" || back.anims.get(0).keys.get(0).ease != 1 { ok = false; }
+    print("model ease test: slow_both={slow_both} samples={samples} kept={back.anims.get(0).keys.get(0).ease} ok={ok}");
+}

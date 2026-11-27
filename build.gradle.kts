@@ -32,15 +32,9 @@ dependencies {
     implementation("org.lwjgl", "lwjgl")
     implementation("org.lwjgl", "lwjgl-glfw")
     implementation("org.lwjgl", "lwjgl-opengl")
-    implementation("org.lwjgl", "lwjgl-stb")
     runtimeOnly("org.lwjgl", "lwjgl", classifier = lwjglNatives)
     runtimeOnly("org.lwjgl", "lwjgl-glfw", classifier = lwjglNatives)
     runtimeOnly("org.lwjgl", "lwjgl-opengl", classifier = lwjglNatives)
-    runtimeOnly("org.lwjgl", "lwjgl-stb", classifier = lwjglNatives)
-    // MP3 files: Java's own sound system reads them once this reader is on the class path
-    runtimeOnly("com.googlecode.soundlibs:mp3spi:1.9.5.4")
-    // MP4 / M4A files (AAC audio), the same way
-    runtimeOnly("com.tianscar.javasound:javasound-aac:0.9.8")
 }
 
 // `./gradlew run -PjvmArgsExtra="-Xlog:gc:file=gc.log:time,uptime"` -- extra JVM flags for the game, for profiling runs
@@ -57,8 +51,9 @@ application {
     // compiles name the entry class after the FILE instead, which is the more intuitive
     // convention most examples show.
     mainClass.set("hc")
-    // HotSpot refuses to JIT-compile any method over 8000 bytes of bytecode, and a game's `main` (setup plus the whole frame loop) easily is:
-    // without this it runs in the interpreter for the life of the program.
-    // macOS needs GLFW on the first thread
-    applicationDefaultJvmArgs = listOf("-XX:-DontCompileHugeMethods") + (if (osName.contains("mac")) listOf("-XstartOnFirstThread") else listOf())
 }
+
+// `./gradlew packageExe` makes build/package/exe/Marshmallow/Marshmallow.exe (Windows, with its own Java); see ../HotChocolate/gradle/package.gradle.kts.
+extra["gameTitle"] = "Marshmallow"
+extra["gameVersion"] = (findProperty("gameVersion") as String?) ?: "0.1.0"
+apply(from = "../HotChocolate/gradle/package.gradle.kts")

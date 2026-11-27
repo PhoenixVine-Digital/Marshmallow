@@ -1,0 +1,399 @@
+// Editing the mesh of the modeler: copies (for undo), picking, extruding, merging, mirroring, deleting faces. See Modeler.hotc for the mesh.
+
+fn em_copy_f(v: &Vec<Float>) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var i = 0;
+    while i < v.length() { out.push(v.get(i)); i = i + 1; }
+    return out;
+}
+
+fn em_copy_i(v: &Vec<Int>) -> Vec<Int> {
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < v.length() { out.push(v.get(i)); i = i + 1; }
+    return out;
+}
+
+// A copy of the shape, the groups and the picture.
+fn em_clone(m: &EditMesh) -> EditMesh {
+    var groups = Vec<MGroup> { data: [], len: 0 };
+    var g = 0;
+    while g < m.groups.length() {
+        let o = m.groups.get(g);
+        groups.push(MGroup { name: o.name, parent: o.parent, px: o.px, py: o.py, pz: o.pz });
+        g = g + 1;
+    }
+    return EditMesh { pos: em_copy_f(&m.pos), faces: em_copy_i(&m.faces), uvs: em_copy_f(&m.uvs), group_of: em_copy_i(&m.group_of), groups: groups, tex_w: m.tex_w, tex_h: m.tex_h, pixels: em_copy_i(&m.pixels), anims: em_copy_anims(&m.anims) };
+}
+
+// Puts the shape, groups and picture of `src` into `dst`.
+fn em_restore(dst: &mut EditMesh, src: &EditMesh) {
+    dst.pos = src.pos;
+    dst.faces = src.faces;
+    dst.uvs = src.uvs;
+    dst.group_of = src.group_of;
+    dst.groups = src.groups;
+    dst.tex_w = src.tex_w;
+    dst.tex_h = src.tex_h;
+    dst.pixels = src.pixels;
+    dst.anims = src.anims;
+}
+
+fn em_face_corners_of(m: &EditMesh, f: Int) -> Int {
+    if m.faces.get(4 * f + 3) < 0 { return 3; }
+    return 4;
+}
+
+// The unit normal of face `f` (from its first three corners): x, y, z.
+fn em_face_normal(m: &EditMesh, f: Int) -> Vec3 {
+    let a = m.faces.get(4 * f);
+    let b = m.faces.get(4 * f + 1);
+    let c = m.faces.get(4 * f + 2);
+    let ux = m.pos.get(3 * b) - m.pos.get(3 * a);
+    let uy = m.pos.get(3 * b + 1) - m.pos.get(3 * a + 1);
+    let uz = m.pos.get(3 * b + 2) - m.pos.get(3 * a + 2);
+    let wx = m.pos.get(3 * c) - m.pos.get(3 * a);
+    let wy = m.pos.get(3 * c + 1) - m.pos.get(3 * a + 1);
+    let wz = m.pos.get(3 * c + 2) - m.pos.get(3 * a + 2);
+    var nx = uy * wz - uz * wy;
+    var ny = uz * wx - ux * wz;
+    var nz = ux * wy - uy * wx;
+    let len = Math::sqrt((nx * nx + ny * ny + nz * nz) as Double) as Float;
+    if len > 0.000001f { nx = nx / len; ny = ny / len; nz = nz / len; }
+    return Vec3 { x: nx, y: ny, z: nz };
+}
+
+fn em_face_center(m: &EditMesh, f: Int) -> Vec3 {
+    let n = em_face_corners_of(m, f);
+    var x = 0.0f;
+    var y = 0.0f;
+    var z = 0.0f;
+    var k = 0;
+    while k < n {
+        let v = m.faces.get(4 * f + k);
+        x = x + m.pos.get(3 * v); y = y + m.pos.get(3 * v + 1); z = z + m.pos.get(3 * v + 2);
+        k = k + 1;
+    }
+    return Vec3 { x: x / (n as Float), y: y / (n as Float), z: z / (n as Float) };
+}
+
+// The vertices the selected faces use, each once.
+fn em_vertices_of_faces(m: &EditMesh, faces: &Vec<Int>) -> Vec<Int> {
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < faces.length() {
+        let f = faces.get(i);
+        var k = 0;
+        while k < em_face_corners_of(m, f) {
+            let v = m.faces.get(4 * f + k);
+            if !out.contains(v) { out.push(v); }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Takes the listed faces out (the vertices stay).
+fn em_delete_faces(m: &mut EditMesh, doomed: &Vec<Int>) {
+    var faces = Vec<Int> { data: [], len: 0 };
+    var uvs = Vec<Float> { data: [], len: 0 };
+    var gof = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < em_face_count(m) {
+        if !doomed.contains(f) {
+            var k = 0;
+            while k < 4 { faces.push(m.faces.get(4 * f + k)); k = k + 1; }
+            k = 0;
+            while k < 8 { uvs.push(m.uvs.get(8 * f + k)); k = k + 1; }
+            gof.push(m.group_of.get(f));
+        }
+        f = f + 1;
+    }
+    m.faces = faces;
+    m.uvs = uvs;
+    m.group_of = gof;
+}
+
+// Pushes the listed faces out along their average direction by `dist`, with walls round the edge of the group of faces. The faces keep their numbers (they are the new top).
+fn em_extrude(m: &mut EditMesh, faces: &Vec<Int>, dist: Float) {
+    if faces.length() == 0 { return; }
+    let used = em_vertices_of_faces(m, faces);
+    var map = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < em_vertex_count(m) { map.push(-1); i = i + 1; }
+    i = 0;
+    while i < used.length() {
+        let v = used.get(i);
+        map.set(v, em_add_vertex(m, m.pos.get(3 * v), m.pos.get(3 * v + 1), m.pos.get(3 * v + 2)));
+        i = i + 1;
+    }
+    // the edges of the selected faces; one that only one of them has is on the border
+    var ea = Vec<Int> { data: [], len: 0 };
+    var eb = Vec<Int> { data: [], len: 0 };
+    var ef = Vec<Int> { data: [], len: 0 };
+    i = 0;
+    while i < faces.length() {
+        let f = faces.get(i);
+        let n = em_face_corners_of(m, f);
+        var k = 0;
+        while k < n {
+            ea.push(m.faces.get(4 * f + k));
+            eb.push(m.faces.get(4 * f + (k + 1) % n));
+            ef.push(f);
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    var walls_a = Vec<Int> { data: [], len: 0 };
+    var walls_b = Vec<Int> { data: [], len: 0 };
+    var walls_f = Vec<Int> { data: [], len: 0 };
+    var e = 0;
+    while e < ea.length() {
+        var shared = false;
+        var o = 0;
+        while o < ea.length() {
+            if o != e && ea.get(o) == eb.get(e) && eb.get(o) == ea.get(e) { shared = true; }
+            o = o + 1;
+        }
+        if !shared { walls_a.push(ea.get(e)); walls_b.push(eb.get(e)); walls_f.push(ef.get(e)); }
+        e = e + 1;
+    }
+    // the average direction
+    var dx = 0.0f;
+    var dy = 0.0f;
+    var dz = 0.0f;
+    i = 0;
+    while i < faces.length() {
+        let nrm = em_face_normal(m, faces.get(i));
+        dx = dx + nrm.x; dy = dy + nrm.y; dz = dz + nrm.z;
+        i = i + 1;
+    }
+    let dl = Math::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float;
+    if dl > 0.000001f { dx = dx / dl; dy = dy / dl; dz = dz / dl; }
+    // the walls, then the faces move to the new corners
+    e = 0;
+    while e < walls_a.length() {
+        em_add_face(m, walls_a.get(e), walls_b.get(e), map.get(walls_b.get(e)), map.get(walls_a.get(e)), m.group_of.get(walls_f.get(e)), &em_cell_quad(0));
+        e = e + 1;
+    }
+    i = 0;
+    while i < faces.length() {
+        let f = faces.get(i);
+        var k = 0;
+        while k < em_face_corners_of(m, f) {
+            m.faces.set(4 * f + k, map.get(m.faces.get(4 * f + k)));
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < used.length() {
+        let nv = map.get(used.get(i));
+        m.pos.set(3 * nv, m.pos.get(3 * nv) + dx * dist);
+        m.pos.set(3 * nv + 1, m.pos.get(3 * nv + 1) + dy * dist);
+        m.pos.set(3 * nv + 2, m.pos.get(3 * nv + 2) + dz * dist);
+        i = i + 1;
+    }
+}
+
+// Joins the listed vertices into one at their middle; a face that ends up with fewer than three corners is dropped (a quad becomes a triangle).
+fn em_merge(m: &mut EditMesh, verts: &Vec<Int>) {
+    if verts.length() < 2 { return; }
+    let target = verts.get(0);
+    var cx = 0.0f;
+    var cy = 0.0f;
+    var cz = 0.0f;
+    var i = 0;
+    while i < verts.length() {
+        cx = cx + m.pos.get(3 * verts.get(i)); cy = cy + m.pos.get(3 * verts.get(i) + 1); cz = cz + m.pos.get(3 * verts.get(i) + 2);
+        i = i + 1;
+    }
+    let cnt = verts.length() as Float;
+    m.pos.set(3 * target, cx / cnt);
+    m.pos.set(3 * target + 1, cy / cnt);
+    m.pos.set(3 * target + 2, cz / cnt);
+    var faces = Vec<Int> { data: [], len: 0 };
+    var uvs = Vec<Float> { data: [], len: 0 };
+    var gof = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < em_face_count(m) {
+        let n = em_face_corners_of(m, f);
+        var keep_v = Vec<Int> { data: [], len: 0 };
+        var keep_u = Vec<Float> { data: [], len: 0 };
+        var k = 0;
+        while k < n {
+            var v = m.faces.get(4 * f + k);
+            if verts.contains(v) { v = target; }
+            // (a corner is dropped when it repeats the one before it, or the first when it closes the loop on it)
+            var skip = false;
+            if keep_v.length() > 0 && keep_v.get(keep_v.length() - 1) == v { skip = true; }
+            if k == n - 1 && keep_v.length() > 0 && keep_v.get(0) == v { skip = true; }
+            if !skip {
+                keep_v.push(v);
+                keep_u.push(m.uvs.get(8 * f + 2 * k));
+                keep_u.push(m.uvs.get(8 * f + 2 * k + 1));
+            }
+            k = k + 1;
+        }
+        if keep_v.length() >= 3 {
+            k = 0;
+            while k < 4 {
+                if k < keep_v.length() { faces.push(keep_v.get(k)); } else { faces.push(-1); }
+                k = k + 1;
+            }
+            k = 0;
+            while k < 8 {
+                if k < keep_u.length() { uvs.push(keep_u.get(k)); } else { uvs.push(0.0f); }
+                k = k + 1;
+            }
+            gof.push(m.group_of.get(f));
+        }
+        f = f + 1;
+    }
+    m.faces = faces;
+    m.uvs = uvs;
+    m.group_of = gof;
+}
+
+// Adds a mirror image of group `g` across the plane through the group's pivot, perpendicular to `axis` (0 x, 1 y, 2 z), in the same group.
+fn em_mirror_group(m: &mut EditMesh, g: Int, axis: Int) -> Int {
+    let pivot = vec_of(m.groups.get(g).px);
+    var pv = pivot;
+    pv.push(m.groups.get(g).py);
+    pv.push(m.groups.get(g).pz);
+    var map = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < em_vertex_count(m) { map.push(-1); i = i + 1; }
+    let count = em_face_count(m);
+    var made = 0;
+    var f = 0;
+    while f < count {
+        if m.group_of.get(f) == g {
+            let n = em_face_corners_of(m, f);
+            var nv = Vec<Int> { data: [], len: 0 };
+            var k = 0;
+            while k < n {
+                let v = m.faces.get(4 * f + k);
+                if map.get(v) < 0 {
+                    var p = vec_of(m.pos.get(3 * v));
+                    p.push(m.pos.get(3 * v + 1)); p.push(m.pos.get(3 * v + 2));
+                    p.set(axis, 2.0f * pv.get(axis) - p.get(axis));
+                    map.set(v, em_add_vertex(m, p.get(0), p.get(1), p.get(2)));
+                }
+                nv.push(map.get(v));
+                k = k + 1;
+            }
+            // reversed order so the mirror image faces outwards
+            var uv = Vec<Float> { data: [], len: 0 };
+            var order = Vec<Int> { data: [], len: 0 };
+            k = 0;
+            while k < n { order.push((n - k) % n); k = k + 1; }
+            var a = 0;
+            var b = 0;
+            var c = 0;
+            var d = -1;
+            a = nv.get(order.get(0)); b = nv.get(order.get(1)); c = nv.get(order.get(2));
+            if n == 4 { d = nv.get(order.get(3)); }
+            k = 0;
+            while k < 8 {
+                if k / 2 < n { uv.push(m.uvs.get(8 * f + 2 * order.get(k / 2) + k % 2)); } else { uv.push(0.0f); }
+                k = k + 1;
+            }
+            em_add_face(m, a, b, c, d, g, &uv);
+            made = made + 1;
+        }
+        f = f + 1;
+    }
+    return made;
+}
+
+// The nearest face a ray goes through (or -1), by its triangles.
+fn em_pick_face(m: &EditMesh, r: &Ray3) -> Int {
+    var best = -1;
+    var best_t = 1000000.0f;
+    var f = 0;
+    while f < em_face_count(m) {
+        let n = em_face_corners_of(m, f);
+        var t = 1;
+        while t + 1 < n {
+            let a = m.faces.get(4 * f);
+            let b = m.faces.get(4 * f + t);
+            let c = m.faces.get(4 * f + t + 1);
+            let e1x = m.pos.get(3 * b) - m.pos.get(3 * a);
+            let e1y = m.pos.get(3 * b + 1) - m.pos.get(3 * a + 1);
+            let e1z = m.pos.get(3 * b + 2) - m.pos.get(3 * a + 2);
+            let e2x = m.pos.get(3 * c) - m.pos.get(3 * a);
+            let e2y = m.pos.get(3 * c + 1) - m.pos.get(3 * a + 1);
+            let e2z = m.pos.get(3 * c + 2) - m.pos.get(3 * a + 2);
+            let px = r.dy * e2z - r.dz * e2y;
+            let py = r.dz * e2x - r.dx * e2z;
+            let pz = r.dx * e2y - r.dy * e2x;
+            let det = e1x * px + e1y * py + e1z * pz;
+            if abs_f(det) > 0.0000001f {
+                let inv = 1.0f / det;
+                let tx = r.ox - m.pos.get(3 * a);
+                let ty = r.oy - m.pos.get(3 * a + 1);
+                let tz = r.oz - m.pos.get(3 * a + 2);
+                let u = (tx * px + ty * py + tz * pz) * inv;
+                if u >= 0.0f && u <= 1.0f {
+                    let qx = ty * e1z - tz * e1y;
+                    let qy = tz * e1x - tx * e1z;
+                    let qz = tx * e1y - ty * e1x;
+                    let w = (r.dx * qx + r.dy * qy + r.dz * qz) * inv;
+                    if w >= 0.0f && u + w <= 1.0f {
+                        let dist = (e2x * qx + e2y * qy + e2z * qz) * inv;
+                        if dist > 0.0f && dist < best_t { best_t = dist; best = f; }
+                    }
+                }
+            }
+            t = t + 1;
+        }
+        f = f + 1;
+    }
+    return best;
+}
+
+// Where a world point is in the picture of view `v`: x, y in window pixels and z the distance in front of the camera (0 or less when it is behind).
+fn em_project(cam: &Cam3, v: &View, x: Float, y: Float, z: Float) -> Vec3 {
+    let eye = cam.eye();
+    let f = cam.forward();
+    let r = cam.right();
+    let u = cam.up_vec();
+    let dx = x - eye.x;
+    let dy = y - eye.y;
+    let dz = z - eye.z;
+    let depth = dx * f.x + dy * f.y + dz * f.z;
+    if depth < 0.01f { return Vec3 { x: -10000.0f, y: -10000.0f, z: 0.0f }; }
+    let tan_half = 0.41421356f;
+    let nx = (dx * r.x + dy * r.y + dz * r.z) / (depth * tan_half * (v.w / v.h));
+    let ny = (dx * u.x + dy * u.y + dz * u.z) / (depth * tan_half);
+    return Vec3 { x: v.x + (nx * 0.5f + 0.5f) * v.w, y: v.y + (0.5f - ny * 0.5f) * v.h, z: depth };
+}
+
+// The nearest vertex to the window point (mx, my) within `reach` pixels (or -1), among those a face uses.
+fn em_pick_vertex(m: &EditMesh, cam: &Cam3, v: &View, mx: Float, my: Float, reach: Float) -> Int {
+    var best = -1;
+    var best_d = reach * reach;
+    var used = Vec<Bool> { data: [], len: 0 };
+    var i = 0;
+    while i < em_vertex_count(m) { used.push(false); i = i + 1; }
+    var f = 0;
+    while f < em_face_count(m) {
+        var k = 0;
+        while k < em_face_corners_of(m, f) { used.set(m.faces.get(4 * f + k), true); k = k + 1; }
+        f = f + 1;
+    }
+    i = 0;
+    while i < em_vertex_count(m) {
+        if used.get(i) {
+            let p = em_project(cam, v, m.pos.get(3 * i), m.pos.get(3 * i + 1), m.pos.get(3 * i + 2));
+            if p.z > 0.0f {
+                let d = (p.x - mx) * (p.x - mx) + (p.y - my) * (p.y - my);
+                if d < best_d { best_d = d; best = i; }
+            }
+        }
+        i = i + 1;
+    }
+    return best;
+}

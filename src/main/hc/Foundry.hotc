@@ -1,0 +1,361 @@
+// Harmonic Foundry saves in Marshmallow: the machines and areas of a save file (`saves/foundry_<seed>.json`) as entities of a scene, to look at in 3D, move, change and write back.
+//
+// The save keeps its machines and areas as the entities of a `stage` (see the engine's `stage` topic). They become scene entities: a machine is a `source`, `belt`, `pluck`,
+// `bell`, `synth`, `sequencer` or `midi` (by its kind number) with its cell `x` `y` `z`, its `dir`, `note` and `period`; an area is a `zone` with its middle `x` `y` `z`, its half
+// sizes `half_x` `half_y` `half_z` and `fade`; anything else on the stage is a `thing` that can only be moved. Every entity remembers the number of the stage entity it came from
+// (`foundry_id`). Saving puts the changes back into the stage of the save (a machine or area made in Marshmallow is added, one deleted is removed) and writes the file the safe way
+// (`save_write`, with its backups). The blocks of the world, the pockets and everything else in the save are not touched. Do not save while the game has the same save open: the
+// game writes its own copy over it.
+
+use save;
+use stage;
+
+// The machine kinds of the game, by number (1 to 7), as scene prefabs.
+fn foundry_prefab(kind: Int) -> String {
+    if kind == 1 { return "source"; }
+    if kind == 2 { return "belt"; }
+    if kind == 3 { return "pluck"; }
+    if kind == 4 { return "bell"; }
+    if kind == 5 { return "synth"; }
+    if kind == 6 { return "sequencer"; }
+    if kind == 7 { return "midi"; }
+    return "thing";
+}
+
+fn foundry_kind(prefab: String) -> Int {
+    if prefab == "source" { return 1; }
+    if prefab == "belt" { return 2; }
+    if prefab == "pluck" { return 3; }
+    if prefab == "bell" { return 4; }
+    if prefab == "synth" { return 5; }
+    if prefab == "sequencer" { return 6; }
+    if prefab == "midi" { return 7; }
+    return 0;
+}
+
+// What a new machine of this kind is called on the stage.
+fn foundry_kind_name(kind: Int) -> String {
+    if kind == 6 { return "sequencer"; }
+    if kind == 7 { return "midi player"; }
+    return foundry_prefab(kind);
+}
+
+// Whether a file is a Foundry save: it has columns of blocks and pockets, and its machines either as a stage (the layout the game writes now) or as the plain list of the
+// first versions (`machines`, with the areas as a flat list `zones`).
+fn foundry_is_save(path: String) -> Bool {
+    if !fs_is_file(path) { return false; }
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            return str_index_of_from(text, "\"columns\"", 0) >= 0 && str_index_of_from(text, "\"inventory\"", 0) >= 0
+                && (str_index_of_from(text, "\"stage\"", 0) >= 0 || str_index_of_from(text, "\"machines\"", 0) >= 0);
+        }
+        Err { error } => { return false; }
+    }
+}
+
+struct FoundryLoad {
+    ok: Bool,
+    error: String,
+    entities: Vec<SceneEntity>,
+    // how many there are of each (for the status line) and the middle of the machines, to look at
+    machines: Int,
+    areas: Int,
+    mid_x: Float,
+    mid_y: Float,
+    mid_z: Float,
+    // the seed of the world the save was made in
+    seed: Int,
+}
+
+fn foundry_entity(prefab: String, name: String, id: Int, st: &Stage) -> SceneEntity {
+    var data = json_object();
+    json_set(&data, "prefab", json_str(prefab));
+    json_set(&data, "name", json_str(name));
+    json_set(&data, "foundry_id", json_int(id));
+    json_set(&data, "x", json_num(st.get_x(id) as Double));
+    json_set(&data, "y", json_num(st.get_y(id) as Double));
+    json_set(&data, "z", json_num(st.get_z(id) as Double));
+    return SceneEntity { prefab: prefab, name: name, data: data };
+}
+
+// Reads a save: its machines and areas as scene entities.
+fn foundry_load(path: String) -> FoundryLoad {
+    var out = FoundryLoad { ok: false, error: "", entities: Vec<SceneEntity> { data: [], len: 0 }, machines: 0, areas: 0, mid_x: 0.0f, mid_y: 0.0f, mid_z: 0.0f, seed: 0 };
+    let sd = save_read(path, "harmonic-foundry");
+    if !sd.ok {
+        out.error = sd.error;
+        return out;
+    }
+    out.seed = json_as_int(&json_get_or_null(&sd.data, "seed"), 0);
+    if !json_has(&sd.data, "stage") { return foundry_load_old(sd.data, out); }
+    let st = stage_from_json(&json_get_or_null(&sd.data, "stage"));
+    let ids = st.all();
+    var sum_x = 0.0f;
+    var sum_y = 0.0f;
+    var sum_z = 0.0f;
+    var i = 0;
+    while i < ids.length() {
+        let id = ids.get(i);
+        let kind = st.kind_of(id);
+        if kind == "machine" {
+            let machine_kind = st.get_int(id, "kind", 2);
+            var e = foundry_entity(foundry_prefab(machine_kind), st.name_of(id), id, &st);
+            json_set(&e.data, "dir", json_int(st.get_int(id, "dir", 0)));
+            json_set(&e.data, "note", json_int(st.get_int(id, "note", 0)));
+            json_set(&e.data, "period", json_int(st.get_int(id, "period", 4)));
+            out.entities.push(e);
+            out.machines = out.machines + 1;
+            sum_x = sum_x + st.get_x(id);
+            sum_y = sum_y + st.get_y(id);
+            sum_z = sum_z + st.get_z(id);
+        } else if kind == "area" {
+            var e = foundry_entity("zone", st.name_of(id), id, &st);
+            json_set(&e.data, "half_x", json_num(st.get_num(id, "hx", 1.0f) as Double));
+            json_set(&e.data, "half_y", json_num(st.get_num(id, "hy", 1.0f) as Double));
+            json_set(&e.data, "half_z", json_num(st.get_num(id, "hz", 1.0f) as Double));
+            json_set(&e.data, "fade", json_num(st.get_num(id, "fade", 8.0f) as Double));
+            out.entities.push(e);
+            out.areas = out.areas + 1;
+            sum_x = sum_x + st.get_x(id);
+            sum_y = sum_y + st.get_y(id);
+            sum_z = sum_z + st.get_z(id);
+        } else {
+            var e = foundry_entity("thing", st.name_of(id), id, &st);
+            out.entities.push(e);
+        }
+        i = i + 1;
+    }
+    let counted = out.machines + out.areas;
+    if counted > 0 {
+        out.mid_x = sum_x / (counted as Float);
+        out.mid_y = sum_y / (counted as Float);
+        out.mid_z = sum_z / (counted as Float);
+    }
+    out.ok = true;
+    return out;
+}
+
+// A save of the first versions: its machines as a list of numbers (kind, x, y, z, dir, note, period and a pattern) and its areas as a flat list of seven numbers each. They have
+// no numbers of their own yet; saving writes them as a stage (the layout the game writes now), as the game does when it saves them.
+fn foundry_load_old(doc: Json, first: FoundryLoad) -> FoundryLoad {
+    var out = first;
+    var sum_x = 0.0f;
+    var sum_y = 0.0f;
+    var sum_z = 0.0f;
+    let list = json_get_or_null(&doc, "machines");
+    var i = 0;
+    while i < json_len(&list) {
+        match json_at(&list, i) {
+            Some { value: m } => {
+                let kind = json_as_int(&json_get_or_null(&m, "kind"), 2);
+                var data = json_object();
+                json_set(&data, "prefab", json_str(foundry_prefab(kind)));
+                json_set(&data, "name", json_str(foundry_kind_name(kind)));
+                let x = json_as_double(&json_get_or_null(&m, "x"), 0.0);
+                let y = json_as_double(&json_get_or_null(&m, "y"), 0.0);
+                let z = json_as_double(&json_get_or_null(&m, "z"), 0.0);
+                json_set(&data, "x", json_num(x));
+                json_set(&data, "y", json_num(y));
+                json_set(&data, "z", json_num(z));
+                json_set(&data, "dir", json_int(json_as_int(&json_get_or_null(&m, "dir"), 0)));
+                json_set(&data, "note", json_int(json_as_int(&json_get_or_null(&m, "note"), 0)));
+                json_set(&data, "period", json_int(json_as_int(&json_get_or_null(&m, "period"), 4)));
+                if json_has(&m, "pat") { json_set(&data, "pat", json_get_or_null(&m, "pat")); }
+                out.entities.push(SceneEntity { prefab: foundry_prefab(kind), name: foundry_kind_name(kind), data: data });
+                out.machines = out.machines + 1;
+                sum_x = sum_x + (x as Float);
+                sum_y = sum_y + (y as Float);
+                sum_z = sum_z + (z as Float);
+            }
+            None => {}
+        }
+        i = i + 1;
+    }
+    let zones = json_get_or_null(&doc, "zones");
+    var at = 0;
+    while at + 6 < json_len(&zones) {
+        var v = Vec<Float> { data: [], len: 0 };
+        var k = 0;
+        while k < 7 {
+            match json_at(&zones, at + k) {
+                Some { value: n } => { v.push(json_as_double(&n, 0.0) as Float); }
+                None => { v.push(0.0f); }
+            }
+            k = k + 1;
+        }
+        var data = json_object();
+        json_set(&data, "prefab", json_str("zone"));
+        json_set(&data, "name", json_str("area"));
+        json_set(&data, "x", json_num(v.get(0) as Double));
+        json_set(&data, "y", json_num(v.get(1) as Double));
+        json_set(&data, "z", json_num(v.get(2) as Double));
+        json_set(&data, "half_x", json_num(v.get(3) as Double));
+        json_set(&data, "half_y", json_num(v.get(4) as Double));
+        json_set(&data, "half_z", json_num(v.get(5) as Double));
+        json_set(&data, "fade", json_num(v.get(6) as Double));
+        out.entities.push(SceneEntity { prefab: "zone", name: "area", data: data });
+        out.areas = out.areas + 1;
+        sum_x = sum_x + v.get(0);
+        sum_y = sum_y + v.get(1);
+        sum_z = sum_z + v.get(2);
+        at = at + 7;
+    }
+    let counted = out.machines + out.areas;
+    if counted > 0 {
+        out.mid_x = sum_x / (counted as Float);
+        out.mid_y = sum_y / (counted as Float);
+        out.mid_z = sum_z / (counted as Float);
+    }
+    out.ok = true;
+    return out;
+}
+
+// Puts the blocks the player changed (dug and placed) into a world made from the save's seed, so that the world shown is the one in the save. Returns how many blocks.
+fn foundry_apply_edits(path: String, world: &mut VoxelWorld) -> Int {
+    let sd = save_read(path, "harmonic-foundry");
+    if !sd.ok { return 0; }
+    let columns = json_get_or_null(&sd.data, "columns");
+    var applied = 0;
+    var col = 0;
+    while col < json_len(&columns) {
+        match json_at(&columns, col) {
+            Some { value: entry } => {
+                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                let index_list = json_get_or_null(&entry, "index");
+                let id_list = json_get_or_null(&entry, "id");
+                if key >= 0 && json_len(&index_list) == json_len(&id_list) {
+                    var i = 0;
+                    while i < json_len(&index_list) {
+                        match json_at(&index_list, i) {
+                            Some { value: entry_index } => {
+                                match json_at(&id_list, i) {
+                                    Some { value: entry_id } => {
+                                        world.load_edit(key, json_as_int(&entry_index, -1), json_as_int(&entry_id, 0));
+                                        applied = applied + 1;
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        i = i + 1;
+                    }
+                }
+            }
+            None => {}
+        }
+        col = col + 1;
+    }
+    return applied;
+}
+
+fn foundry_round(v: Float) -> Float {
+    if v < 0.0f { return ((v - 0.5f) as Int) as Float; }
+    return ((v + 0.5f) as Int) as Float;
+}
+
+// The settings a machine has when the game makes it: no count, nothing on it, the first step, eight steps and (for a pattern) its note on the first step.
+fn foundry_new_machine(st: &mut Stage, kind: Int, x: Float, y: Float, z: Float, dir: Int, note: Int, period: Int) -> Int {
+    let id = st.spawn("machine", x, y, z);
+    st.set_name(id, foundry_kind_name(kind));
+    st.set_int(id, "kind", kind);
+    st.set_int(id, "dir", dir);
+    st.set_int(id, "note", note);
+    st.set_int(id, "period", period);
+    st.set_int(id, "count", 0);
+    st.set_int(id, "item", -1);
+    st.set_int(id, "fx", x as Int);
+    st.set_int(id, "fz", z as Int);
+    st.set_int(id, "step", 0);
+    st.set_int(id, "steps", 8);
+    var k = 0;
+    while k < 16 {
+        if k == 0 { st.set_int(id, "p{k}", note); } else { st.set_int(id, "p{k}", -1); }
+        k = k + 1;
+    }
+    return id;
+}
+
+// Writes the entities back into the save: what Marshmallow changed (places, directions, notes, periods, sizes of areas, names), what it added and what it deleted. Returns an empty
+// text when it worked, or what went wrong.
+fn foundry_save_back(path: String, entities: &Vec<SceneEntity>) -> String {
+    let sd = save_read(path, "harmonic-foundry");
+    if !sd.ok { return sd.error; }
+    var doc = sd.data;
+    let was_old = !json_has(&doc, "stage");
+    var st = Stage::new();
+    if !was_old { st = stage_from_json(&json_get_or_null(&doc, "stage")); }
+    // what is no longer there is taken away
+    var kept = Vec<Int> { data: [], len: 0 };
+    var e = 0;
+    while e < entities.length() {
+        let id = scene_int(&entities.get(e), "foundry_id", -1);
+        if id >= 0 { kept.push(id); }
+        e = e + 1;
+    }
+    let before = st.all();
+    var b = 0;
+    while b < before.length() {
+        if !kept.contains(before.get(b)) { st.destroy(before.get(b)); }
+        b = b + 1;
+    }
+    let freed = st.flush();
+    var n = 0;
+    while n < entities.length() {
+        let ent = entities.get(n);
+        let id = scene_int(&ent, "foundry_id", -1);
+        let x = scene_num(&ent, "x", 0.0f);
+        let y = scene_num(&ent, "y", 0.0f);
+        let z = scene_num(&ent, "z", 0.0f);
+        let machine_kind = foundry_kind(ent.prefab);
+        if id >= 0 && st.alive(id) {
+            // a machine stays on its cell; an area may be anywhere
+            if machine_kind > 0 {
+                st.set_pos(id, foundry_round(x), foundry_round(y), foundry_round(z));
+                st.set_int(id, "dir", scene_int(&ent, "dir", 0));
+                st.set_int(id, "note", scene_int(&ent, "note", 0));
+                st.set_int(id, "period", scene_int(&ent, "period", 4));
+            } else if ent.prefab == "zone" {
+                st.set_pos(id, x, y, z);
+                st.set_num(id, "hx", scene_num(&ent, "half_x", 1.0f));
+                st.set_num(id, "hy", scene_num(&ent, "half_y", 1.0f));
+                st.set_num(id, "hz", scene_num(&ent, "half_z", 1.0f));
+                st.set_num(id, "fade", scene_num(&ent, "fade", 8.0f));
+            } else {
+                st.set_pos(id, x, y, z);
+            }
+            st.set_name(id, ent.name);
+        } else if id < 0 && machine_kind > 0 {
+            let made = foundry_new_machine(&mut st, machine_kind, foundry_round(x), foundry_round(y), foundry_round(z), scene_int(&ent, "dir", 0), scene_int(&ent, "note", 0), scene_int(&ent, "period", 4));
+            // (a pattern from an old save)
+            if json_has(&ent.data, "pat") {
+                let saved = json_get_or_null(&ent.data, "pat");
+                var pk = 0;
+                while pk < 16 && pk < json_len(&saved) {
+                    match json_at(&saved, pk) {
+                        Some { value: pv } => { st.set_int(made, "p{pk}", json_as_int(&pv, -1)); }
+                        None => {}
+                    }
+                    pk = pk + 1;
+                }
+            }
+        } else if id < 0 && ent.prefab == "zone" {
+            let made = st.spawn("area", x, y, z);
+            st.set_num(made, "hx", scene_num(&ent, "half_x", 3.0f));
+            st.set_num(made, "hy", scene_num(&ent, "half_y", 6.0f));
+            st.set_num(made, "hz", scene_num(&ent, "half_z", 3.0f));
+            st.set_num(made, "fade", scene_num(&ent, "fade", 8.0f));
+        }
+        n = n + 1;
+    }
+    json_set(&doc, "stage", stage_to_json(&st));
+    var version = sd.version;
+    if was_old {
+        // an old save is written in the layout of today (3: machines and areas as the entities of a stage), as the game does
+        json_remove(&doc, "machines");
+        json_remove(&doc, "zones");
+        version = 3;
+    }
+    if !save_write(path, "harmonic-foundry", version, &doc, 3) { return "could not write {path}"; }
+    return "";
+}

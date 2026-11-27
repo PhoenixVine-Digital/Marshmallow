@@ -1,0 +1,2887 @@
+use engine;
+use graphics;
+use math;
+use ecs;
+use audio;
+use input;
+use frametime;
+use gameloop;
+use collision;
+use scene;
+use physics;
+use text;
+use noise;
+use terrain;
+use voxel;
+use ui;
+use sprite;
+use particles;
+use model;
+
+extern class JProcessMm = "java.lang.Process" {}
+extern class JRuntimeMm = "java.lang.Runtime" {
+    static fn getRuntime() -> JRuntimeMm;
+    fn exec(&self, command: [String]) -> JProcessMm;
+    fn availableProcessors(&self) -> Int;
+}
+
+fn launch_editor() {
+    let started = JRuntimeMm::getRuntime().exec(["cmd", "/c", "cd /d \"..\\..\" && set WHISK_PROJECT=samples\\marshmallow-demo&& .\\gradlew.bat run"]);
+    print("starting the editor (Marshmallow)...");
+}
+
+
+extern class MathMm = "java.lang.Math" {
+    static fn atan2(y: Double, x: Double) -> Double;
+    static fn floor(a: Double) -> Double;
+    static fn asin(a: Double) -> Double;
+    static fn sqrt(a: Double) -> Double;
+}
+extern class SleepMm = "java.lang.Thread" {
+    static fn sleep(ms: Long);
+}
+extern class JIntegerMm = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+extern class Env = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn currentTimeMillis() -> Long;
+}
+extern class WallClock = "java.time.LocalTime" {
+    static fn now() -> WallTime;
+}
+extern class WallTime = "java.time.LocalTime" {
+    fn toString(&self) -> String;
+}
+
+// A real ECS use, on top of `world`/`graphics`/`math` -- a small ring of independently-orbiting,
+// lit+textured cubes, each its own entity (`Transform` + `Renderable`), animated by `Rotate` and
+// drawn by `Render`. `Rotate` writes `&mut Transform`; `@after(Rotate)` on `Render` guarantees
+// every entity's own orbit angle is fully updated before that SAME entity's own draw call reads
+// it, within one `world.run_all()` call.
+//
+// `Render` reads the SAME live, moving free-fly camera the rest of this file's own galaxy+cube
+// scene uses, via a real `Camera` resource -- HotChocolate's own ECS resource-injection feature
+// (`resource Name { ... }` + `world.set_resource(...)`), added specifically to close the gap this
+// file's own earlier version of this comment flagged: there was no way to get live external
+// per-frame state (a moving camera, here) into a system at all. `main()`'s own render loop calls
+// `world.set_resource(Camera { ... })` with the CURRENT frame's eye/target/up every tick, right
+// before `world.run_all()` -- see ECS_IDEAS.md's own "Status" note on this landing.
+// The simulation runs in fixed steps (60 a second, see `main()`); drawing runs every frame and blends the previous and current simulated state by `Frame.alpha`,
+// so `prev_angle` (and `Player.px/py/pz`) remember where each thing was one step ago.
+component Transform { id: Int, angle: Float, prev_angle: Float, speed: Float, orbit_radius: Float, orbit_offset: Float }
+// A box obstacle (`wall` in the scene file): centre (x, z), half sizes (hx, hz), one cube tall. `id` is its slot in the collision grid.
+component Wall { id: Int, x: Float, y: Float, z: Float, hx: Float, hy: Float, hz: Float }
+// Where the animators of the level (see the `scene` module) put each wall, coin, goal, hazard and crate this step: 12 numbers for the one with id n, from n * 12 -- 1 if
+// it has an entry, then the numbers of the entry: x, y, z, half sizes (x, y, z), a hazard's two ends (x1, z1, x2, z2) and its speed. Empty when the level has no animators.
+resource WallPose { poses: Vec<Float> }
+// How far each of them moved since the step before: 3 numbers for id n, from n * 3 (x, y, z). What stands on a wall is carried along with it, and the crates of an entry
+// move with the entry.
+resource WallMotion { moves: Vec<Float> }
+
+// A coin and the goal go where their animators put them, before anything is tested against them.
+@run_if(sim_phase)
+system CoinAnimate {
+    fn run(coin: &mut Coin, pose: &WallPose) {
+        let o = coin.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            coin.x = pose.poses.get(o + 1);
+            coin.y = pose.poses.get(o + 2);
+            coin.z = pose.poses.get(o + 3);
+        }
+    }
+}
+
+// A hazard swings between the ends its animators give it, at the speed they give it.
+@run_if(sim_phase)
+system HazardAnimate {
+    fn run(h: &mut Hazard, pose: &WallPose) {
+        let o = h.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            h.y = pose.poses.get(o + 2);
+            h.hx = pose.poses.get(o + 4);
+            h.hy = pose.poses.get(o + 5);
+            h.hz = pose.poses.get(o + 6);
+            h.x1 = pose.poses.get(o + 7);
+            h.z1 = pose.poses.get(o + 8);
+            h.x2 = pose.poses.get(o + 9);
+            h.z2 = pose.poses.get(o + 10);
+            h.speed = pose.poses.get(o + 11);
+        }
+    }
+}
+
+@run_if(sim_phase)
+system GoalAnimate {
+    fn run(goal: &mut Goal, pose: &WallPose) {
+        let o = goal.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            goal.x = pose.poses.get(o + 1);
+            goal.y = pose.poses.get(o + 2);
+            goal.z = pose.poses.get(o + 3);
+            goal.hx = pose.poses.get(o + 4);
+            goal.hz = pose.poses.get(o + 6);
+        }
+    }
+}
+// A wall takes the place its animators give it, before it is put in the collision grid.
+@run_if(sim_phase)
+system WallAnimate {
+    fn run(w: &mut Wall, pose: &WallPose) {
+        let o = w.id * 12;
+        if o + 11 < pose.poses.length() && pose.poses.get(o) > 0.5f {
+            w.x = pose.poses.get(o + 1);
+            w.y = pose.poses.get(o + 2);
+            w.z = pose.poses.get(o + 3);
+            w.hx = pose.poses.get(o + 4);
+            w.hy = pose.poses.get(o + 5);
+            w.hz = pose.poses.get(o + 6);
+        }
+    }
+}
+// A falling, bouncing box (`crate` in the scene file): a physics `Body` plus where it was one step ago, for drawing between steps. Crates are
+// pushed around by the floor, the walls, the orbiters, the player and each other.
+component Crate { id: Int, body: Body, px: Float, py: Float, pz: Float }
+// The broad-phase grid every collider is put in each simulation step (rebuilt from scratch by `OrbiterBox` and `WallBox`), read by `PlayerMove`.
+resource Colliders { grid: Grid, crate_first: Int, crate_end: Int, player_id: Int }
+component Renderable { mesh: Mesh, shader: Shader, texture: Texture }
+// The ring is drawn in ONE instanced call instead of one draw per entity: `Collect` appends each entity's model matrix to this buffer, and `main()` sends
+// it to the GPU and draws every copy at once after `run_all()`.
+resource Batch { instances: InstanceBuffer }
+// The endless floating-island terrain, when there is one (`active`): the player stands on it and is pushed out of it (see `PlayerMove`).
+resource Terr { field: TerrainWorld, active: Bool }
+// The block world (`MARSHMALLOW_VOXELS=1`): the player stands on its blocks (see `PlayerMove`).
+resource Vox { world: VoxelWorld, active: Bool }
+
+// The game's score and win state: a plain struct, so `main()` and the systems share one object (`main()` reads it to beep, draw the HUD and restart).
+pub struct GameState {
+    coins_total: Int,
+    coins_taken: Int,
+    won: Bool,
+    beep: Bool,
+    at_goal: Bool,
+    restart: Bool,
+    elapsed: Float,
+    px: Float,
+    py: Float,
+    pz: Float,
+    hit: Bool,
+    hit_dx: Float,
+    hit_dz: Float,
+    hits: Int,
+    cooldown: Float,
+    jumped: Bool,
+    landed: Bool,
+    ouch: Bool,
+    dashed: Bool,
+}
+resource Game { state: GameState }
+
+// A pickup (`coin` in the scene file): a small spinning cube at (x, y, z) that the player collects by touching it. `phase` staggers the bobbing.
+component Coin { id: Int, x: Float, y: Float, z: Float, taken: Bool, phase: Float }
+// A moving hazard (`hazard` in the scene file): a red box that patrols back and forth between (x1, z1) and (x2, z2) at height `y`, `speed` radians a
+// second along its sine swing. Touching it knocks the player back (and off an edge, if there is one). `t` is its own clock, `px/pz` where it was a step ago.
+component Hazard { id: Int, x1: Float, z1: Float, x2: Float, z2: Float, y: Float, hx: Float, hy: Float, hz: Float, speed: Float, t: Float, x: Float, z: Float, px: Float, pz: Float }
+// The finish pad (`goal`): reaching it with every coin collected wins.
+component Goal { id: Int, x: Float, y: Float, z: Float, hx: Float, hz: Float }
+// Coins are drawn in their own instanced call (gold), so they have their own instance buffer.
+resource CoinBatch { instances: InstanceBuffer }
+
+// How far the frame being drawn is into the next simulation step (0..1), for blending previous and current state.
+resource Frame { alpha: Float }
+
+// `world.run_all()` runs every system whose `@run_if` condition holds. `main()` flips these two flags: the simulation systems run once per fixed step,
+// the drawing systems once per frame.
+// `MARSHMALLOW_DEBUG_PLAYER=1`: print the player's position every half second of simulation (a test hook).
+static DEBUG_PLAYER: Bool = false;
+// When not empty, the text of the scene to load instead of reading the level's file (the islands scene is made in code, from where the islands ended up).
+static LEVEL_TEXT: String = "";
+static PLAYER_STEPS: Int = 0;
+static SIM_PHASE: Bool = false;
+static DRAW_PHASE: Bool = false;
+
+fn sim_phase() -> Bool {
+    return SIM_PHASE;
+}
+
+fn draw_phase() -> Bool {
+    return DRAW_PHASE;
+}
+
+// `view_proj` is projection * view, computed ONCE per frame in `main()` -- the systems used to rebuild both matrices for every single entity.
+resource Camera { eye: Vec3, target: Vec3, up: Vec3, view_proj: Mat4 }
+// A second resource, on the SAME mechanism as `Camera` -- live keyboard/mouse state, set once
+// per frame from `main()`'s own `input.just_pressed`/`is_key_down`/`mouse_button_down` reads
+// (raw GLFW polling now goes through `stdlib/input.hotc`'s own `Input` struct rather than
+// hand-rolled boilerplate -- see that file's own header; ECS resource injection is a SEPARATE
+// mechanism from it, which is why this resource is named `InputState`, not `Input`, avoiding a
+// real name collision with the stdlib struct now in scope via `use input;`). Holding P pauses
+// the ring's own rotation. Arrow keys (deliberately NOT WASD -- those already move the free-fly
+// camera in `main()`'s own loop; using the same keys for both would be a real, confusing UX
+// collision) drive `PlayerMove` below; `R` resets the player cube back to its spawn point.
+// `mouse_left`/`mouse_dx`/`mouse_dy` are already computed in `main()`'s own camera-look code
+// every frame -- exposed here too so a FUTURE system could react to them without needing its own
+// separate GLFW polling.
+resource InputState {
+    pause_down: Bool, jump: Bool, up: Bool, down: Bool, left: Bool, right: Bool, reset_down: Bool, dash: Bool,
+    mouse_left: Bool, mouse_right: Bool, mouse_middle: Bool, mouse_dx: Float, mouse_dy: Float,
+    cam_yaw: Float,   // how far the follow camera has been turned around the player (radians): "up" is always away from the camera
+}
+
+// A real, input-driven entity -- position only (no orbit angle; this one is NOT part of the
+// ring). `PlayerMove` writes it directly from `InputState`'s arrow-key state; `PlayerRender` (its own
+// system, not a `Transform`-shaped one like `Render` above, since a plain XYZ position needs no
+// orbit math at all) draws it at wherever it currently is.
+// The length of one simulation step: `main()` runs the fixed-timestep clock at 60 steps a second, and physics integrates by this much each step.
+fn sim_dt() -> Float {
+    return 1.0f / 60.0f;
+}
+
+// Where the orbiter with this orbit sits when its angle is `angle`.
+fn orbit_x(t: &Transform, angle: Float) -> Float {
+    return Math::cos((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
+}
+
+fn orbit_z(t: &Transform, angle: Float) -> Float {
+    return Math::sin((t.orbit_offset + angle) as Double) as Float * t.orbit_radius;
+}
+
+// The player is a physics body: gravity, walking by arrow keys, Space to jump (only while standing on something), `R` back to the spawn point (`sx`, `sz`).
+// `px/py/pz` are where it was one step ago, for drawing between steps.
+// `knock` is the time left (seconds) of a knockback, during which the arrow keys do nothing and the player drifts at (`kvx`, `kvz`).
+// `air_jumps` is the jumps left in the air (one: the double jump; refilled on the ground), `jump_held`/`dash_held` remember last step's keys so a press
+// is told from a hold. `dash_t` is the time left of a dash (a fast burst along (`fx`, `fz`), the direction last walked), `dash_cd` the wait before the
+// next one, and `air_dash` is true once the one dash allowed per trip through the air has been used.
+component Player {
+    id: Int, body: Body, px: Float, py: Float, pz: Float, sx: Float, sy: Float, sz: Float, knock: Float, kvx: Float, kvz: Float,
+    air_jumps: Int, jump_held: Bool, dash_held: Bool, dash_t: Float, dash_cd: Float, air_dash: Bool, fx: Float, fz: Float,
+}
+
+// Each orbiter's box, at its simulated position this step, goes into the collision grid; `WallBox` does the same for the walls.
+@after(Rotate)
+@run_if(sim_phase)
+system OrbiterBox {
+    fn run(t: &Transform, c: &mut Colliders) {
+        let b = aabb_from_center(orbit_x(t, t.angle), 0.0f, orbit_z(t, t.angle), 0.5f, 0.5f, 0.5f);
+        c.grid.insert(t.id, &b);
+    }
+}
+
+@after(WallAnimate)
+@run_if(sim_phase)
+system WallBox {
+    fn run(w: &Wall, c: &mut Colliders) {
+        let b = aabb_from_center(w.x, w.y, w.z, w.hx, w.hy, w.hz);
+        c.grid.insert(w.id, &b);
+    }
+}
+
+// Hazards swing back and forth between their two ends on their own clock.
+@after(HazardAnimate)
+@run_if(sim_phase)
+system HazardMove {
+    fn run(h: &mut Hazard) {
+        h.px = h.x;
+        h.pz = h.z;
+        h.t = h.t + sim_dt();
+        let k = 0.5f + 0.5f * (Math::sin((h.t * h.speed) as Double) as Float);
+        h.x = h.x1 + (h.x2 - h.x1) * k;
+        h.z = h.z1 + (h.z2 - h.z1) * k;
+    }
+}
+
+// A hazard is a solid box to everything else (the player is stopped by it, crates are pushed by it).
+@after(HazardMove)
+@run_if(sim_phase)
+system HazardBox {
+    fn run(h: &Hazard, c: &mut Colliders) {
+        let b = aabb_from_center(h.x, h.y, h.z, h.hx, h.hy, h.hz);
+        c.grid.insert(h.id, &b);
+    }
+}
+
+// Touching a hazard (a little wider than its box, since the player is pushed out of the box itself) knocks the player back, away from it, unless it was
+// hit a moment ago.
+@after(PlayerBox)
+@run_if(sim_phase)
+system HazardHit {
+    fn run(h: &Hazard, c: &mut Colliders, g: &mut Game) {
+        if g.state.cooldown > 0.0f { return; }
+        let wide = aabb_from_center(h.x, h.y, h.z, h.hx + 0.12f, h.hy + 0.12f, h.hz + 0.12f);
+        let player_box = c.grid.box_of(c.player_id);
+        if aabb_overlaps(&wide, &player_box) {
+            var dx = g.state.px - h.x;
+            var dz = g.state.pz - h.z;
+            var len = MathMm::sqrt((dx * dx + dz * dz) as Double) as Float;
+            if len < 0.001f { dx = 1.0f; dz = 0.0f; len = 1.0f; }
+            g.state.hit = true;
+            g.state.hit_dx = dx / len;
+            g.state.hit_dz = dz / len;
+            g.state.hits = g.state.hits + 1;
+            g.state.cooldown = 0.9f;
+            g.state.ouch = true;
+        }
+    }
+}
+
+// Each crate's box goes into the grid where it is now (before this step's movement).
+@after(OrbiterBox, WallBox)
+@run_if(sim_phase)
+system CrateBox {
+    fn run(cr: &Crate, c: &mut Colliders) {
+        let b = cr.body.aabb();
+        c.grid.insert(cr.id, &b);
+    }
+}
+
+// The player cube moves, then is pushed out of anything it overlaps (orbiters and walls alike: only the boxes near it are tested, found through the grid).
+@after(OrbiterBox, WallBox, HazardBox)
+@run_if(sim_phase)
+system PlayerMove {
+    fn run(p: &mut Player, inp: &InputState, c: &mut Colliders, g: &mut Game, t: &Terr, vox: &Vox, m: &WallMotion) {
+        p.px = p.body.x;
+        p.py = p.body.y;
+        p.pz = p.body.z;
+        // R, or falling off the edge of the world, puts the player back at its spawn point
+        if inp.reset_down || g.state.restart || p.body.y < -20.0f {
+            p.body.x = p.sx; p.body.y = p.sy; p.body.z = p.sz;
+            p.body.vx = 0.0f; p.body.vy = 0.0f; p.body.vz = 0.0f;
+            p.px = p.sx; p.py = p.sy; p.pz = p.sz;
+            p.knock = 0.0f;
+            p.dash_t = 0.0f;
+            p.dash_cd = 0.0f;
+            p.air_dash = false;
+            p.air_jumps = 1;
+            return;
+        }
+        // a hit last step: a hop and a shove away from the hazard, during which the keys do nothing
+        if g.state.hit {
+            g.state.hit = false;
+            p.knock = 0.4f;
+            p.kvx = g.state.hit_dx * 8.0f;
+            p.kvz = g.state.hit_dz * 8.0f;
+            p.body.vy = 5.0f;
+            p.dash_t = 0.0f;
+        }
+        // walking sets the sideways velocity directly (3 units a second), so the player stops the moment the key is let go. The keys are relative to the
+        // camera: Up walks away from it, Right to its right, whichever way it has been turned around the player.
+        let walk = 3.0f;
+        var fwd = 0.0f;
+        var side = 0.0f;
+        if inp.up { fwd = fwd + 1.0f; }
+        if inp.down { fwd = fwd - 1.0f; }
+        if inp.right { side = side + 1.0f; }
+        if inp.left { side = side - 1.0f; }
+        if fwd != 0.0f && side != 0.0f {
+            fwd = fwd * 0.7071f;
+            side = side * 0.7071f;
+        }
+        let turn_cos = Math::cos(inp.cam_yaw as Double) as Float;
+        let turn_sin = Math::sin(inp.cam_yaw as Double) as Float;
+        var vx = walk * (side * turn_cos - fwd * turn_sin);
+        var vz = walk * (0.0f - side * turn_sin - fwd * turn_cos);
+        // presses (a key going down this step), told from holds
+        let jump_press = inp.jump && !p.jump_held;
+        p.jump_held = inp.jump;
+        let dash_press = inp.dash && !p.dash_held;
+        p.dash_held = inp.dash;
+        if p.body.grounded {
+            p.air_jumps = 1;
+            p.air_dash = false;
+        }
+        // the direction last walked is the direction of a dash (straight ahead of the camera if the player has not moved yet)
+        let walk_len = MathMm::sqrt((vx * vx + vz * vz) as Double) as Float;
+        if walk_len > 0.01f {
+            p.fx = vx / walk_len;
+            p.fz = vz / walk_len;
+        }
+        if p.dash_cd > 0.0f { p.dash_cd = p.dash_cd - sim_dt(); }
+        if dash_press && p.dash_cd <= 0.0f && p.dash_t <= 0.0f && p.knock <= 0.0f && (p.body.grounded || !p.air_dash) {
+            p.dash_t = 0.18f;
+            p.dash_cd = 0.5f;
+            if !p.body.grounded { p.air_dash = true; }
+            g.state.dashed = true;
+        }
+        if p.dash_t > 0.0f {
+            p.dash_t = p.dash_t - sim_dt();
+            vx = p.fx * 14.0f;
+            vz = p.fz * 14.0f;
+        }
+        if p.knock > 0.0f {
+            p.knock = p.knock - sim_dt();
+            vx = p.kvx;
+            vz = p.kvz;
+            p.kvx = p.kvx * 0.96f;
+            p.kvz = p.kvz * 0.96f;
+        }
+        p.body.vx = vx;
+        p.body.vz = vz;
+        // a jump needs something underfoot: `grounded` is what last step's contacts found
+        let was_grounded = p.body.grounded;
+        if inp.jump && p.body.grounded && p.knock <= 0.0f {
+            p.body.vy = 7.5f;
+            g.state.jumped = true;
+        } else if jump_press && !p.body.grounded && p.air_jumps > 0 && p.knock <= 0.0f {
+            // the double jump: one more in the air, a little weaker than the first
+            p.body.vy = 6.5f;
+            p.air_jumps = p.air_jumps - 1;
+            g.state.jumped = true;
+        }
+        // a dash carries straight on, level, whatever the height it began at
+        if p.dash_t > 0.0f { p.body.vy = 0.0f; }
+        let fall_speed = p.body.vy;
+        p.body.integrate(-18.0f, sim_dt());
+
+        // standing on a wall that moves sideways carries the player along with it (looked for under the feet, in what the grid holds this step)
+        if was_grounded && m.moves.length() > 0 {
+            let foot = aabb_from_center(p.body.x, p.body.y - 0.55f, p.body.z, 0.45f, 0.1f, 0.45f);
+            var under = Vec<Int> { data: [], len: 0 };
+            c.grid.query(&foot, &mut under);
+            var u = 0;
+            var carried = false;
+            while u < under.length() && !carried {
+                let under_id = under.get(u);
+                if under_id * 3 + 2 < m.moves.length() && (m.moves.get(under_id * 3) != 0.0f || m.moves.get(under_id * 3 + 2) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
+                    p.body.x = p.body.x + m.moves.get(under_id * 3);
+                    p.body.z = p.body.z + m.moves.get(under_id * 3 + 2);
+                    carried = true;
+                }
+                u = u + 1;
+            }
+        }
+        let mine = p.body.aabb();
+        var near = Vec<Int> { data: [], len: 0 };
+        c.grid.query(&mine, &mut near);
+        var n = 0;
+        while n < near.length() {
+            // (crates are not obstacles to the player: it shoves them, see `CrateStep`)
+            let other_id = near.get(n);
+            let is_crate = other_id >= c.crate_first && other_id < c.crate_end;
+            if !is_crate {
+                p.body.collide_static(&c.grid.box_of(other_id), 0.0f, 0.0f);
+            }
+            n = n + 1;
+        }
+        // the block world: the player's box is pushed out of every solid block it overlaps (a few passes), and a thin probe under the feet says whether it is standing
+        if vox.active {
+            var vpass = 0;
+            while vpass < 3 {
+                let x0 = MathMm::floor((p.body.x - 0.55f) as Double) as Int;
+                let x1 = MathMm::floor((p.body.x + 0.55f) as Double) as Int;
+                let y0 = MathMm::floor((p.body.y - 0.55f) as Double) as Int;
+                let y1 = MathMm::floor((p.body.y + 0.55f) as Double) as Int;
+                let z0 = MathMm::floor((p.body.z - 0.55f) as Double) as Int;
+                let z1 = MathMm::floor((p.body.z + 0.55f) as Double) as Int;
+                var bz = z0;
+                while bz <= z1 {
+                    var by2 = y0;
+                    while by2 <= y1 {
+                        var bx = x0;
+                        while bx <= x1 {
+                            if vox.world.is_solid(bx, by2, bz) {
+                                let block_box = aabb_from_center((bx as Float) + 0.5f, (by2 as Float) + 0.5f, (bz as Float) + 0.5f, 0.5f, 0.5f, 0.5f);
+                                let touched = p.body.collide_static(&block_box, 0.0f, 1.0f);
+                            }
+                            bx = bx + 1;
+                        }
+                        by2 = by2 + 1;
+                    }
+                    bz = bz + 1;
+                }
+                vpass = vpass + 1;
+            }
+            if !p.body.grounded && p.body.vy <= 0.5f {
+                let probe = aabb_from_center(p.body.x, p.body.y - 0.1f, p.body.z, 0.48f, 0.5f, 0.48f);
+                let fy = MathMm::floor((p.body.y - 0.62f) as Double) as Int;
+                let fx0 = MathMm::floor((p.body.x - 0.5f) as Double) as Int;
+                let fx1 = MathMm::floor((p.body.x + 0.5f) as Double) as Int;
+                let fz0 = MathMm::floor((p.body.z - 0.5f) as Double) as Int;
+                let fz1 = MathMm::floor((p.body.z + 0.5f) as Double) as Int;
+                var fz = fz0;
+                while fz <= fz1 {
+                    var fx = fx0;
+                    while fx <= fx1 {
+                        if vox.world.is_solid(fx, fy, fz) {
+                            let under = aabb_from_center((fx as Float) + 0.5f, (fy as Float) + 0.5f, (fz as Float) + 0.5f, 0.5f, 0.5f, 0.5f);
+                            if aabb_overlaps(&probe, &under) { p.body.grounded = true; }
+                        }
+                        fx = fx + 1;
+                    }
+                    fz = fz + 1;
+                }
+            }
+        }
+        // the floating islands: a ball around the player's middle is pushed out of the smooth ground (a few passes, for where two slopes meet), and a
+        // second, slightly bigger probe says whether the ground is just below, so walking down a slope still counts as standing on it
+        if t.active {
+            var pass = 0;
+            while pass < 3 {
+                let tc = t.field.contact(p.body.x, p.body.y, p.body.z, 0.55f);
+                if tc.hit { p.body.respond(tc.nx, tc.ny, tc.nz, tc.depth, 1.0f, 0.0f, 1.0f); }
+                pass = pass + 1;
+            }
+            if !p.body.grounded && p.body.vy <= 0.5f {
+                let probe = t.field.contact(p.body.x, p.body.y, p.body.z, 0.68f);
+                if probe.hit && probe.ny > 0.5f { p.body.grounded = true; }
+            }
+        }
+        // touching down after a real fall (not just walking along the floor) makes a landing thud
+        if !was_grounded && p.body.grounded && fall_speed < -3.0f { g.state.landed = true; }
+        // where the follow camera should look
+        g.state.px = p.body.x;
+        g.state.py = p.body.y;
+        g.state.pz = p.body.z;
+        if DEBUG_PLAYER {
+            PLAYER_STEPS = PLAYER_STEPS + 1;
+            if PLAYER_STEPS % 30 == 0 {
+                print("player x={p.body.x} y={p.body.y} z={p.body.z} grounded={p.body.grounded}");
+            }
+        }
+    }
+}
+
+// The player's box goes into the grid after it has moved, so crates can be pushed by it.
+@after(PlayerMove)
+@run_if(sim_phase)
+system PlayerBox {
+    fn run(p: &Player, c: &mut Colliders) {
+        let b = p.body.aabb();
+        c.grid.insert(p.id, &b);
+    }
+}
+
+// Gravity and movement, then each crate is pushed out of what it overlaps: floor, walls, orbiters and the player as if they were immovable, other
+// crates as if both gave way (half the separation each).
+@after(CrateBox, PlayerBox)
+@run_if(sim_phase)
+system CrateStep {
+    fn run(cr: &mut Crate, c: &mut Colliders, m: &WallMotion) {
+        // moved with the entry the crate came from (an animator on the entry moves the whole stack), and carried by a wall that moves under it
+        let crate_grounded = cr.body.grounded;
+        if m.moves.length() > 0 {
+            var cdx = 0.0f;
+            var cdy = 0.0f;
+            var cdz = 0.0f;
+            let own = cr.id * 3;
+            if own + 2 < m.moves.length() {
+                cdx = m.moves.get(own);
+                cdy = m.moves.get(own + 1);
+                cdz = m.moves.get(own + 2);
+            }
+            if crate_grounded {
+                let foot = aabb_from_center(cr.body.x, cr.body.y - 0.55f, cr.body.z, 0.45f, 0.1f, 0.45f);
+                var under = Vec<Int> { data: [], len: 0 };
+                c.grid.query(&foot, &mut under);
+                var u = 0;
+                var carried = false;
+                while u < under.length() && !carried {
+                    let under_id = under.get(u);
+                    if under_id != cr.id && under_id * 3 + 2 < m.moves.length() && (m.moves.get(under_id * 3) != 0.0f || m.moves.get(under_id * 3 + 2) != 0.0f) && aabb_overlaps(&foot, &c.grid.box_of(under_id)) {
+                        cdx = cdx + m.moves.get(under_id * 3);
+                        cdz = cdz + m.moves.get(under_id * 3 + 2);
+                        carried = true;
+                    }
+                    u = u + 1;
+                }
+            }
+            cr.body.x = cr.body.x + cdx;
+            cr.body.y = cr.body.y + cdy;
+            cr.body.z = cr.body.z + cdz;
+        }
+        cr.px = cr.body.x;
+        cr.py = cr.body.y;
+        cr.pz = cr.body.z;
+        if DEBUG_PLAYER && cr.id == c.crate_first && PLAYER_STEPS % 30 == 0 {
+            print("crate x={cr.body.x} y={cr.body.y} z={cr.body.z} grounded={cr.body.grounded}");
+        }
+        cr.body.integrate(-18.0f, sim_dt());
+        if cr.body.y < -30.0f {
+            // fell off the edge of the world: drop it back in over the middle
+            cr.body.x = 0.0f; cr.body.y = 8.0f; cr.body.z = 0.0f;
+            cr.body.vx = 0.0f; cr.body.vy = 0.0f; cr.body.vz = 0.0f;
+            cr.px = 0.0f; cr.py = 8.0f; cr.pz = 0.0f;
+        }
+        let mine = cr.body.aabb();
+        var near = Vec<Int> { data: [], len: 0 };
+        c.grid.query(&mine, &mut near);
+        var n = 0;
+        while n < near.length() {
+            let other_id = near.get(n);
+            if other_id != cr.id {
+                var share = 1.0f;
+                if other_id >= c.crate_first && other_id < c.crate_end { share = 0.5f; }
+                cr.body.collide_box(&c.grid.box_of(other_id), share, 0.35f, 0.15f);
+            }
+            n = n + 1;
+        }
+    }
+}
+
+// Crates are drawn in the same instanced call as the orbiters, blended between their last two simulated positions.
+@after(Collect)
+@main_thread
+@run_if(draw_phase)
+system CrateCollect {
+    fn run(cr: &Crate, batch: &Batch, frame: &Frame) {
+        let x = cr.px + (cr.body.x - cr.px) * frame.alpha;
+        let y = cr.py + (cr.body.y - cr.py) * frame.alpha;
+        let z = cr.pz + (cr.body.z - cr.pz) * frame.alpha;
+        batch.instances.add_rotated_y(x, y, z, 0.0f);
+    }
+}
+
+// Touching a coin collects it (the player's box is in the grid by now): the score goes up and `main()` plays the beep. `restart` puts every coin back.
+@after(PlayerBox, CoinAnimate)
+@run_if(sim_phase)
+system CoinPickup {
+    fn run(coin: &mut Coin, c: &mut Colliders, g: &mut Game) {
+        if g.state.restart {
+            coin.taken = false;
+            return;
+        }
+        if coin.taken { return; }
+        let coin_box = aabb_from_center(coin.x, coin.y, coin.z, 0.35f, 0.35f, 0.35f);
+        let player_box = c.grid.box_of(c.player_id);
+        if aabb_overlaps(&coin_box, &player_box) {
+            coin.taken = true;
+            g.state.coins_taken = g.state.coins_taken + 1;
+            g.state.beep = true;
+        }
+    }
+}
+
+// Standing on the finish pad with every coin collected wins; standing on it too early just sets `at_goal` so the HUD can say what is missing.
+@after(CoinPickup, GoalAnimate)
+@run_if(sim_phase)
+system GoalCheck {
+    fn run(goal: &Goal, c: &mut Colliders, g: &mut Game) {
+        let pad = aabb_from_center(goal.x, goal.y + 0.5f, goal.z, goal.hx, 1.0f, goal.hz);
+        let player_box = c.grid.box_of(c.player_id);
+        g.state.at_goal = aabb_overlaps(&pad, &player_box);
+        if g.state.at_goal && g.state.coins_total > 0 && g.state.coins_taken == g.state.coins_total {
+            g.state.won = true;
+        }
+    }
+}
+
+// Hazards are drawn red, one draw each (there are only a few), between their last two simulated positions.
+@main_thread
+@run_if(draw_phase)
+system HazardRender {
+    fn run(h: &Hazard, r: &Renderable, cam: &Camera, frame: &Frame) {
+        let x = h.px + (h.x - h.px) * frame.alpha;
+        let z = h.pz + (h.z - h.pz) * frame.alpha;
+        var model = Mat4::translation(x, h.y, z);
+        model.m00 = h.hx * 2.0f;
+        model.m11 = h.hy * 2.0f;
+        model.m22 = h.hz * 2.0f;
+        let mvp = cam.view_proj.multiply(&model);
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uTint", &Vec3 { x: 2.0f, y: 0.25f, z: 0.2f });
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
+
+// Coins that are still there go into the coin instance buffer, spinning and bobbing with the game clock.
+@main_thread
+@run_if(draw_phase)
+system CoinCollect {
+    fn run(coin: &Coin, batch: &CoinBatch, g: &Game) {
+        if coin.taken { return; }
+        let t = g.state.elapsed;
+        let bob = (Math::sin((t * 3.0f + coin.phase) as Double) as Float) * 0.12f;
+        batch.instances.add_scaled_rotated_y(coin.x, coin.y + bob, coin.z, t * 2.5f + coin.phase, 0.45f);
+    }
+}
+
+// The finish pad: a flat slab on the floor, dim green until every coin is collected, then bright.
+@main_thread
+@run_if(draw_phase)
+system GoalRender {
+    fn run(goal: &Goal, r: &Renderable, cam: &Camera, g: &Game) {
+        var model = Mat4::translation(goal.x, goal.y + 0.05f, goal.z);
+        model.m00 = goal.hx * 2.0f;
+        model.m11 = 0.1f;
+        model.m22 = goal.hz * 2.0f;
+        let mvp = cam.view_proj.multiply(&model);
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        if g.state.coins_taken == g.state.coins_total {
+            r.shader.set_vec3("uTint", &Vec3 { x: 0.35f, y: 1.6f, z: 0.45f });
+        } else {
+            r.shader.set_vec3("uTint", &Vec3 { x: 0.25f, y: 0.55f, z: 0.3f });
+        }
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
+
+@main_thread
+@run_if(draw_phase)
+system WallRender {
+    fn run(w: &Wall, r: &Renderable, cam: &Camera) {
+        var model = Mat4::translation(w.x, w.y, w.z);
+        model.m00 = w.hx * 2.0f;
+        model.m11 = w.hy * 2.0f;
+        model.m22 = w.hz * 2.0f;
+        let mvp = cam.view_proj.multiply(&model);
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uTint", &Vec3 { x: 0.72f, y: 0.68f, z: 0.62f });
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
+
+// `@main_thread` -- HotChocolate's own real fix for the exact hazard this file found: OpenGL
+// calls inside a system's own body are never thread-safe (a GL context only works on the
+// thread that created it), but the ownership-conflict analysis this scheduler is built on has
+// no way to see that on its own (`Render`/`PlayerRender` share only read-only access to
+// `Renderable`/`Camera`, a real "no conflict" call that used to let the scheduler run one of
+// them on a background thread via Phoenix Flight's own parallel dispatch while the other ran on
+// the main thread -- a real LWJGL fatal abort, "No context is current"). Marking every system
+// that calls into `graphics`/`window` this way forces them to conflict with EACH OTHER
+// unconditionally, replacing the earlier, more roundabout fix (a fully sequential `@after`
+// chain across all four systems here) with the real, general mechanism this gap was reported
+// against -- see ECS_IDEAS.md's own "Still open" #7.
+@after(PlayerMove)
+@main_thread
+@run_if(draw_phase)
+system PlayerRender {
+    fn run(p: &Player, r: &Renderable, cam: &Camera, frame: &Frame) {
+        let draw_x = p.px + (p.body.x - p.px) * frame.alpha;
+        let draw_y = p.py + (p.body.y - p.py) * frame.alpha;
+        let draw_z = p.pz + (p.body.z - p.pz) * frame.alpha;
+        let model = Mat4::translation(draw_x, draw_y, draw_z);
+        let mvp = cam.view_proj.multiply(&model);
+
+        // (the light and view-position uniforms are the same for every entity and `main()` has just set them on this shader for the hand-drawn
+        // cube, so they are not sent again per entity)
+        r.shader.use_program();
+        r.shader.set_mat4("uMVP", &mvp);
+        r.shader.set_mat4("uModel", &model);
+        r.shader.set_vec3("uTint", &Vec3 { x: 0.55f, y: 0.8f, z: 1.3f });
+        r.texture.bind();
+        r.mesh.draw();
+    }
+}
+
+@run_if(sim_phase)
+system Rotate {
+    fn run(t: &mut Transform, inp: &InputState) {
+        t.prev_angle = t.angle;
+        if !inp.pause_down {
+            t.angle = t.angle + t.speed;
+        }
+    }
+}
+
+@after(Rotate)
+@main_thread
+@run_if(draw_phase)
+system Collect {
+    fn run(t: &Transform, batch: &Batch, frame: &Frame) {
+        let angle = t.prev_angle + (t.angle - t.prev_angle) * frame.alpha;
+        batch.instances.add_rotated_y(orbit_x(t, angle), 0.0f, orbit_z(t, angle), angle * 2.0f);
+    }
+}
+
+extern class GL11Ext = "org.lwjgl.opengl.GL11" {
+    static GL_DEPTH_TEST: Int;
+    static fn glEnable(target: Int) -> Unit;
+    static fn glDepthMask(flag: Bool) -> Unit;
+}
+
+extern class GL20Ext = "org.lwjgl.opengl.GL20" {
+    static fn glUniform1f(location: Int, v0: Float) -> Unit;
+    static fn glUniform2f(location: Int, v0: Float, v1: Float) -> Unit;
+    static fn glUniform3f(location: Int, v0: Float, v1: Float, v2: Float) -> Unit;
+    static fn glGetUniformLocation(program: Int, name: JCharSequenceWin) -> Int;
+}
+
+// What a loaded level tells the rest of the game: the range of crate ids and the player's id (the physics systems tell things apart by id).
+pub struct LevelInfo {
+    crate_first: Int,
+    crate_end: Int,
+    player_id: Int,
+    // the `emitter` entries of the scene: sources of particles (see `particles`), made into `Emitter`s by `make_emitters`
+    emitters: Vec<SceneEntity>,
+    // the `model` entries of the scene (a model of the project's `assets` stood in the level, turned and tinted: not solid) and the models they show, one each
+    props: Vec<SceneEntity>,
+    prop_models: Vec<Model>,
+    // for animators: the scene as it was written (instances and animators in it), the place in the loaded entries of the wall with each id (-1 for an id that is
+    // no wall) and whether the scene has any animator
+    raw: Vec<SceneEntity>,
+    pose_entry: Vec<Int>,
+    animated: Bool,
+}
+
+fn scene_has_prefab(list: &Vec<SceneEntity>, prefab: String) -> Bool {
+    var i = 0;
+    while i < list.length() {
+        if list.get(i).prefab == prefab { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// What a trigger's enable, disable and toggle actions do to the entries named `target` (mode 0 disable, 1 enable, 2 toggle): a wall is moved out of the world
+// (see `pose_update`), a model is not drawn, and a trigger of that name stops or starts working.
+fn trigger_set_enabled(info: &LevelInfo, triggers: &mut TriggerSet, target: String, mode: Int) {
+    var i = 0;
+    while i < info.raw.length() {
+        let e = info.raw.get(i);
+        if e.name == target && e.prefab != "trigger" {
+            var next = mode == 1;
+            if mode == 2 { next = !scene_bool(&e, "enabled", true); }
+            json_set(&e.data, "enabled", json_bool(next));
+        }
+        i = i + 1;
+    }
+    var p = 0;
+    while p < info.props.length() {
+        let e = info.props.get(p);
+        if e.name == target {
+            var next = mode == 1;
+            if mode == 2 { next = !scene_bool(&e, "enabled", true); }
+            json_set(&e.data, "enabled", json_bool(next));
+        }
+        p = p + 1;
+    }
+    var next_t = mode == 1;
+    if mode == 2 { next_t = !triggers.is_enabled(target); }
+    triggers.set_enabled(target, next_t);
+}
+
+// Starts the animators named `target` from their beginning.
+fn trigger_play(info: &LevelInfo, target: String, clock: Float) {
+    var i = 0;
+    while i < info.raw.length() {
+        let e = info.raw.get(i);
+        if e.prefab == "animator" && e.name == target { scene_play_animator(&e, clock); }
+        i = i + 1;
+    }
+}
+
+// How far each id moved between two sets of poses (see `WallMotion`); nothing when there is no earlier set.
+fn pose_motion(before: &Vec<Float>, now: &Vec<Float>) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    var id = 0;
+    while id * 12 + 11 < now.length() {
+        let o = id * 12;
+        // (a wall that was switched off or on jumped by a great distance: it carries nothing with it)
+        if o + 11 < before.length() && before.get(o) > 0.5f && now.get(o) > 0.5f && now.get(o + 2) - before.get(o + 2) < 50.0f && before.get(o + 2) - now.get(o + 2) < 50.0f {
+            out.push(now.get(o + 1) - before.get(o + 1));
+            out.push(now.get(o + 2) - before.get(o + 2));
+            out.push(now.get(o + 3) - before.get(o + 3));
+        } else {
+            out.push(0.0f);
+            out.push(0.0f);
+            out.push(0.0f);
+        }
+        id = id + 1;
+    }
+    return out;
+}
+
+// The poses of the walls (see `WallPose`) `clock` seconds into the level: the scene is animated as written, then flattened the way loading does, and each wall takes the
+// numbers of its entry.
+fn pose_update(info: &LevelInfo, clock: Float) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    let moved = Scene { name: "", entities: scene_animated(&info.raw, clock) };
+    match scene_expand(&moved, "") {
+        Ok { value: flat } => {
+            var id = 0;
+            while id < info.pose_entry.length() {
+                let at = info.pose_entry.get(id);
+                if at >= 0 && at < flat.entities.length() {
+                    let e = flat.entities.get(at);
+                    out.push(1.0f);
+                    var wall_y = scene_num(&e, "y", 0.0f);
+                    if !scene_bool(&e, "enabled", true) { wall_y = -100000.0f; }
+                    out.push(scene_num(&e, "x", 0.0f)); out.push(wall_y); out.push(scene_num(&e, "z", 0.0f));
+                    out.push(scene_num(&e, "half_x", 0.5f)); out.push(scene_num(&e, "half_y", 0.5f)); out.push(scene_num(&e, "half_z", 0.5f));
+                    let end_x = scene_num(&e, "x1", 0.0f);
+                    let end_z = scene_num(&e, "z1", 0.0f);
+                    out.push(end_x); out.push(end_z); out.push(scene_num(&e, "x2", end_x)); out.push(scene_num(&e, "z2", end_z));
+                    out.push(scene_num(&e, "speed", 1.0f));
+                } else {
+                    var k = 0;
+                    while k < 12 { out.push(0.0f); k = k + 1; }
+                }
+                id = id + 1;
+            }
+        }
+        Err { error: problem } => {}
+    }
+    return out;
+}
+
+// One `Emitter` for each emitter entry of the level, with the settings the entry gives.
+fn make_emitters(info: &LevelInfo) -> Vec<Emitter> {
+    var out = Vec<Emitter> { data: [], len: 0 };
+    let setting_names = emitter_keys();
+    var i = 0;
+    while i < info.emitters.length() {
+        var em = Emitter::new(1500);
+        let spec = info.emitters.get(i);
+        var k = 0;
+        while k < setting_names.length() {
+            em.set(setting_names.get(k), scene_num(&spec, setting_names.get(k), emitter_default(setting_names.get(k))));
+            k = k + 1;
+        }
+        out.push(em);
+        i = i + 1;
+    }
+    return out;
+}
+
+// Fills the (empty) world from a scene file and resets the game state for it: coin count, score, timer. `count_override` (above 0) replaces the first
+// orbiter entry's count, for the heavy-scene tests.
+// ---- saving the terrain ----
+//
+// Only the edits are saved: for every column that was carved, the points that differ from what the seed generates, as two lists (point index, density).
+// Loading makes the world from the seed again and the edits are put back as their columns come into range, so the file stays small however far you go.
+// One file per seed.
+// Where the game keeps its save files and its controls: the folder `saves` next to it, or the one named by the environment variable MARSHMALLOW_SAVES (the tests
+// use a fresh one, so they never read or change a real save).
+fn saves_dir() -> String {
+    let dir = EnvM::getenv("MARSHMALLOW_SAVES");
+    if dir != null { return dir; }
+    return "saves";
+}
+
+fn islands_save_path(seed: Int) -> String {
+    return "{saves_dir()}/endless_{seed}.json";
+}
+
+fn islands_save(f: &TerrainWorld, seed: Int) -> Bool {
+    var columns = json_array();
+    let keys = f.edited_columns();
+    var k = 0;
+    while k < keys.length() {
+        let edits = f.column_edits(keys.get(k));
+        if edits.index.length() > 0 {
+            var index_list = json_array();
+            var value_list = json_array();
+            var i = 0;
+            while i < edits.index.length() {
+                json_push(&index_list, json_int(edits.index.get(i)));
+                json_push(&value_list, json_num(edits.value.get(i) as Double));
+                i = i + 1;
+            }
+            var entry = json_object();
+            json_set(&entry, "key", json_int(keys.get(k)));
+            json_set(&entry, "index", index_list);
+            json_set(&entry, "value", value_list);
+            json_push(&columns, entry);
+        }
+        k = k + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "seed", json_int(seed));
+    json_set(&doc, "columns", columns);
+    let made = fs_create_dirs(saves_dir());
+    match fs_write_file(islands_save_path(seed), json_to_string(&doc)) {
+        Ok { value: written } => { return true; }
+        Err { error: write_error } => {
+            print("could not save the terrain: {write_error}");
+            return false;
+        }
+    }
+}
+
+// Hands the saved edits (if there is a file for this seed) to the world; they are applied as the columns they belong to are made. Returns how many
+// columns had edits.
+fn islands_load(f: &mut TerrainWorld, seed: Int) -> Int {
+    match fs_read_file(islands_save_path(seed)) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let columns = json_get_or_null(&doc, "columns");
+                    var loaded = 0;
+                    var c = 0;
+                    while c < json_len(&columns) {
+                        match json_at(&columns, c) {
+                            Some { value: entry } => {
+                                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                                let index_list = json_get_or_null(&entry, "index");
+                                let value_list = json_get_or_null(&entry, "value");
+                                if key >= 0 && json_len(&index_list) == json_len(&value_list) {
+                                    var i = 0;
+                                    while i < json_len(&index_list) {
+                                        match json_at(&index_list, i) {
+                                            Some { value: entry_index } => {
+                                                match json_at(&value_list, i) {
+                                                    Some { value: entry_value } => {
+                                                        f.load_edit(key, json_as_int(&entry_index, -1), json_as_double(&entry_value, 0.0) as Float);
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        i = i + 1;
+                                    }
+                                    loaded = loaded + 1;
+                                }
+                            }
+                            None => {}
+                        }
+                        c = c + 1;
+                    }
+                    return loaded;
+                }
+                Err { error: parse_error } => { print("saved terrain: {parse_error}"); return 0; }
+            }
+        }
+        Err { error: read_error } => { return 0; }
+    }
+}
+
+// ---- saving the block world ----
+//
+// Like the smooth terrain: only the blocks that differ from what the seed generates, per edited column, plus what the player is carrying. One file per seed.
+fn voxels_save_path(seed: Int) -> String {
+    return "{saves_dir()}/blocks_{seed}.json";
+}
+
+fn voxels_save(f: &VoxelWorld, seed: Int, inventory: &Vec<Int>) -> Bool {
+    var columns = json_array();
+    let keys = f.edited_columns();
+    var k = 0;
+    while k < keys.length() {
+        let edits = f.column_edits(keys.get(k));
+        if edits.index.length() > 0 {
+            var index_list = json_array();
+            var id_list = json_array();
+            var i = 0;
+            while i < edits.index.length() {
+                json_push(&index_list, json_int(edits.index.get(i)));
+                json_push(&id_list, json_int(edits.id.get(i)));
+                i = i + 1;
+            }
+            var entry = json_object();
+            json_set(&entry, "key", json_int(keys.get(k)));
+            json_set(&entry, "index", index_list);
+            json_set(&entry, "id", id_list);
+            json_push(&columns, entry);
+        }
+        k = k + 1;
+    }
+    var carried = json_array();
+    var c = 0;
+    while c < inventory.length() {
+        json_push(&carried, json_int(inventory.get(c)));
+        c = c + 1;
+    }
+    var doc = json_object();
+    json_set(&doc, "seed", json_int(seed));
+    json_set(&doc, "columns", columns);
+    json_set(&doc, "inventory", carried);
+    let made = fs_create_dirs(saves_dir());
+    match fs_write_file(voxels_save_path(seed), json_to_string(&doc)) {
+        Ok { value: written } => { return true; }
+        Err { error: write_error } => {
+            print("could not save the blocks: {write_error}");
+            return false;
+        }
+    }
+}
+
+// Hands the saved block edits (and the inventory) to the world; returns how many columns had edits.
+fn voxels_load(f: &mut VoxelWorld, seed: Int, inventory: &mut Vec<Int>) -> Int {
+    match fs_read_file(voxels_save_path(seed)) {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let carried = json_get_or_null(&doc, "inventory");
+                    var c = 0;
+                    while c < json_len(&carried) && c < inventory.length() {
+                        match json_at(&carried, c) {
+                            Some { value: n } => { inventory.set(c, json_as_int(&n, 0)); }
+                            None => {}
+                        }
+                        c = c + 1;
+                    }
+                    let columns = json_get_or_null(&doc, "columns");
+                    var loaded = 0;
+                    var col = 0;
+                    while col < json_len(&columns) {
+                        match json_at(&columns, col) {
+                            Some { value: entry } => {
+                                let key = json_as_int(&json_get_or_null(&entry, "key"), -1);
+                                let index_list = json_get_or_null(&entry, "index");
+                                let id_list = json_get_or_null(&entry, "id");
+                                if key >= 0 && json_len(&index_list) == json_len(&id_list) {
+                                    var i = 0;
+                                    while i < json_len(&index_list) {
+                                        match json_at(&index_list, i) {
+                                            Some { value: entry_index } => {
+                                                match json_at(&id_list, i) {
+                                                    Some { value: entry_id } => { f.load_edit(key, json_as_int(&entry_index, -1), json_as_int(&entry_id, 0)); }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                        i = i + 1;
+                                    }
+                                    loaded = loaded + 1;
+                                }
+                            }
+                            None => {}
+                        }
+                        col = col + 1;
+                    }
+                    return loaded;
+                }
+                Err { error: parse_error } => { print("saved blocks: {parse_error}"); return 0; }
+            }
+        }
+        Err { error: read_error } => { return 0; }
+    }
+}
+
+// What the player carries at the start: some dirt and stone to build with (index = block number; 0 is unused).
+fn starting_inventory() -> Vec<Int> {
+    var inv = Vec<Int> { data: [], len: 0 };
+    inv.push(0); inv.push(0); inv.push(20); inv.push(20); inv.push(0); inv.push(0); inv.push(0);
+    return inv;
+}
+
+// A purple frame around the block (cell_x, cell_y, cell_z): twelve thin bars along its edges (the one Dig and Build would act on).
+fn draw_block_frame(shader: &Shader, cube: &Mesh, view_proj: &Mat4, cell_x: Int, cell_y: Int, cell_z: Int) {
+    let cx = (cell_x as Float) + 0.5f;
+    let cy = (cell_y as Float) + 0.5f;
+    let cz = (cell_z as Float) + 0.5f;
+    let t = 0.03f;
+    shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 0.55f, z: 1.5f });
+    var i = 0;
+    while i < 12 {
+        var px = cx; var py = cy; var pz = cz;
+        var hx = t; var hy = t; var hz = t;
+        let a = i % 4;
+        var s1 = -0.5f; if a % 2 == 1 { s1 = 0.5f; }
+        var s2 = -0.5f; if a / 2 == 1 { s2 = 0.5f; }
+        if i < 4 { hy = 0.53f; px = cx + s1; pz = cz + s2; }
+        else if i < 8 { hx = 0.53f; py = cy + s1; pz = cz + s2; }
+        else { hz = 0.53f; px = cx + s1; py = cy + s2; }
+        var model = Mat4::translation(px, py, pz);
+        model.m00 = hx * 2.0f;
+        model.m11 = hy * 2.0f;
+        model.m22 = hz * 2.0f;
+        shader.set_mat4("uMVP", &view_proj.multiply(&model));
+        shader.set_mat4("uModel", &model);
+        cube.draw();
+        i = i + 1;
+    }
+}
+
+// One scene entry: a prefab at a position, with a few extra numbers.
+fn scene_entry(prefab: String, x: Float, y: Float, z: Float) -> Json {
+    var e = json_object();
+    json_set(&e, "prefab", json_str(prefab));
+    json_set(&e, "x", json_num(x as Double));
+    json_set(&e, "y", json_num(y as Double));
+    json_set(&e, "z", json_num(z as Double));
+    return e;
+}
+
+// The islands level: the player starts on the island in layout square (0, 0), a coin sits on each of the eight islands around it, and the goal pad is on
+// the island two squares out to the south-east. Past that the sky goes on for ever, for exploring. (The islands are found with `terrain_island_params`.)
+fn islands_scene(field: &TerrainWorld, seed: Int) -> Json {
+    var list = json_array();
+    var cz = -1;
+    while cz <= 1 {
+        var cx = -1;
+        while cx <= 1 {
+            let isle = terrain_island_params(seed, cx, cz);
+            let x = isle.get(0);
+            let z = isle.get(2);
+            let ground = field.surface_y(x, z);
+            if cx == 0 && cz == 0 {
+                json_push(&list, scene_entry("player", x, ground + 1.0f, z));
+            } else {
+                json_push(&list, scene_entry("coin", x, ground + 0.9f, z));
+            }
+            cx = cx + 1;
+        }
+        cz = cz + 1;
+    }
+    let far = terrain_island_params(seed, 2, 2);
+    var goal = scene_entry("goal", far.get(0), field.surface_y(far.get(0), far.get(2)) + 0.3f, far.get(2));
+    json_set(&goal, "half_x", json_num(2.5));
+    json_set(&goal, "half_z", json_num(2.5));
+    json_push(&list, goal);
+    var doc = json_object();
+    json_set(&doc, "name", json_str("floating islands"));
+    json_set(&doc, "entities", list);
+    return doc;
+}
+
+fn load_level(world: &mut World, path: String, state: &mut GameState, cube: &Mesh, cube_shader: &Shader, cube_texture: &Texture, count_override: Int) -> LevelInfo {
+    state.coins_total = 0;
+    state.coins_taken = 0;
+    state.won = false;
+    state.beep = false;
+    state.jumped = false;
+    state.landed = false;
+    state.ouch = false;
+    state.dashed = false;
+    state.at_goal = false;
+    state.restart = false;
+    state.elapsed = 0.0f;
+    state.hit = false;
+    state.hits = 0;
+    state.cooldown = 0.0f;
+    var next_id = 0;
+    var orbiter_entries = 0;
+    var player_id = -1;
+    var crate_first = 0;
+    var crate_end = 0;
+    var emitter_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var prop_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var prop_models = Vec<Model> { data: [], len: 0 };
+    var pose_entry = Vec<Int> { data: [], len: 0 };
+    var raw_entries = Vec<SceneEntity> { data: [], len: 0 };
+    var any_animator = false;
+    var raw_loaded = scene_load_raw(path);
+    if LEVEL_TEXT != "" { raw_loaded = scene_parse_raw(LEVEL_TEXT); }
+    match raw_loaded {
+        Ok { value: raw_scene } => {
+            var ri = 0;
+            while ri < raw_scene.entities.length() {
+                raw_entries.push(raw_scene.entities.get(ri));
+                if raw_scene.entities.get(ri).prefab == "animator" { any_animator = true; }
+                ri = ri + 1;
+            }
+        }
+        Err { error: raw_error } => {}
+    }
+    var loaded = scene_load(path);
+    if LEVEL_TEXT != "" { loaded = scene_parse(LEVEL_TEXT); }
+    match loaded {
+        Ok { value } => {
+            var known = vec_of("player");
+            known.push("orbiter");
+            known.push("wall");
+            known.push("crate");
+            known.push("coin");
+            known.push("goal");
+            known.push("hazard");
+            known.push("terrain");
+            known.push("emitter");
+            known.push("animator");
+            known.push("model");
+            known.push("light");
+            known.push("trigger");
+            known.push("camera");
+            let unknown = scene_unknown_prefabs(&value, &known);
+            if unknown.length() > 0 { print("scene: no prefab named '{unknown.get(0)}', skipped"); }
+            var si = 0;
+            while si < value.entities.length() {
+                let e = value.entities.get(si);
+                if e.prefab == "emitter" {
+                    emitter_entries.push(e);
+                } else if e.prefab == "model" {
+                    let prop_model = model_load(scene_str(&e, "model", ""));
+                    if prop_model.ok {
+                        prop_entries.push(e);
+                        prop_models.push(prop_model);
+                    } else {
+                        print("scene: the model '{scene_str(&e, "model", "")}' could not be read, skipped");
+                    }
+                } else if e.prefab == "light" {
+                    // (a light is for programs that light with point lights, like the editor's view; this game's own shader has the sun only)
+                } else if e.prefab == "orbiter" {
+                    var count = scene_int(&e, "count", 5);
+                    var per_ring = scene_int(&e, "per_ring", count);
+                    if count_override > 0 && orbiter_entries == 0 {
+                        count = count_override;
+                        per_ring = 64;
+                        if count <= 5 { per_ring = count; }
+                    }
+                    if per_ring < 1 { per_ring = 1; }
+                    orbiter_entries = orbiter_entries + 1;
+                    let radius = scene_num(&e, "radius", 2.5f);
+                    let ring_gap = scene_num(&e, "ring_gap", 0.8f);
+                    let base_speed = scene_num(&e, "speed", 0.01f);
+                    let speed_step = scene_num(&e, "speed_step", 0.004f);
+                    var oi = 0;
+                    while oi < count {
+                        let ring_no = oi / per_ring;
+                        let offset = ((oi % per_ring) as Float) * (6.2831853f / (per_ring as Float));
+                        world.spawn(
+                            Transform { id: next_id, angle: 0.0f, prev_angle: 0.0f, speed: base_speed + ((oi % 7) as Float) * speed_step, orbit_radius: radius + (ring_no as Float) * ring_gap, orbit_offset: offset },
+                            Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                        );
+                        next_id = next_id + 1;
+                        oi = oi + 1;
+                    }
+                } else if e.prefab == "wall" {
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
+                    world.spawn(
+                        Wall { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", 0.0f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f) },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                } else if e.prefab == "coin" {
+                    let coin_x = scene_num(&e, "x", 0.0f);
+                    let coin_z = scene_num(&e, "z", 0.0f);
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
+                    world.spawn(
+                        Coin { id: next_id, x: coin_x, y: scene_num(&e, "y", 0.0f), z: coin_z, taken: false, phase: (next_id as Float) * 0.7f },
+                    );
+                    next_id = next_id + 1;
+                    state.coins_total = state.coins_total + 1;
+                } else if e.prefab == "hazard" {
+                    let hx1 = scene_num(&e, "x1", 0.0f);
+                    let hz1 = scene_num(&e, "z1", 0.0f);
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
+                    world.spawn(
+                        Hazard {
+                            id: next_id, x1: hx1, z1: hz1, x2: scene_num(&e, "x2", hx1), z2: scene_num(&e, "z2", hz1), y: scene_num(&e, "y", 0.0f),
+                            hx: scene_num(&e, "half_x", 0.5f), hy: scene_num(&e, "half_y", 0.5f), hz: scene_num(&e, "half_z", 0.5f),
+                            speed: scene_num(&e, "speed", 1.0f), t: scene_num(&e, "phase", 0.0f),
+                            x: hx1, z: hz1, px: hx1, pz: hz1,
+                        },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                } else if e.prefab == "goal" {
+                    while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                    pose_entry.set(next_id, si);
+                    world.spawn(
+                        Goal { id: next_id, x: scene_num(&e, "x", 0.0f), y: scene_num(&e, "y", -0.5f), z: scene_num(&e, "z", 0.0f), hx: scene_num(&e, "half_x", 1.5f), hz: scene_num(&e, "half_z", 1.5f) },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                } else if e.prefab == "player" {
+                    let px = scene_num(&e, "x", 4.0f);
+                    let pz = scene_num(&e, "z", 0.0f);
+                    let py = scene_num(&e, "y", 0.0f);
+                    player_id = next_id;
+                    world.spawn(
+                        Player { id: next_id, body: Body::new(px, py, pz, 0.5f, 0.5f, 0.5f, 1.0f), px: px, py: py, pz: pz, sx: px, sy: py, sz: pz, knock: 0.0f, kvx: 0.0f, kvz: 0.0f, air_jumps: 1, jump_held: false, dash_held: false, dash_t: 0.0f, dash_cd: 0.0f, air_dash: false, fx: 0.0f, fz: -1.0f },
+                        Renderable { mesh: cube, shader: cube_shader, texture: cube_texture },
+                    );
+                    next_id = next_id + 1;
+                }
+                si = si + 1;
+            }
+            // Crates are spawned last, so their ids are one run (`crate_first` up to `crate_end`): the physics systems tell a crate from a wall or an
+            // orbiter by its id.
+            crate_first = next_id;
+            var ki = 0;
+            while ki < value.entities.length() {
+                let e = value.entities.get(ki);
+                if e.prefab == "crate" {
+                    // `count` crates in a grid around (x, z), `spread` apart, dropped from around height y (every third one a little higher)
+                    let crate_count = scene_int(&e, "count", 1);
+                    let spread = scene_num(&e, "spread", 1.5f);
+                    var columns = 1;
+                    while columns * columns < crate_count { columns = columns + 1; }
+                    var ci = 0;
+                    while ci < crate_count {
+                        let cx = scene_num(&e, "x", 0.0f) + (((ci % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cz = scene_num(&e, "z", 0.0f) + (((ci / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
+                        let cy = scene_num(&e, "y", 4.0f) + ((ci % 3) as Float) * 1.5f;
+                        while pose_entry.length() <= next_id { pose_entry.push(-1); }
+                        pose_entry.set(next_id, ki);
+                        world.spawn(
+                            Crate { id: next_id, body: Body::new(cx, cy, cz, 0.5f, 0.5f, 0.5f, 1.0f), px: cx, py: cy, pz: cz },
+                        );
+                        next_id = next_id + 1;
+                        ci = ci + 1;
+                    }
+                }
+                ki = ki + 1;
+            }
+            crate_end = next_id;
+        }
+        Err { error } => { print("scene error: {error}"); }
+    }
+    return LevelInfo { crate_first: crate_first, crate_end: crate_end, player_id: player_id, emitters: emitter_entries, props: prop_entries, prop_models: prop_models, raw: raw_entries, pose_entry: pose_entry, animated: any_animator || scene_has_prefab(&raw_entries, "trigger") };
+}
+
+// The resources the systems read, pointing at this level's ids.
+fn bind_level(world: &mut World, grid: &Grid, state: &GameState, info: &LevelInfo) {
+    world.set_resource(Colliders { grid: grid, crate_first: info.crate_first, crate_end: info.crate_end, player_id: info.player_id });
+    world.set_resource(Game { state: state });
+    world.set_resource(WallPose { poses: Vec<Float> { data: [], len: 0 } });
+    world.set_resource(WallMotion { moves: Vec<Float> { data: [], len: 0 } });
+}
+
+// ---- key bindings ----
+//
+// Nine actions, each with two key slots (a primary and a secondary), stored in one list: action * 2 + slot. A key code of -1 means the slot is empty.
+// The pause menu's Controls screen rebinds them and `controls.json` remembers the choice.
+// `music` and `effects` are volumes from 0.0 to 1.0.
+pub struct Controls {
+    keys: Vec<Int>,
+    look: Float,
+    music: Float,
+    effects: Float,
+}
+
+fn default_keys() -> Vec<Int> {
+    var k = Vec<Int> { data: [], len: 0 };
+    k.push(265); k.push(87);      // up: Up arrow, W
+    k.push(264); k.push(83);      // down: Down arrow, S
+    k.push(263); k.push(65);      // left: Left arrow, A
+    k.push(262); k.push(68);      // right: Right arrow, D
+    k.push(32); k.push(-1);       // jump: Space
+    k.push(82); k.push(-1);       // respawn: R
+    k.push(340); k.push(69);      // dash: Shift, E
+    k.push(70); k.push(-1);       // dig: F
+    k.push(71); k.push(-1);       // build: G
+    return k;
+}
+
+fn controls_default() -> Controls {
+    return Controls { keys: default_keys(), look: 0.15f, music: 0.5f, effects: 0.8f };
+}
+
+fn action_name(a: Int) -> String {
+    if a == 0 { return "Up"; }
+    if a == 1 { return "Down"; }
+    if a == 2 { return "Left"; }
+    if a == 3 { return "Right"; }
+    if a == 4 { return "Jump"; }
+    if a == 5 { return "Respawn"; }
+    if a == 6 { return "Dash"; }
+    if a == 7 { return "Dig"; }
+    return "Build";
+}
+
+fn key_name(code: Int) -> String {
+    if code < 0 { return "-"; }
+    if code >= 65 && code <= 90 { return JCharTxt::toString(code); }
+    if code >= 48 && code <= 57 { return JCharTxt::toString(code); }
+    if code == 32 { return "Space"; }
+    if code == 262 { return "Right arrow"; }
+    if code == 263 { return "Left arrow"; }
+    if code == 264 { return "Down arrow"; }
+    if code == 265 { return "Up arrow"; }
+    if code == 257 { return "Enter"; }
+    if code == 258 { return "Tab"; }
+    if code == 259 { return "Backspace"; }
+    if code == 340 || code == 344 { return "Shift"; }
+    if code == 341 || code == 345 { return "Ctrl"; }
+    if code == 342 || code == 346 { return "Alt"; }
+    return "key {code}";
+}
+
+// True while either key bound to `action` is held.
+fn action_down(window: &Window, c: &Controls, action: Int) -> Bool {
+    let k0 = c.keys.get(action * 2);
+    let k1 = c.keys.get(action * 2 + 1);
+    if k0 >= 0 && window.is_key_down(k0) { return true; }
+    if k1 >= 0 && window.is_key_down(k1) { return true; }
+    return false;
+}
+
+fn clamp_volume(v: Float) -> Float {
+    if v < 0.0f { return 0.0f; }
+    if v > 1.0f { return 1.0f; }
+    return v;
+}
+
+fn controls_save(c: &Controls) {
+    var doc = json_object();
+    var list = json_array();
+    var i = 0;
+    while i < c.keys.length() {
+        json_push(&list, json_int(c.keys.get(i)));
+        i = i + 1;
+    }
+    json_set(&doc, "keys", list);
+    json_set(&doc, "look", json_num(c.look as Double));
+    json_set(&doc, "music", json_num(c.music as Double));
+    json_set(&doc, "effects", json_num(c.effects as Double));
+    let saved = fs_write_file("{saves_dir()}/controls.json", json_pretty(&doc, 2));
+}
+
+// The saved bindings, or the defaults when there is no file or it does not hold twelve, fourteen or eighteen keys.
+fn controls_load() -> Controls {
+    var c = controls_default();
+    match fs_read_file("{saves_dir()}/controls.json") {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let list = json_get_or_null(&doc, "keys");
+                    // (an older file with fewer keys, from before the dash or the carving keys, keeps the default keys for the rest)
+                    let saved_keys = json_len(&list);
+                    if saved_keys == 12 || saved_keys == 14 || saved_keys == 18 {
+                        var i = 0;
+                        while i < saved_keys {
+                            match json_at(&list, i) {
+                                Some { value: entry } => { c.keys.set(i, json_as_int(&entry, c.keys.get(i))); }
+                                None => {}
+                            }
+                            i = i + 1;
+                        }
+                    }
+                    c.look = json_as_double(&json_get_or_null(&doc, "look"), 0.15) as Float;
+                    if c.look < 0.02f { c.look = 0.02f; }
+                    if c.look > 0.5f { c.look = 0.5f; }
+                    c.music = json_as_double(&json_get_or_null(&doc, "music"), 0.5) as Float;
+                    c.effects = json_as_double(&json_get_or_null(&doc, "effects"), 0.8) as Float;
+                    c.music = clamp_volume(c.music);
+                    c.effects = clamp_volume(c.effects);
+                }
+                Err { error: parse_error } => { print("controls.json: {parse_error}"); }
+            }
+        }
+        Err { error: read_error } => {}
+    }
+    return c;
+}
+
+// The menu row (if any) under the mouse cursor. Screen 0 is the pause menu (4 rows), screen 1 the controls (11 rows).
+fn menu_row_y(screen: Int, i: Int) -> Float {
+    if screen == 0 { return 232.0f + (i as Float) * 44.0f; }
+    return 110.0f + (i as Float) * 28.0f;
+}
+
+fn menu_row_at(screen: Int, mx: Float, my: Float) -> Int {
+    var count = 6;
+    var height = 40.0f;
+    var left = 220.0f;
+    var right = 580.0f;
+    if screen == 1 {
+        count = 14;
+        height = 24.0f;
+        left = 100.0f;
+        right = 700.0f;
+    }
+    if mx < left || mx > right { return -1; }
+    var i = 0;
+    while i < count {
+        let y = menu_row_y(screen, i);
+        if my >= y - 4.0f && my <= y + height { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn main() {
+    if EnvM::getenv("MARSHMALLOW_BENCH") != null {
+        run_bench();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_TESTS") != null {
+        run_tests();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_STARTER") != null {
+        run_starter();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_STRESS3D") != null {
+        run_stress3d();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_STRESSAUDIO") != null {
+        run_stress_audio();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_SHOWCASE") != null {
+        run_showcase();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_MUSIC") != null {
+        run_music_demo();
+        return;
+    }
+    if EnvM::getenv("MARSHMALLOW_VIEWER") != null {
+        run_viewer(EnvM::getenv("MARSHMALLOW_VIEWER"));
+        return;
+    }
+    print("Marshmallow booting with Galaxy background...");
+    // the engine shell: the window, input, frame timing, text, panels and sound (see `stdlib/engine.hotc`)
+    var eng = Engine::start_font("Marshmallow", 800, 600, 14);
+    // (this game is laid out for one size and draws straight to the window: no dragging the edges, and no 3D picture of the engine's to smooth)
+    eng.set_resizable(false);
+    eng.set_msaa(0);
+
+    run_gpu_smoke_test();
+    if EnvM::getenv("MARSHMALLOW_VSYNC") != null { GLFW::glfwSwapInterval(0); }
+    print("renderer: {GL11Info::glGetString(7937)} | {GL11Info::glGetString(7936)} | GL {GL11Info::glGetString(7938)}");
+
+
+    // --- Galaxy Background Setup ---
+    // `#version 330 core` -- NOT 150. This driver rejects `layout(location=...)` on a vertex
+    // shader INPUT at bare GLSL 150 ("'location' : not supported for this version or the
+    // enabled extensions") even though the feature is available via GL_ARB_explicit_attrib_
+    // location on most drivers at that version; 330 core makes it unconditionally built-in, no
+    // extension pragma needed. Found the hard way debugging the textured cube: the error looked
+    // like it belonged to whichever shader NEXT (mis-attributed via output ordering), but it was
+    // always this shader, regardless of compile order.
+    let sky_vs = "#version 330 core\nlayout (location = 0) in vec3 Position;\nout vec2 texCoord;\nvoid main() \{\n    gl_Position = vec4(Position.xy, 0.9999, 1.0);\n    texCoord = Position.xy * 0.5 + 0.5;\n\}\n";
+    let sky_fs = "#version 330 core\nuniform vec3 uFront;\nuniform vec3 uRight;\nuniform vec3 uUp;\nuniform float uFovRad;\nuniform float uAspect;\nuniform vec3 PrimaryColor;\nuniform vec3 SecondaryColor;\nuniform vec3 GalaxyDir;\nuniform float Density;\nuniform float Scale;\nuniform float Seed;\nuniform float Time;\nin vec2 texCoord;\nout vec4 fragColor;\nfloat hash(vec3 p) \{\n    p = fract(p * vec3(0.1031, 0.1030, 0.0973));\n    p += dot(p, p.yxz + 33.33);\n    return fract((p.x + p.y) * p.z);\n\}\nfloat noise(vec3 p) \{\n    vec3 i = floor(p);\n    vec3 f = fract(p);\n    f = f * f * (3.0 - 2.0 * f);\n    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y), mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);\n\}\nfloat fbm(vec3 p) \{\n    float v = 0.0, a = 0.5;\n    for (int i = 0; i < 3; i++) \{\n        v += a * noise(p);\n        p = p * 2.01 + vec3(7.3, 5.9, 11.1);\n        a *= 0.5;\n    \}\n    return v;\n\}\nfloat nebulaDensity(vec3 dir) \{\n    vec3 p = dir * Scale + Seed;\n    vec3 q = vec3(fbm(p), fbm(p + vec3(5.2, 1.3, 2.7)), fbm(p + vec3(1.7, 9.2, 3.6)));\n    return fbm(p + 1.5 * q);\n\}\nfloat starField(vec3 dir) \{\n    float n = fbm(dir * 850.0 + Seed * 3.7);\n    return pow(max(n - 0.965, 0.0) * 28.57, 6.0);\n\}\nvoid main() \{\n    vec2 ndc = texCoord * 2.0 - 1.0;\n    float tanFov = tan(uFovRad * 0.5);\n    vec3 rayDir = normalize(uFront + uRight * (ndc.x * uAspect * tanFov) + uUp * (ndc.y * tanFov));\n    float drift = Time * 0.0003;\n    float galDot = clamp(dot(normalize(GalaxyDir), rayDir), 0.0, 1.0);\n    vec3 glow = PrimaryColor * 1.6 * pow(galDot, 60.0);\n    glow += SecondaryColor * 0.5 * pow(galDot, 6.0);\n    float density = nebulaDensity(rayDir + drift);\n    float clamped = smoothstep(0.35, 0.75, density);\n    float bright = pow(clamped, 2.0);\n    vec3 cloud = mix(SecondaryColor * 0.5, PrimaryColor * 1.2, clamped) * bright * Density;\n    float stars = starField(rayDir);\n    vec3 starColor = vec3(1.0, 0.95, 0.85) * stars;\n    vec3 col = glow + cloud + starColor;\n    float alpha = clamp(bright * Density + stars + pow(galDot, 40.0), 0.0, 1.0);\n    fragColor = vec4(col, alpha);\n\}\n";
+
+    let sky_shader = Shader::compile(sky_vs, sky_fs);
+    let sky_mesh = Mesh::from_floats([
+        -1.0f, -1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+        -1.0f, -1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f,  0.0f, 0.0f, 0.0f,
+    ], 6);
+
+    // --- Cube Setup (lit + textured -- stdlib/graphics.hotc's Mesh::from_indexed_lit/
+    // Shader::set_vec3, on top of the existing Texture/Shader::set_int from the textures
+    // milestone). Ambient + diffuse + Blinn-Phong specular, one fixed directional light.
+    let vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nuniform mat4 uMVP;\nuniform mat4 uModel;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    gl_Position = uMVP * vec4(aPos, 1.0);\n    vWorldPos = (uModel * vec4(aPos, 1.0)).xyz;\n    vNormal = mat3(uModel) * aNormal;\n    vUV = aUV;\n\}\n";
+    let fragment_src = "#version 330 core\nin vec3 vNormal;\nin vec3 vWorldPos;\nin vec2 vUV;\nout vec4 FragColor;\nuniform sampler2D uTexture;\nuniform vec3 uLightDir;\nuniform vec3 uLightColor;\nuniform vec3 uViewPos;\nuniform vec3 uTint;\nuniform vec3 uAmbient = vec3(0.15);\nvoid main() \{\n    vec3 N = normalize(vNormal);\n    vec3 L = normalize(-uLightDir);\n    float diff = max(dot(N, L), 0.0);\n    vec3 V = normalize(uViewPos - vWorldPos);\n    vec3 H = normalize(L + V);\n    float spec = pow(max(dot(N, H), 0.0), 32.0);\n    vec3 ambient = uAmbient * uLightColor;\n    vec3 diffuse = diff * uLightColor;\n    vec3 specular = spec * uLightColor * 0.5;\n    vec4 texColor = texture(uTexture, vUV);\n    vec3 lit = (ambient + diffuse) * texColor.rgb * uTint + specular;\n    FragColor = vec4(lit, texColor.a);\n\}\n";
+    let cube_shader = Shader::compile(vertex_src, fragment_src);
+    cube_shader.use_program();
+    cube_shader.set_int("uTexture", 0);
+
+    // The same lighting, but the model matrix comes per instance (`aModel`, attribute locations 3..6) and the view-projection matrix is one uniform.
+    let instanced_vertex_src = "#version 330 core\nlayout (location = 0) in vec3 aPos;\nlayout (location = 1) in vec3 aNormal;\nlayout (location = 2) in vec2 aUV;\nlayout (location = 3) in mat4 aModel;\nuniform mat4 uViewProj;\nout vec3 vNormal;\nout vec3 vWorldPos;\nout vec2 vUV;\nvoid main() \{\n    vec4 world = aModel * vec4(aPos, 1.0);\n    gl_Position = uViewProj * world;\n    vWorldPos = world.xyz;\n    vNormal = mat3(aModel) * aNormal;\n    vUV = aUV;\n\}\n";
+    let instanced_shader = Shader::compile(instanced_vertex_src, fragment_src);
+    instanced_shader.use_program();
+    instanced_shader.set_int("uTexture", 0);
+    instanced_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+    cube_shader.use_program();
+    cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+
+    // `TextureCache` isn't strictly needed for this ONE texture (nothing here reloads it), but
+    // is the real, intended way any second/third texture this scene grows would get requested
+    // by path without a second raw `Texture::load` reloading the same file.
+    var textures = TextureCache::new();
+    let cube_texture = textures.get_or_load("assets/checker.png");
+    // `MARSHMALLOW_ISLANDS=1` shows floating islands of smooth terrain (a density field meshed with surface nets) instead of the level: fly around them
+    // with the move keys and the mouse (`MARSHMALLOW_ISLANDS_SEED=n` picks another sky). The ground is coloured from `assets/palette.png` by the way
+    // each part of the surface faces and how high it is.
+    let islands_mode = Env::getenv("MARSHMALLOW_ISLANDS") != null;
+    let palette_texture = Texture::load("assets/palette.png");
+    // how far around the player the sky is kept, in columns of 16 units (`MARSHMALLOW_ISLANDS_RADIUS=n`)
+    var islands_radius = 6;
+    var islands_seed = 1234;
+    // the seed and radius come from the terrain entity of `assets/islands.json` (the editor edits it), unless the environment says otherwise
+    if islands_mode {
+        match scene_load("assets/islands.json") {
+            Ok { value: island_scene } => {
+                var ii = 0;
+                while ii < island_scene.entities.length() {
+                    let island_entity = island_scene.entities.get(ii);
+                    if island_entity.prefab == "terrain" {
+                        islands_seed = scene_int(&island_entity, "seed", 1234);
+                        islands_radius = scene_int(&island_entity, "radius", 6);
+                    }
+                    ii = ii + 1;
+                }
+            }
+            Err { error: island_error } => {}
+        }
+    }
+    let islands_radius_text = Env::getenv("MARSHMALLOW_ISLANDS_RADIUS");
+    if islands_radius_text != null { islands_radius = JIntegerMm::parseInt(islands_radius_text); }
+    let islands_seed_text = Env::getenv("MARSHMALLOW_ISLANDS_SEED");
+    if islands_seed_text != null { islands_seed = JIntegerMm::parseInt(islands_seed_text); }
+    var islands = terrain_world_new(islands_seed, islands_radius);
+    if islands_mode {
+        let restored = islands_load(&mut islands, islands_seed);
+        if restored > 0 { print("islands: edits for {restored} columns loaded from {islands_save_path(islands_seed)}"); }
+        // the level (player, coins, goal) is made from where the islands are; the player starts on the island in layout square (0, 0)
+        LEVEL_TEXT = json_to_string(&islands_scene(&islands, islands_seed));
+        let start_isle = terrain_island_params(islands_seed, 0, 0);
+        let gen_start = Env::currentTimeMillis();
+        let made = islands.update(start_isle.get(0), start_isle.get(2), 100000, 100000);
+        let gen_end = Env::currentTimeMillis();
+        print("islands: seed {islands_seed}, radius {islands_radius}: {made} columns and meshes in {gen_end - gen_start} ms, {islands.triangle_count()} triangles");
+    }
+    // `MARSHMALLOW_VOXELS=1` is the same sky made of blocks (the same seed, `assets/islands.json`): walk on it, break blocks with Dig (F) and place them with
+    // Build (G) (keys 1 to 6 choose the block); what you break goes in your pockets. The blocks are drawn from the atlas `assets/blocks.png`.
+    let voxel_mode = Env::getenv("MARSHMALLOW_VOXELS") != null;
+    let sky_mode = islands_mode || voxel_mode;
+    let block_texture = Texture::load("assets/blocks.png");
+    block_texture.set_nearest();
+    // the blocks have shaded corners (ambient occlusion in the mesh), so they are drawn with their own shader
+    let voxel_shader = lit_ao_shader();
+    var voxel_radius = 5;
+    if islands_radius_text != null { voxel_radius = islands_radius; }
+    if !voxel_mode { voxel_radius = 0; }
+    var voxels = voxel_world_new(islands_seed, voxel_radius);
+    // the block world is made and meshed on background threads (not in a snapshot run, which must come out the same every time: there the world is made at once)
+    if voxel_mode && eng.snapshot_path == null {
+        var workers = JRuntimeMm::getRuntime().availableProcessors() - 2;
+        if workers < 2 { workers = 2; }
+        if workers > 8 { workers = 8; }
+        voxels.enable_threads(workers);
+    }
+    var inventory = starting_inventory();
+    var selected_block = 3;
+    var block_cooldown = 0;
+    if voxel_mode {
+        let restored_blocks = voxels_load(&mut voxels, islands_seed, &mut inventory);
+        if restored_blocks > 0 { print("blocks: edits for {restored_blocks} columns loaded from {voxels_save_path(islands_seed)}"); }
+        let block_isle = terrain_island_params(islands_seed, 0, 0);
+        var spawn_scene = json_object();
+        var spawn_list = json_array();
+        let spawn_ground = voxels.surface_y(block_isle.get(0) as Int, block_isle.get(2) as Int);
+        json_push(&spawn_list, scene_entry("player", block_isle.get(0), (spawn_ground as Float) + 1.0f, block_isle.get(2)));
+        json_set(&spawn_scene, "name", json_str("block islands"));
+        json_set(&spawn_scene, "entities", spawn_list);
+        LEVEL_TEXT = json_to_string(&spawn_scene);
+        let block_start = Env::currentTimeMillis();
+        voxels.preload(block_isle.get(0), block_isle.get(2));
+        let block_made = voxels.piece_count();
+        print("blocks: seed {islands_seed}, radius {voxel_radius}: {block_made} columns and meshes in {Env::currentTimeMillis() - block_start} ms, {voxels.triangle_count()} triangles");
+    }
+    let light_dir = Vec3 { x: -0.4f, y: -1.0f, z: -0.3f };
+    let light_color = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+
+    // 24 vertices (4 per face, NOT the 8-shared-corner version) -- a real texture/normal needs
+    // each face's own UV unwrap AND its own face normal, neither of which a shared corner can
+    // have (the same corner sits at a different UV, and a different normal, on each face it
+    // touches).
+    let cube = Mesh::from_indexed_lit([
+        // x,     y,     z,      nx,    ny,    nz,     u,    v
+        -0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 0.0f,  // back
+         0.5f, -0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 0.0f,
+         0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,   0.0f,  0.0f, -1.0f,   0.0f, 1.0f,
+
+        -0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 0.0f,  // front
+         0.5f, -0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 0.0f,
+         0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f,  0.5f,   0.0f,  0.0f,  1.0f,   0.0f, 1.0f,
+
+        -0.5f, -0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 0.0f,  // left
+        -0.5f, -0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+        -0.5f,  0.5f,  0.5f,  -1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f, -0.5f,  -1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
+
+         0.5f, -0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 0.0f,  // right
+         0.5f, -0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 0.0f,
+         0.5f,  0.5f, -0.5f,   1.0f,  0.0f,  0.0f,   1.0f, 1.0f,
+         0.5f,  0.5f,  0.5f,   1.0f,  0.0f,  0.0f,   0.0f, 1.0f,
+
+        -0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 0.0f,  // top
+         0.5f,  0.5f, -0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 0.0f,
+         0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f,  0.5f,  0.5f,   0.0f,  1.0f,  0.0f,   0.0f, 1.0f,
+
+        -0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 0.0f,  // bottom
+         0.5f, -0.5f,  0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 0.0f,
+         0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   1.0f, 1.0f,
+        -0.5f, -0.5f, -0.5f,   0.0f, -1.0f,  0.0f,   0.0f, 1.0f,
+    ], [
+         0,  1,  2,   2,  3,  0,
+         4,  5,  6,   6,  7,  4,
+         8,  9, 10,  10, 11,  8,
+        12, 13, 14,  14, 15, 12,
+        16, 17, 18,  18, 19, 16,
+        20, 21, 22,  22, 23, 20,
+    ]);
+
+    // --- ECS ring: 5 entities, same shared mesh/shader/texture GL objects as the hand-coded
+    // cube above (a `Renderable` component holds owned struct VALUES, but `Mesh`/`Shader`/
+    // `Texture` are just thin wrappers around GL integer handles -- copying the struct just
+    // means every entity shares the same underlying VAO/program/texture id, which is exactly
+    // what's wanted here). Each entity gets its own orbit radius/speed/phase offset.
+    var world = World::new();
+    let instances = InstanceBuffer::new(100000);
+    cube.attach_instances(&instances, 3);
+    // `MARSHMALLOW_ENTITIES=<n>` replaces the first orbiter entry's count (in rings of 64) -- to see what a heavier scene costs.
+    var count_override = 0;
+    let entities_text = Env::getenv("MARSHMALLOW_ENTITIES");
+    if entities_text != null {
+        count_override = JIntegerMm::parseInt(entities_text);
+    }
+
+    // The levels: `assets/levels.json` lists the scene files in order. `MARSHMALLOW_SCENE=<file>` plays just that one scene (the tests use it to put a coin
+    // and the goal next to the player), and `MARSHMALLOW_LEVEL=<n>` starts at level n.
+    var level_paths = vec_of("assets/scene.json");
+    level_paths.clear();
+    // (`MARSHMALLOW_LEVELS=<file>` reads the list from another file.)
+    var levels_file = "assets/levels.json";
+    let levels_file_text = Env::getenv("MARSHMALLOW_LEVELS");
+    if levels_file_text != null { levels_file = levels_file_text; }
+    match fs_read_file(levels_file) {
+        Ok { value: levels_text } => {
+            match json_parse(levels_text) {
+                Ok { value: levels_doc } => {
+                    let level_list = json_get_or_null(&levels_doc, "levels");
+                    var li = 0;
+                    while li < json_len(&level_list) {
+                        match json_at(&level_list, li) {
+                            Some { value: level_entry } => { level_paths.push(json_as_string(&level_entry, "")); }
+                            None => {}
+                        }
+                        li = li + 1;
+                    }
+                }
+                Err { error: levels_error } => { print("{levels_file}: {levels_error}"); }
+            }
+        }
+        Err { error: levels_read_error } => { print("no {levels_file}: {levels_read_error}"); }
+    }
+    let scene_path_text = Env::getenv("MARSHMALLOW_SCENE");
+    if scene_path_text != null {
+        level_paths.clear();
+        level_paths.push(scene_path_text);
+    }
+    if level_paths.length() == 0 { level_paths.push("assets/scene.json"); }
+    if Env::getenv("MARSHMALLOW_ISLANDS") != null || Env::getenv("MARSHMALLOW_VOXELS") != null {
+        level_paths.clear();
+        level_paths.push("assets/islands.json");
+    }
+    var level_no = 0;
+    let level_text = Env::getenv("MARSHMALLOW_LEVEL");
+    if level_text != null { level_no = JIntegerMm::parseInt(level_text) - 1; }
+    if level_no < 0 || level_no >= level_paths.length() { level_no = 0; }
+
+    var game_state = GameState { coins_total: 0, coins_taken: 0, won: false, beep: false, at_goal: false, restart: false, elapsed: 0.0f, px: 4.0f, py: 0.0f, pz: 0.0f, hit: false, hit_dx: 0.0f, hit_dz: 0.0f, hits: 0, cooldown: 0.0f, jumped: false, landed: false, ouch: false, dashed: false };
+    // Colliders: one grid over the ground, 64 x 64 cells of 2 units around the origin (anything further out counts as being in the edge cell).
+    var grid = Grid::new(-64.0f, -64.0f, 2.0f, 64, 64);
+    var level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
+    bind_level(&mut world, &grid, &game_state, &level_info);
+    let particle_dot = sprite_dot_texture(32);
+    var level_emitters = make_emitters(&level_info);
+    var triggers = triggers_from(&level_info.raw);
+    // what a trigger shows (and for how long), and a level it asked for
+    var trigger_text = "";
+    var trigger_age = 99.0f;
+    var pending_level = -1;
+    // the seconds of simulated time since the level began, for its animators
+    var anim_clock = 0.0f;
+    var prev_poses = Vec<Float> { data: [], len: 0 };
+    let coin_instances = InstanceBuffer::new(1024);
+
+
+    var eye = Vec3 { x: 0.0f, y: 0.0f, z: 3.5f };
+    let up_world = Vec3 { x: 0.0f, y: 1.0f, z: 0.0f };
+
+    var yaw = -90.0f; var pitch = 0.0f; var fov = 45.0f;
+    // The camera follows the player by default: it sits `follow_dist` away, `orbit_pitch` degrees above and `orbit_yaw` around, and eases toward that spot.
+    // Left drag turns around the player, right drag zooms; `C` switches to the free-fly camera (WASD + mouse) and back.
+    var follow_mode = Env::getenv("MARSHMALLOW_SNAPSHOT") == null || Env::getenv("MARSHMALLOW_FOLLOW") != null;
+    var orbit_yaw = 0.0f;
+    var orbit_pitch = 35.0f;
+    var follow_dist = 9.0f;
+    // A snapshot run looks down on the rings from outside them (the normal start is inside the rings, with cubes passing right by the camera).
+    if Env::getenv("MARSHMALLOW_SNAPSHOT") != null {
+        eye = Vec3 { x: 0.0f, y: 12.0f, z: 14.0f };
+        pitch = -40.0f;
+    }
+    // (In free-fly the islands are seen from out in front of the first one.)
+    if sky_mode {
+        eye = Vec3 { x: 18.0f, y: 40.0f, z: 85.0f };
+        pitch = -15.0f;
+    }
+    var time = 0.0f; var angle = 0.0f;
+    // Frame statistics (`stdlib/frametime.hotc`): the last 240 frames, with the parts of a frame timed by name -- replaces the bare once-a-second
+    // fps number, which hid exactly the dips worth looking at.
+    // The simulation runs in fixed steps, 60 a second, whatever the frame rate; drawing blends the last two simulated states (see `Frame`).
+    var clock = FixedTimestep::new(60);
+    // On-screen text: a status line (refreshed twice a second, it is not worth rebuilding every frame) and the controls.
+    var hud_line = "";
+    var hud_sections = "";
+    // `MARSHMALLOW_AUTOCLOSE=<seconds>` closes the window by itself after that long: for timing runs nobody touches (a window being moved or
+    // clicked stalls frames by itself, which would hide what the game does on its own).
+    let started_ms = Env::currentTimeMillis();
+    // the picture hook is the engine's now: ENGINE_SNAPSHOT=file.png (frame ENGINE_SNAPSHOT_FRAME), and ENGINE_AUTOCLOSE=s closes the window by itself
+    let snapshot_path = eng.snapshot_path;
+    // `MARSHMALLOW_SNAPSHOT_FRAME=<n>` takes the snapshot at frame n instead of 90, and `MARSHMALLOW_AUTOWALK=left|right|up|down` holds that arrow
+    // key down for the whole run -- so the player's collisions can be checked without a person at the keyboard.
+    var snapshot_frame = 90;
+    let snapshot_frame_text = Env::getenv("MARSHMALLOW_SNAPSHOT_FRAME");
+    if snapshot_frame_text != null { snapshot_frame = JIntegerMm::parseInt(snapshot_frame_text); }
+    // `MARSHMALLOW_AUTOJUMP=1` holds Space down for the whole run (a test hook, like autowalk).
+    let autojump = Env::getenv("MARSHMALLOW_AUTOJUMP") != null;
+    // `MARSHMALLOW_AUTOTAPS=1` taps Space twice (a jump and a double jump) and then Shift (a dash) over and over, a test hook for the air moves.
+    let autotaps = Env::getenv("MARSHMALLOW_AUTOTAPS") != null;
+    // `MARSHMALLOW_AUTOCARVE=dig|build` holds the dig / build key for the whole run (a test hook).
+    // `MARSHMALLOW_AUTOFLY=1` flies the free-fly camera steadily to the east (a test hook for streaming the sky in).
+    let autofly = Env::getenv("MARSHMALLOW_AUTOFLY") != null;
+    var autocarve = "";
+    // `MARSHMALLOW_UI=1` draws the UI toolkit's demo panels over the game (see `stdlib/eng.ui.hotc`): click, drag the sliders, drag the panels by their title bars.
+    let ui_demo = Env::getenv("MARSHMALLOW_UI") != null;
+    var ui_tab = 0;
+    var ui_grid = true;
+    var ui_snap = false;
+    var ui_volume = 0.6f;
+    var ui_gravity = 18.0f;
+    var ui_scale_x = 1.0f;
+    var ui_scale_y = 1.0f;
+    var ui_selected = 1;
+    var ui_clicks = 0;
+    var ui_load = 0.35f;
+    // whether the terrain has been changed since it was last saved, and when that was
+    var terrain_edited = false;
+    var last_save_ms = Env::currentTimeMillis();
+    let autocarve_text = Env::getenv("MARSHMALLOW_AUTOCARVE");
+    if autocarve_text != null { autocarve = autocarve_text; }
+    // `MARSHMALLOW_AUTORESTART_FRAME=n` presses Enter at frame n (a test hook).
+    var autorestart_frame = 0;
+    let autorestart_text = Env::getenv("MARSHMALLOW_AUTORESTART_FRAME");
+    if autorestart_text != null { autorestart_frame = JIntegerMm::parseInt(autorestart_text); }
+    if Env::getenv("MARSHMALLOW_DEBUG_PLAYER") != null { DEBUG_PLAYER = true; }
+    var autowalk = "";
+    let autowalk_text = Env::getenv("MARSHMALLOW_AUTOWALK");
+    if autowalk_text != null { autowalk = autowalk_text; }
+    var frame_no = 0;
+    var was_won = false;
+    // Esc opens the pause menu: the simulation stops (the scene is still drawn, and the camera still moves) and Up/Down + Enter pick Resume,
+    // Restart level or Quit.
+    var paused = false;
+    var menu_item = 0;
+    // 0: the pause menu, 1: the Controls screen. `menu_slot` is the key slot (0 primary, 1 secondary) a rebind applies to; `capturing` waits for the key.
+    var menu_screen = 0;
+    var menu_slot = 0;
+    var capturing = false;
+    var mouse_was_down = false;
+    var controls = controls_load();
+    // Test hooks for the menu mouse: `MARSHMALLOW_FAKE_MOUSE=x,y` puts the cursor there, and `MARSHMALLOW_FAKE_CLICK_FRAME=n` clicks at frame n.
+    var fake_mouse = false;
+    var fake_mx = 0.0f;
+    var fake_my = 0.0f;
+    let fake_mouse_text = Env::getenv("MARSHMALLOW_FAKE_MOUSE");
+    if fake_mouse_text != null {
+        let comma = fake_mouse_text.indexOf(",");
+        if comma > 0 {
+            fake_mouse = true;
+            fake_mx = JIntegerMm::parseInt(fake_mouse_text.substring(0, comma)) as Float;
+            fake_my = JIntegerMm::parseInt(fake_mouse_text.substring(comma + 1, fake_mouse_text.length())) as Float;
+        }
+    }
+    var fake_click_frame = 0;
+    let fake_click_text = Env::getenv("MARSHMALLOW_FAKE_CLICK_FRAME");
+    if fake_click_text != null { fake_click_frame = JIntegerMm::parseInt(fake_click_text); }
+    // `MARSHMALLOW_AUTOPAUSE_FRAME=n` presses Esc at frame n (a test hook).
+    var autopause_frame = 0;
+    let autopause_text = Env::getenv("MARSHMALLOW_AUTOPAUSE_FRAME");
+    if autopause_text != null { autopause_frame = JIntegerMm::parseInt(autopause_text); }
+    // `MARSHMALLOW_FRAME_SLEEP_MS=<ms>` adds that long a pause to every frame, to see the fixed-step simulation keep its pace at a lower frame rate.
+    var frame_sleep_ms = 0L;
+    let frame_sleep_text = Env::getenv("MARSHMALLOW_FRAME_SLEEP_MS");
+    if frame_sleep_text != null {
+        frame_sleep_ms = JIntegerMm::parseInt(frame_sleep_text) as Long;
+    }
+    let beep = eng.load_sound("assets/beep.wav");
+    let jump_sfx = eng.load_sound("assets/jump.wav");
+    let land_sfx = eng.load_sound("assets/land.wav");
+    let hit_sfx = eng.load_sound("assets/hit.wav");
+    let dash_sfx = eng.load_sound("assets/dash.wav");
+    let win_sfx = eng.load_sound("assets/win.wav");
+    // two buses on the mixer: the music and the effects, each with the volume the Controls screen sets
+    let bus_music = eng.mixer.new_bus();
+    let bus_fx = eng.mixer.new_bus();
+    // The background tune loops for as long as the game runs, starting over with every level; it is turned down while paused and after a win.
+    let music = eng.load_sound("assets/music.wav");
+    // `MARSHMALLOW_MUTE=1` silences everything (a test hook: the tests should not make noise).
+    var mute = false;
+    if Env::getenv("MARSHMALLOW_MUTE") != null || Env::getenv("ENGINE_MUTE") != null { mute = true; }
+    // the volumes last handed to the sounds, so they are only set again when they change (-1: never)
+    var applied_music = -1.0f;
+    var applied_effects = -1.0f;
+    // set when the effects slider moves, to play a sample at the new level
+    var sound_test = false;
+    var music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
+
+    while eng.begin_frame() {
+        // (a snapshot run steps the simulation evenly, one step a frame, so a picture comes out the same every time)
+        var sim_steps = 0;
+        if snapshot_path != null { sim_steps = clock.advance(1.0f / 60.0f); } else { sim_steps = clock.tick(); }
+        eng.stats.begin("input");
+        eng.window.clear(0.02f, 0.02f, 0.05f);
+
+        // --- Mouse Inputs -- `stdlib/eng.input.hotc`'s own `Input::update_mouse` replaces the
+        // first_mouse/last_x/last_y boilerplate this loop used to hand-roll itself.
+        let dx = eng.input.mouse_dx * controls.look;
+        let dy = eng.input.mouse_dy * controls.look;
+
+        // keys that act once per press, read once per frame (the menu always answers to the arrows and W A S D, whatever they are bound to in the game)
+        let esc_pressed = eng.input.just_pressed(&eng.window, 256) || (autopause_frame > 0 && frame_no == autopause_frame);
+        let enter_pressed = eng.input.just_pressed(&eng.window, 257) || (autorestart_frame > 0 && frame_no == autorestart_frame);
+        let up_pressed = eng.input.just_pressed(&eng.window, 265) || eng.input.just_pressed(&eng.window, 87);
+        let down_pressed = eng.input.just_pressed(&eng.window, 264) || eng.input.just_pressed(&eng.window, 83);
+        let left_pressed = eng.input.just_pressed(&eng.window, 263) || eng.input.just_pressed(&eng.window, 65);
+        let right_pressed = eng.input.just_pressed(&eng.window, 262) || eng.input.just_pressed(&eng.window, 68);
+        let clear_pressed = eng.input.just_pressed(&eng.window, 259) || eng.input.just_pressed(&eng.window, 261);
+        // the mouse: a click is the left button going down, and the cursor only steers the menu selection when it moves (so the arrow keys still work)
+        let mouse_down = eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT);
+        var clicked = mouse_down && !mouse_was_down;
+        mouse_was_down = mouse_down;
+        var mouse_moved = eng.input.mouse_dx != 0.0f || eng.input.mouse_dy != 0.0f;
+        var menu_mx = eng.input.mouse_x;
+        var menu_my = eng.input.mouse_y;
+        if fake_mouse {
+            menu_mx = fake_mx;
+            menu_my = fake_my;
+            mouse_moved = true;
+            if fake_click_frame > 0 && frame_no == fake_click_frame { clicked = true; }
+        }
+        // 0: nothing, 1: start this level over, 2: after a win, the next level
+        var reload_request = 0;
+        if pending_level >= 0 {
+            level_no = pending_level;
+            pending_level = -1;
+            reload_request = 1;
+        }
+        if esc_pressed {
+            if capturing {
+                capturing = false;
+            } else if paused && menu_screen == 1 {
+                menu_screen = 0;
+                menu_item = 2;
+                controls_save(&controls);
+            } else {
+                paused = !paused;
+                menu_screen = 0;
+                menu_item = 0;
+            }
+        }
+        if paused {
+            var row_count = 6;
+            if menu_screen == 1 { row_count = 14; }
+            if capturing {
+                // waiting for a key: the first one pressed becomes the binding (Esc, handled above, cancels)
+                var found = -1;
+                var scan = 32;
+                while scan <= 348 {
+                    if scan != 256 && found < 0 && eng.input.just_pressed(&eng.window, scan) { found = scan; }
+                    scan = scan + 1;
+                }
+                if found >= 0 {
+                    controls.keys.set(menu_item * 2 + menu_slot, found);
+                    capturing = false;
+                }
+            } else {
+                if mouse_moved {
+                    let hover = menu_row_at(menu_screen, menu_mx, menu_my);
+                    if hover >= 0 { menu_item = hover; }
+                }
+                if up_pressed { menu_item = (menu_item + row_count - 1) % row_count; }
+                if down_pressed { menu_item = (menu_item + 1) % row_count; }
+                var activate = enter_pressed;
+                var clicked_x = 0.0f;
+                if clicked {
+                    let hit = menu_row_at(menu_screen, menu_mx, menu_my);
+                    if hit >= 0 {
+                        menu_item = hit;
+                        activate = true;
+                        clicked_x = menu_mx;
+                    }
+                }
+                if menu_screen == 0 {
+                    if activate {
+                        if menu_item == 0 {
+                            paused = false;
+                        } else if menu_item == 1 {
+                            reload_request = 1;
+                            paused = false;
+                        } else if menu_item == 2 {
+                            menu_screen = 1;
+                            menu_item = 0;
+                        } else if menu_item == 3 {
+                            // Reset terrain (floating islands): every edit is undone, the empty edit list is saved, and the level starts over
+                            if voxel_mode {
+                                voxels.reset_edits();
+                                inventory = starting_inventory();
+                                terrain_edited = !voxels_save(&voxels, islands_seed, &inventory);
+                                voxels.preload(game_state.px, game_state.pz);
+                                reload_request = 1;
+                                paused = false;
+                            }
+                            if islands_mode {
+                                islands.reset_edits();
+                                terrain_edited = !islands_save(&islands, islands_seed);
+                                // the columns around the player are made again from the seed (a moment's pause)
+                                let remade = islands.update(game_state.px, game_state.pz, 100000, 100000);
+                                reload_request = 1;
+                                paused = false;
+                            }
+                        } else if menu_item == 4 {
+                            launch_editor();
+                        } else {
+                            eng.window.request_close();
+                        }
+                    }
+                } else {
+                    if menu_item < 9 {
+                        // an action: Left/Right (or the mouse) pick the primary or secondary key, Enter / a click rebinds it, Backspace clears it
+                        if left_pressed || right_pressed { menu_slot = 1 - menu_slot; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 530.0f { menu_slot = 1; } else { menu_slot = 0; }
+                        }
+                        if clear_pressed { controls.keys.set(menu_item * 2 + menu_slot, -1); }
+                        if activate { capturing = true; }
+                    } else if menu_item == 9 {
+                        // look sensitivity: Left/Right, or the left / right half of the row
+                        var change = 0.0f;
+                        if left_pressed { change = -0.02f; }
+                        if right_pressed { change = 0.02f; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 400.0f { change = 0.02f; } else { change = -0.02f; }
+                        }
+                        controls.look = controls.look + change;
+                        if controls.look < 0.02f { controls.look = 0.02f; }
+                        if controls.look > 0.5f { controls.look = 0.5f; }
+                    } else if menu_item == 10 || menu_item == 11 {
+                        // music / effects volume: Left/Right (or the left / right half of the row) in steps of 10%
+                        var vchange = 0.0f;
+                        if left_pressed { vchange = -0.1f; }
+                        if right_pressed { vchange = 0.1f; }
+                        if clicked_x > 0.0f {
+                            if clicked_x >= 400.0f { vchange = 0.1f; } else { vchange = -0.1f; }
+                        }
+                        if menu_item == 10 { controls.music = clamp_volume(controls.music + vchange); }
+                        if menu_item == 11 { controls.effects = clamp_volume(controls.effects + vchange); }
+                        // a click on the effects row lets you hear the new level
+                        if vchange != 0.0f && menu_item == 11 { sound_test = true; }
+                    } else if menu_item == 12 {
+                        if activate { controls = controls_default(); }
+                    } else {
+                        if activate {
+                            menu_screen = 0;
+                            menu_item = 2;
+                            controls_save(&controls);
+                        }
+                    }
+                }
+            }
+        } else if enter_pressed {
+            // Enter: after a win, on to the next level (the first again after the last); otherwise start the current level over
+            if game_state.won { reload_request = 2; } else { reload_request = 1; }
+        }
+        // while paused the clock still runs (so no backlog builds up) but no simulation steps are taken
+        var steps_to_run = sim_steps;
+        if paused { steps_to_run = 0; }
+
+        if eng.input.just_pressed(&eng.window, 67) { follow_mode = !follow_mode; }
+
+        // 1. Rotate (Left Click)
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT) {
+            yaw = yaw + dx; pitch = pitch + dy;
+            if pitch > 89.0f { pitch = 89.0f; }
+            if pitch < -89.0f { pitch = -89.0f; }
+        }
+
+        if follow_mode {
+            if !paused && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT) {
+                orbit_yaw = orbit_yaw - dx;
+                orbit_pitch = orbit_pitch + dy;
+                if orbit_pitch < 10.0f { orbit_pitch = 10.0f; }
+                if orbit_pitch > 80.0f { orbit_pitch = 80.0f; }
+            }
+            if !paused && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT) {
+                follow_dist = follow_dist + dy * 0.1f;
+                if follow_dist < 3.0f { follow_dist = 3.0f; }
+                if follow_dist > 25.0f { follow_dist = 25.0f; }
+            }
+            let look = Vec3 { x: game_state.px, y: game_state.py + 0.5f, z: game_state.pz };
+            let oy = (orbit_yaw * 3.14159265f / 180.0f) as Double;
+            let op = (orbit_pitch * 3.14159265f / 180.0f) as Double;
+            let want = Vec3 {
+                x: look.x + (Math::sin(oy) * Math::cos(op)) as Float * follow_dist,
+                y: look.y + Math::sin(op) as Float * follow_dist,
+                z: look.z + (Math::cos(oy) * Math::cos(op)) as Float * follow_dist,
+            };
+            // ease toward the wanted spot (about a quarter of a second to close most of the gap), without overshooting on a long frame
+            var ease = 8.0f * clock.frame_seconds();
+            if ease > 1.0f { ease = 1.0f; }
+            eye = eye.add(&want.sub(&eye).scale(ease));
+            // face the player: yaw and pitch (degrees) of the direction from the eye to the look-at point
+            let to = look.sub(&eye);
+            let flat = MathMm::sqrt((to.x * to.x + to.z * to.z) as Double);
+            yaw = MathMm::atan2(to.z as Double, to.x as Double) as Float * 180.0f / 3.14159265f;
+            pitch = MathMm::atan2(to.y as Double, flat) as Float * 180.0f / 3.14159265f;
+        }
+
+        let yaw_rad = (yaw * 3.14159265f / 180.0f) as Double;
+        let pitch_rad = (pitch * 3.14159265f / 180.0f) as Double;
+        let front = Vec3 {
+            x: (Math::cos(yaw_rad) * Math::cos(pitch_rad)) as Float,
+            y: Math::sin(pitch_rad) as Float,
+            z: (Math::sin(yaw_rad) * Math::cos(pitch_rad)) as Float
+        }.normalize();
+
+        let right = front.cross(&up_world).normalize();
+        let up_cam = right.cross(&front).normalize();
+
+        // 2. Zoom / Dolly (Right Click)
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT) {
+            eye = eye.add(&front.scale(dy * 0.05f));
+        }
+
+        // 3. Pan (Middle Click)
+        if !paused && !follow_mode && eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_MIDDLE) {
+            eye = eye.sub(&right.scale(dx * 0.03f));
+            eye = eye.add(&up_cam.scale(dy * 0.03f));
+        }
+
+        // Keyboard Movement
+        // 3 units a second (it was 0.05 a frame, which meant a different speed on every display); capped so one long frame cannot throw the camera
+        var fly = 3.0f * clock.frame_seconds();
+        if sky_mode { fly = fly * 6.0f; }
+        if fly > 0.2f { fly = 0.2f; }
+        if sky_mode && fly > 0.6f { fly = 0.6f; }
+        // in free-fly the move keys fly the camera (and the player stands still); in follow mode they walk the player
+        if autofly && !follow_mode { eye = eye.add(&Vec3 { x: 0.5f, y: 0.0f, z: 0.0f }); }
+        if !follow_mode && !paused {
+            if action_down(&eng.window, &controls, 0) { eye = eye.add(&front.scale(fly)); }
+            if action_down(&eng.window, &controls, 1) { eye = eye.sub(&front.scale(fly)); }
+            if action_down(&eng.window, &controls, 2) { eye = eye.sub(&right.scale(fly)); }
+            if action_down(&eng.window, &controls, 3) { eye = eye.add(&right.scale(fly)); }
+        }
+
+        // --- Carving (floating islands): a ray from the player (from the camera in free-fly) along the view direction picks the spot. Dig takes ground away
+        // there, Build adds it, as a soft ball, and the chunks that changed get new meshes.
+        var aim_hit = false;
+        var aim_x = 0.0f;
+        var aim_y = 0.0f;
+        var aim_z = 0.0f;
+        if islands_mode && !paused {
+            var ray_x = eye.x;
+            var ray_y = eye.y;
+            var ray_z = eye.z;
+            if follow_mode {
+                ray_x = game_state.px;
+                ray_y = game_state.py + 0.3f;
+                ray_z = game_state.pz;
+            }
+            let aim = islands.raycast(ray_x, ray_y, ray_z, front.x, front.y, front.z, 30.0f);
+            if aim.hit {
+                aim_hit = true;
+                aim_x = aim.x;
+                aim_y = aim.y;
+                aim_z = aim.z;
+                var carve = 0.0f;
+                if action_down(&eng.window, &controls, 7) || autocarve == "dig" { carve = -14.0f; }
+                if action_down(&eng.window, &controls, 8) || autocarve == "build" { carve = 14.0f; }
+                if carve != 0.0f {
+                    var carve_dt = clock.frame_seconds();
+                    if carve_dt > 0.05f { carve_dt = 0.05f; }
+                    islands.add_sphere(aim.x, aim.y, aim.z, 2.6f, carve * carve_dt);
+                    terrain_edited = true;
+                }
+            }
+        }
+        // --- Blocks: the same aim ray finds the block in front (within 8 units). Dig breaks it into your pockets; Build puts the chosen block on the face you are
+        // looking at, unless that is where the player stands.
+        var vox_aim = false;
+        var vox_x = 0;
+        var vox_y = 0;
+        var vox_z = 0;
+        if voxel_mode && !paused {
+            var vray_x = eye.x;
+            var vray_y = eye.y;
+            var vray_z = eye.z;
+            if follow_mode {
+                vray_x = game_state.px;
+                vray_y = game_state.py + 0.3f;
+                vray_z = game_state.pz;
+            }
+            let vhit = voxels.raycast(vray_x, vray_y, vray_z, front.x, front.y, front.z, 8.0f);
+            if vhit.hit {
+                vox_aim = true;
+                vox_x = vhit.x;
+                vox_y = vhit.y;
+                vox_z = vhit.z;
+            }
+            var b = 1;
+            while b <= 6 {
+                if eng.input.just_pressed(&eng.window, 48 + b) { selected_block = b; }
+                b = b + 1;
+            }
+            if block_cooldown > 0 { block_cooldown = block_cooldown - 1; }
+            let want_dig = action_down(&eng.window, &controls, 7) || autocarve == "dig";
+            let want_build = action_down(&eng.window, &controls, 8) || autocarve == "build";
+            if vhit.hit && block_cooldown == 0 && want_dig {
+                let broken = voxels.get(vhit.x, vhit.y, vhit.z);
+                voxels.set(vhit.x, vhit.y, vhit.z, 0);
+                if broken > 0 && broken < inventory.length() { inventory.set(broken, inventory.get(broken) + 1); }
+                terrain_edited = true;
+                block_cooldown = 8;
+            } else if vhit.hit && block_cooldown == 0 && want_build && inventory.get(selected_block) > 0 {
+                let tx = vhit.x + vhit.nx;
+                let ty = vhit.y + vhit.ny;
+                let tz = vhit.z + vhit.nz;
+                // not into the player: the block's cube against the player's box
+                let dxp = game_state.px - ((tx as Float) + 0.5f);
+                let dyp = game_state.py - ((ty as Float) + 0.5f);
+                let dzp = game_state.pz - ((tz as Float) + 0.5f);
+                let inside = dxp > -1.0f && dxp < 1.0f && dyp > -1.0f && dyp < 1.0f && dzp > -1.0f && dzp < 1.0f;
+                if voxels.get(tx, ty, tz) == 0 && !inside {
+                    voxels.set(tx, ty, tz, selected_block);
+                    inventory.set(selected_block, inventory.get(selected_block) - 1);
+                    terrain_edited = true;
+                    block_cooldown = 8;
+                }
+            }
+        }
+        // the edits are saved when the pause menu opens, every 15 seconds while carving goes on, and on the way out
+        if (islands_mode || voxel_mode) && terrain_edited && (esc_pressed || Env::currentTimeMillis() - last_save_ms > 15000L) {
+            if islands_mode { if islands_save(&islands, islands_seed) { terrain_edited = false; } }
+            if voxel_mode { if voxels_save(&voxels, islands_seed, &inventory) { terrain_edited = false; } }
+            last_save_ms = Env::currentTimeMillis();
+        }
+        if voxel_mode {
+            var vfocus_x = eye.x;
+            var vfocus_z = eye.z;
+            if follow_mode {
+                vfocus_x = game_state.px;
+                vfocus_z = game_state.pz;
+            }
+            // (with workers the two numbers are how many jobs may run at once; without, how many columns and meshes are made this frame)
+            var column_budget = 1;
+            var mesh_budget = 2;
+            if eng.snapshot_path == null { column_budget = 6; mesh_budget = 6; }
+            let vstreamed = voxels.update(vfocus_x, vfocus_z, column_budget, mesh_budget);
+        }
+        // keep the sky made around whoever is looking (the player, or the camera in free-fly): a few columns and meshes a frame, nearest first
+        if islands_mode {
+            var focus_x = eye.x;
+            var focus_z = eye.z;
+            if follow_mode {
+                focus_x = game_state.px;
+                focus_z = game_state.pz;
+            }
+            let streamed = islands.update(focus_x, focus_z, 1, 2);
+            if streamed > 0 && DEBUG_PLAYER { print("streamed {streamed} columns and meshes, {islands.triangle_count()} triangles"); }
+        }
+        eng.stats.end("input");
+        eng.stats.begin("sky+cube");
+        // --- Render Galaxy Background ---
+        GL11Ext::glDepthMask(false);
+        sky_shader.use_program();
+        let prog = sky_shader.program;
+
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "uFront" as JCharSequenceWin), front.x, front.y, front.z);
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "uRight" as JCharSequenceWin), right.x, right.y, right.z);
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "uUp" as JCharSequenceWin), up_cam.x, up_cam.y, up_cam.z);
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "uFovRad" as JCharSequenceWin), (fov * 3.14159265f / 180.0f));
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "uAspect" as JCharSequenceWin), 800.0f / 600.0f);
+
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "PrimaryColor" as JCharSequenceWin), 0.1f, 0.4f, 0.9f);
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "SecondaryColor" as JCharSequenceWin), 0.8f, 0.1f, 0.4f);
+        GL20Ext::glUniform3f(GL20Ext::glGetUniformLocation(prog, "GalaxyDir" as JCharSequenceWin), 0.5f, 0.2f, -0.8f);
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "Density" as JCharSequenceWin), 0.8f);
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "Scale" as JCharSequenceWin), 2.0f);
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "Seed" as JCharSequenceWin), 0.0f);
+        GL20Ext::glUniform1f(GL20Ext::glGetUniformLocation(prog, "Time" as JCharSequenceWin), time);
+
+        sky_mesh.draw();
+        GL11Ext::glDepthMask(true);
+
+        // --- Render Foreground Cube ---
+        var far_plane = 100.0f;
+        if sky_mode { far_plane = 400.0f; }
+        let projection = Mat4::perspective(fov * 3.14159265f / 180.0f, 800.0f / 600.0f, 0.1f, far_plane);
+        let target = eye.add(&front);
+        let view = Mat4::look_at(&eye, &target, &up_world);
+        let model = Mat4::rotation_y(angle).multiply(&Mat4::rotation_x(angle * 0.7f));
+        let mvp = projection.multiply(&view).multiply(&model);
+
+        cube_shader.use_program();
+        cube_shader.set_mat4("uMVP", &mvp);
+        cube_shader.set_mat4("uModel", &model);
+        cube_shader.set_vec3("uLightDir", &light_dir);
+        cube_shader.set_vec3("uLightColor", &light_color);
+        // the islands have no walls or ceiling to shade the underside: a strong, slightly violet fill light keeps it from going black
+        if sky_mode {
+            // (the blocks are paler than the smooth islands, so a dimmer fill light)
+            if voxel_mode { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.30f, y: 0.27f, z: 0.38f }); } else { cube_shader.set_vec3("uAmbient", &Vec3 { x: 0.42f, y: 0.38f, z: 0.52f }); }
+        }
+        cube_shader.set_vec3("uViewPos", &eye);
+        // (the tint stays whatever the last system drew with, so set it: this is the plain white cube in the middle)
+        cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+        if voxel_mode {
+            // the block world: vertices are in world coordinates too
+            voxel_shader.use_program();
+            voxel_shader.set_mat4("uMVP", &projection.multiply(&view));
+            voxel_shader.set_mat4("uModel", &Mat4::identity());
+            voxel_shader.set_vec3("uLightDir", &light_dir);
+            voxel_shader.set_vec3("uLightColor", &Vec3 { x: 0.88f, y: 0.85f, z: 0.80f });
+            voxel_shader.set_vec3("uViewPos", &eye);
+            voxel_shader.set_vec3("uTint", &Vec3 { x: 0.92f, y: 0.90f, z: 0.94f });
+            voxel_shader.set_vec3("uAmbient", &Vec3 { x: 0.34f, y: 0.31f, z: 0.44f });
+            block_texture.bind();
+            let pieces_seen = voxels.draw_visible(&projection.multiply(&view));
+            // the water, see-through, after everything solid
+            eng.begin_blend(false);
+            eng.alpha = 0.62f;
+            eng.set_alpha(&voxel_shader, 1.0f);
+            let water_seen = voxels.draw_water(&projection.multiply(&view), eye.x, eye.z);
+            eng.end_blend();
+            cube_shader.use_program();
+            if vox_aim { draw_block_frame(&cube_shader, &cube, &projection.multiply(&view), vox_x, vox_y, vox_z); }
+        } else if islands_mode {
+            // the islands: vertices are already in world coordinates, so the model matrix is the identity
+            cube_shader.set_mat4("uMVP", &projection.multiply(&view));
+            cube_shader.set_mat4("uModel", &Mat4::identity());
+            palette_texture.bind();
+            islands.draw();
+            // a small golden cube where Dig and Build would act
+            if aim_hit {
+                var aim_model = Mat4::translation(aim_x, aim_y, aim_z);
+                aim_model.m00 = 0.3f;
+                aim_model.m11 = 0.3f;
+                aim_model.m22 = 0.3f;
+                cube_shader.set_mat4("uMVP", &projection.multiply(&view).multiply(&aim_model));
+                cube_shader.set_mat4("uModel", &aim_model);
+                cube_shader.set_vec3("uTint", &Vec3 { x: 2.0f, y: 1.6f, z: 0.4f });
+                cube_texture.bind();
+                cube.draw();
+            }
+        } else {
+            cube_texture.bind();
+            cube.draw();
+        }
+        eng.stats.end("sky+cube");
+
+        // --- ECS ring: Rotate advances each entity's own orbit angle, Render draws it using
+        // THIS SAME frame's live free-fly camera (see this file's own header) -- both within
+        // this one call.
+        let pause_down = eng.window.is_key_down(80);   // P (the key codes the binding does not name are plain numbers)
+        // Rising-edge only -- `stdlib/audio.hotc`'s own `Sound::play` already rewinds+restarts
+        // on every call, so without this it would sound like a continuous buzz, not one beep per
+        // press. `eng.input.just_pressed` (from `stdlib/eng.input.hotc`) replaces the hand-rolled
+        // `space_was_down` local this loop used to track itself.
+        instances.clear();
+        coin_instances.clear();
+        world.set_resource(Batch { instances: instances });
+        world.set_resource(Terr { field: islands, active: islands_mode });
+        world.set_resource(Vox { world: voxels, active: voxel_mode });
+        world.set_resource(CoinBatch { instances: coin_instances });
+        // Either way the world is emptied and the level's scene file loaded again, so crates and coins are back where they began.
+        if reload_request > 0 {
+            if reload_request == 2 { level_no = (level_no + 1) % level_paths.length(); }
+            world.clear();
+            level_info = load_level(&mut world, level_paths.get(level_no), &mut game_state, &cube, &cube_shader, &cube_texture, count_override);
+            bind_level(&mut world, &grid, &game_state, &level_info);
+            level_emitters = make_emitters(&level_info);
+            triggers = triggers_from(&level_info.raw);
+            trigger_text = "";
+            trigger_age = 99.0f;
+            anim_clock = 0.0f;
+            prev_poses = Vec<Float> { data: [], len: 0 };
+            print("level {level_no + 1} of {level_paths.length()}: {level_paths.get(level_no)}");
+            eng.mixer.stop_voice(music_voice);
+            music_voice = eng.mixer.play_loop(bus_music, music, 1.0f, 0.0f);
+        }
+        let view_proj = projection.multiply(&view);
+        world.set_resource(Camera { eye: eye, target: target, up: up_world, view_proj: view_proj });
+        world.set_resource(InputState {
+            pause_down: pause_down,
+            jump: (follow_mode && action_down(&eng.window, &controls, 4)) || autojump || (autotaps && (frame_no % 90 < 4 || (frame_no % 90 >= 25 && frame_no % 90 < 29))),
+            up: (follow_mode && action_down(&eng.window, &controls, 0)) || autowalk == "up",
+            down: (follow_mode && action_down(&eng.window, &controls, 1)) || autowalk == "down",
+            left: (follow_mode && action_down(&eng.window, &controls, 2)) || autowalk == "left",
+            right: (follow_mode && action_down(&eng.window, &controls, 3)) || autowalk == "right",
+            reset_down: action_down(&eng.window, &controls, 5),
+            dash: (follow_mode && action_down(&eng.window, &controls, 6)) || (autotaps && frame_no % 90 >= 50 && frame_no % 90 < 54),
+            mouse_left: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_LEFT),
+            mouse_right: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_RIGHT),
+            mouse_middle: eng.input.mouse_button_down(&eng.window, INPUT_MOUSE_MIDDLE),
+            mouse_dx: dx,
+            mouse_dy: dy,
+            cam_yaw: orbit_yaw * 3.14159265f / 180.0f,
+        });
+        // The simulation: once per owed fixed step (usually one; none on a frame faster than 60 Hz, a few after a slow one).
+        eng.stats.begin("sim");
+        SIM_PHASE = true;
+        DRAW_PHASE = false;
+        var step_no = 0;
+        // E uses what is near (a trigger set to `interact`)
+        let use_pressed = follow_mode && eng.key_pressed(69);
+        trigger_age = trigger_age + eng.dt;
+        while step_no < steps_to_run {
+            grid.clear();
+            if level_info.animated {
+                let poses = pose_update(&level_info, anim_clock);
+                world.set_resource(WallMotion { moves: pose_motion(&prev_poses, &poses) });
+                prev_poses = Vec<Float> { data: [], len: 0 };
+                var pc = 0;
+                while pc < poses.length() { prev_poses.push(poses.get(pc)); pc = pc + 1; }
+                world.set_resource(WallPose { poses: poses });
+                anim_clock = anim_clock + sim_dt();
+            }
+            world.run_all();
+            if triggers.count() > 0 && !game_state.won {
+                let fired = triggers.update(game_state.px, game_state.py, game_state.pz, use_pressed && step_no == 0);
+                var tf = 0;
+                while tf < fired.length() {
+                    let f = fired.get(tf);
+                    print("trigger {f.trigger}: {f.action} {f.target}");
+                    if f.action == "message" { trigger_text = f.text; trigger_age = 0.0f; }
+                    if f.action == "sound" && f.sound.length() > 0 { let trigger_clip = Sound::load(f.sound); trigger_clip.play(); }
+                    if f.action == "disable" { trigger_set_enabled(&level_info, &mut triggers, f.target, 0); }
+                    if f.action == "enable" { trigger_set_enabled(&level_info, &mut triggers, f.target, 1); }
+                    if f.action == "toggle" { trigger_set_enabled(&level_info, &mut triggers, f.target, 2); }
+                    if f.action == "play" { trigger_play(&level_info, f.target, anim_clock); }
+                    if f.action == "level" {
+                        let wanted = (f.value as Int) - 1;
+                        if wanted >= 0 && wanted < level_paths.length() { pending_level = wanted; }
+                    }
+                    tf = tf + 1;
+                }
+            }
+            if !game_state.won { game_state.elapsed = game_state.elapsed + sim_dt(); }
+            if game_state.cooldown > 0.0f { game_state.cooldown = game_state.cooldown - sim_dt(); }
+            step_no = step_no + 1;
+        }
+        if sim_steps > 0 { game_state.restart = false; }
+        if game_state.won && !was_won {
+            print("won in {ft_fmt1(game_state.elapsed)} s");
+            eng.mixer.play_on(bus_fx, win_sfx, eng.mixer.position(), 1.0f, 0.0f);
+        }
+        was_won = game_state.won;
+        // volumes: the music is quieter while paused or after a win; applied only when they change
+        var music_volume = controls.music;
+        if paused || game_state.won { music_volume = music_volume * 0.35f; }
+        var effects_volume = controls.effects;
+        if mute { music_volume = 0.0f; effects_volume = 0.0f; }
+        if music_volume != applied_music {
+            eng.mixer.set_bus_gain(bus_music, music_volume);
+            applied_music = music_volume;
+        }
+        if effects_volume != applied_effects {
+            eng.mixer.set_bus_gain(bus_fx, effects_volume);
+            applied_effects = effects_volume;
+        }
+        if sound_test {
+            eng.mixer.play_on(bus_fx, beep, eng.mixer.position(), 1.0f, 0.0f);
+            sound_test = false;
+        }
+        if game_state.jumped {
+            eng.mixer.play_on(bus_fx, jump_sfx, eng.mixer.position(), 1.0f, 0.0f);
+            game_state.jumped = false;
+            if DEBUG_PLAYER { print("sfx: jump"); }
+        }
+        if game_state.dashed {
+            eng.mixer.play_on(bus_fx, dash_sfx, eng.mixer.position(), 1.0f, 0.0f);
+            game_state.dashed = false;
+            if DEBUG_PLAYER { print("sfx: dash"); }
+        }
+        if game_state.landed {
+            eng.mixer.play_on(bus_fx, land_sfx, eng.mixer.position(), 1.0f, 0.0f);
+            game_state.landed = false;
+            if DEBUG_PLAYER { print("sfx: land"); }
+        }
+        if game_state.ouch {
+            eng.mixer.play_on(bus_fx, hit_sfx, eng.mixer.position(), 1.0f, 0.0f);
+            game_state.ouch = false;
+            print("hit: {game_state.hits}");
+        }
+        if game_state.beep {
+            eng.mixer.play_on(bus_fx, beep, eng.mixer.position(), 1.0f, 0.0f);
+            game_state.beep = false;
+            print("coin collected: {game_state.coins_taken} of {game_state.coins_total}");
+        }
+        eng.stats.end("sim");
+
+        // Drawing: once per frame, blending previous and current state by how far into the next step this frame is.
+        eng.stats.begin("ecs");
+        SIM_PHASE = false;
+        DRAW_PHASE = true;
+        world.set_resource(Frame { alpha: clock.alpha() });
+        world.run_all();
+        eng.stats.end("ecs");
+
+        // One draw for the whole ring: send the collected matrices and draw every copy at once.
+        eng.stats.begin("instanced draw");
+        let instance_count = instances.upload();
+        instanced_shader.use_program();
+        instanced_shader.set_mat4("uViewProj", &view_proj);
+        instanced_shader.set_vec3("uLightDir", &light_dir);
+        instanced_shader.set_vec3("uLightColor", &light_color);
+        instanced_shader.set_vec3("uViewPos", &eye);
+        cube_texture.bind();
+        cube.draw_instanced(instance_count);
+        // the coins: the same cube, smaller and gold, from their own buffer
+        let coin_count = coin_instances.upload();
+        if coin_count > 0 {
+            cube.attach_instances(&coin_instances, 3);
+            instanced_shader.set_vec3("uTint", &Vec3 { x: 1.6f, y: 1.25f, z: 0.3f });
+            cube.draw_instanced(coin_count);
+            instanced_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+            cube.attach_instances(&instances, 3);
+        }
+        eng.stats.end("instanced draw");
+        // the models stood in the level
+        if level_info.props.length() > 0 {
+            cube_shader.use_program();
+            cube_shader.set_vec3("uLightDir", &light_dir);
+            cube_shader.set_vec3("uLightColor", &light_color);
+            cube_shader.set_vec3("uViewPos", &eye);
+            var prop_at = 0;
+            while prop_at < level_info.props.length() {
+                let pe = level_info.props.get(prop_at);
+                let pm = level_info.prop_models.get(prop_at);
+                if !scene_bool(&pe, "enabled", true) { prop_at = prop_at + 1; continue; }
+                let placed = pm.placement(scene_num(&pe, "x", 0.0f), scene_num(&pe, "y", 0.0f), scene_num(&pe, "z", 0.0f), scene_num(&pe, "height", 1.5f), scene_num(&pe, "yaw", 0.0f) * 0.017453292f);
+                cube_shader.set_mat4("uMVP", &view_proj.multiply(&placed));
+                cube_shader.set_mat4("uModel", &placed);
+                cube_shader.set_vec3("uTint", &Vec3 { x: scene_num(&pe, "r", 1.0f), y: scene_num(&pe, "g", 1.0f), z: scene_num(&pe, "b", 1.0f) });
+                // a model with an `anim` (the name of one of its animations) plays it: `speed` times as fast (1), starting `offset` seconds in (0)
+                var prop_pose = pm.pose(-1, 0.0f);
+                var prop_posed = false;
+                let anim_name = scene_str(&pe, "anim", "");
+                if anim_name != "" {
+                    let anim_no = pm.animation(anim_name);
+                    if anim_no >= 0 {
+                        prop_pose = pm.pose(anim_no, eng.time * scene_num(&pe, "speed", 1.0f) + scene_num(&pe, "offset", 0.0f));
+                        prop_posed = true;
+                    }
+                }
+                // (each part at its own place in the model: where its node rests, or where the pose puts it; a part bent by a skin is drawn as it rests)
+                var part_at = 0;
+                while part_at < pm.parts.length() {
+                    let part = pm.parts.get(part_at);
+                    var part_matrix = placed.multiply(&Mat4::identity());
+                    if part.skin < 0 {
+                        if prop_posed && part.node >= 0 && part.node < prop_pose.world.length() { part_matrix = placed.multiply(&prop_pose.world.get(part.node)); }
+                        else { part_matrix = placed.multiply(&part.local); }
+                    }
+                    cube_shader.set_mat4("uMVP", &view_proj.multiply(&part_matrix));
+                    cube_shader.set_mat4("uModel", &part_matrix);
+                    if part.textured { part.texture.bind(); }
+                    part.mesh.draw();
+                    part_at = part_at + 1;
+                }
+                prop_at = prop_at + 1;
+            }
+            cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });
+            cube_texture.bind();
+        }
+        // the particles of the level's emitters, over the solid world
+        var emitter_at = 0;
+        while emitter_at < level_emitters.length() {
+            var em = level_emitters.get(emitter_at);
+            let spec = level_info.emitters.get(emitter_at);
+            em.step(eng.dt, scene_num(&spec, "x", 0.0f), scene_num(&spec, "y", 1.0f), scene_num(&spec, "z", 0.0f));
+            em.draw(&view, &projection, &particle_dot);
+            level_emitters.set(emitter_at, em);
+            emitter_at = emitter_at + 1;
+        }
+
+        // The HUD goes on last, over the 3D scene.
+        eng.stats.begin("hud");
+        if frame_no % 30 == 0 {
+            // the report is "<frame figures> | <section times>": two lines of text
+            let report = eng.stats.report();
+            let bar = report.indexOf("|");
+            if bar > 0 {
+                hud_line = report.substring(0, bar);
+                hud_sections = report.substring(bar + 1, report.length());
+            }
+        }
+        eng.text_renderer.draw(hud_line, 8.0f, 6.0f, 1.0f, 1.0f, 1.0f, 0.4f, 0.9f);
+        eng.text_renderer.draw(hud_sections, 8.0f, 24.0f, 1.0f, 0.8f, 1.0f, 0.8f, 0.9f);
+        if sky_mode {
+            eng.text_renderer.draw("WASD move   Space jump (twice)   Shift dash   F dig   G build   R respawn   C camera   Esc menu", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        } else {
+            eng.text_renderer.draw("arrows or WASD move   Space jumps (twice)   Shift dash   R respawn   Enter restart/next   Esc menu   C camera", 8.0f, 578.0f, 1.0f, 1.0f, 1.0f, 1.0f, 0.75f);
+        }
+        var score_line = "level {level_no + 1}   coins {game_state.coins_taken} / {game_state.coins_total}   time {ft_fmt1(game_state.elapsed)} s   hits {game_state.hits}";
+        if voxel_mode { score_line = "block islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}"; }
+        if islands_mode { score_line = "endless islands   x {ft_fmt1(eye.x)} y {ft_fmt1(eye.y)} z {ft_fmt1(eye.z)}   coins {game_state.coins_taken} / {game_state.coins_total}"; }
+        if voxel_mode {
+            // what you carry, the chosen block marked
+            var pockets = "";
+            var bi = 1;
+            while bi <= 6 {
+                var mark = " ";
+                if bi == selected_block { mark = ">"; }
+                pockets = "{pockets}{mark}{bi} {voxel_block_name(bi)} {inventory.get(bi)}  ";
+                bi = bi + 1;
+            }
+            eng.text_renderer.draw(pockets, 8.0f, 556.0f, 1.0f, 1.0f, 0.85f, 0.3f, 1.0f);
+        }
+        if game_state.cooldown > 0.0f && !game_state.won {
+            let ouch_line = "OUCH!";
+            eng.text_renderer.draw(ouch_line, (800.0f - eng.text_renderer.width(ouch_line, 3.0f)) * 0.5f, 120.0f, 3.0f, 1.0f, 0.3f, 0.25f, 1.0f);
+        }
+        eng.text_renderer.draw(score_line, 8.0f, 48.0f, 2.0f, 1.0f, 0.85f, 0.25f, 1.0f);
+        if trigger_age < 4.0f && trigger_text.length() > 0 {
+            var shade = 1.0f;
+            if trigger_age > 3.0f { shade = 4.0f - trigger_age; }
+            eng.text_renderer.fill_rect(0.0f, 500.0f, 800.0f, 40.0f, 0.0f, 0.0f, 0.0f, 0.55f * shade);
+            eng.text_renderer.draw(trigger_text, (800.0f - eng.text_renderer.width(trigger_text, 2.0f)) * 0.5f, 510.0f, 2.0f, 1.0f, 1.0f, 1.0f, shade);
+        }
+        if game_state.won {
+            var win_line = "LEVEL COMPLETE!";
+            var again_line = "time {ft_fmt1(game_state.elapsed)} s     press Enter for level {level_no + 2}";
+            if level_no + 1 >= level_paths.length() {
+                win_line = "YOU WIN!";
+                again_line = "time {ft_fmt1(game_state.elapsed)} s     all levels done: press Enter to play again";
+            }
+            eng.text_renderer.draw(win_line, (800.0f - eng.text_renderer.width(win_line, 4.0f)) * 0.5f, 220.0f, 4.0f, 0.4f, 1.0f, 0.5f, 1.0f);
+            eng.text_renderer.draw(again_line, (800.0f - eng.text_renderer.width(again_line, 1.5f)) * 0.5f, 290.0f, 1.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+        } else if game_state.at_goal {
+            let hint_line = "collect all the coins first";
+            eng.text_renderer.draw(hint_line, (800.0f - eng.text_renderer.width(hint_line, 2.0f)) * 0.5f, 270.0f, 2.0f, 1.0f, 0.6f, 0.4f, 1.0f);
+        }
+        if paused {
+            // dim the scene and show the menu
+            eng.text_renderer.fill_rect(0.0f, 0.0f, 800.0f, 600.0f, 0.0f, 0.0f, 0.0f, 0.6f);
+            if menu_screen == 0 {
+                let title = "PAUSED";
+                eng.text_renderer.draw(title, (800.0f - eng.text_renderer.width(title, 5.0f)) * 0.5f, 150.0f, 5.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+                var mi = 0;
+                while mi < 6 {
+                    var label = "Resume";
+                    if mi == 1 { label = "Restart level"; }
+                    if mi == 2 { label = "Controls"; }
+                    if mi == 3 { label = "Reset terrain"; }
+                    if mi == 4 { label = "Open editor"; }
+                    if mi == 5 { label = "Quit"; }
+                    if mi == menu_item {
+                        let marked = "> {label} <";
+                        eng.text_renderer.draw(marked, (800.0f - eng.text_renderer.width(marked, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 1.0f, 0.85f, 0.25f, 1.0f);
+                    } else {
+                        eng.text_renderer.draw(label, (800.0f - eng.text_renderer.width(label, 2.5f)) * 0.5f, menu_row_y(0, mi), 2.5f, 0.85f, 0.85f, 0.85f, 1.0f);
+                    }
+                    mi = mi + 1;
+                }
+                let menu_hint = "Up / Down or mouse   Enter or click   Esc resume";
+                eng.text_renderer.draw(menu_hint, (800.0f - eng.text_renderer.width(menu_hint, 1.2f)) * 0.5f, 500.0f, 1.2f, 0.7f, 0.7f, 0.7f, 1.0f);
+            } else {
+                let controls_title = "CONTROLS";
+                eng.text_renderer.draw(controls_title, (800.0f - eng.text_renderer.width(controls_title, 3.5f)) * 0.5f, 70.0f, 3.5f, 1.0f, 1.0f, 1.0f, 1.0f);
+                var ci = 0;
+                while ci < 14 {
+                    let row_y = menu_row_y(1, ci);
+                    var cr = 0.85f; var cg = 0.85f; var cb = 0.85f;
+                    if ci == menu_item { cr = 1.0f; cg = 0.85f; cb = 0.25f; }
+                    if ci < 9 {
+                        eng.text_renderer.draw(action_name(ci), 160.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        var first = key_name(controls.keys.get(ci * 2));
+                        var second = key_name(controls.keys.get(ci * 2 + 1));
+                        if ci == menu_item {
+                            if capturing {
+                                if menu_slot == 0 { first = "press a key..."; } else { second = "press a key..."; }
+                            }
+                            if menu_slot == 0 { first = "[ {first} ]"; } else { second = "[ {second} ]"; }
+                        }
+                        eng.text_renderer.draw(first, 340.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                        eng.text_renderer.draw(second, 540.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 9 {
+                        let look_line = "Look sensitivity     <  {ft_fmt1(controls.look * 100.0f)}  >";
+                        eng.text_renderer.draw(look_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 10 {
+                        let music_line = "Music volume         <  {(controls.music * 10.0f + 0.5f) as Int} / 10  >";
+                        eng.text_renderer.draw(music_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 11 {
+                        let effects_line = "Effects volume       <  {(controls.effects * 10.0f + 0.5f) as Int} / 10  >";
+                        eng.text_renderer.draw(effects_line, 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else if ci == 12 {
+                        eng.text_renderer.draw("Reset to defaults", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    } else {
+                        eng.text_renderer.draw("Back", 130.0f, row_y, 1.6f, cr, cg, cb, 1.0f);
+                    }
+                    ci = ci + 1;
+                }
+                let controls_hint = "Up / Down or mouse: choose    Left / Right: primary or secondary key";
+                eng.text_renderer.draw(controls_hint, (800.0f - eng.text_renderer.width(controls_hint, 1.0f)) * 0.5f, 520.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
+                let controls_hint2 = "Enter or click: rebind    Backspace: clear    Esc: back (the camera uses the same keys in free-fly)";
+                eng.text_renderer.draw(controls_hint2, (800.0f - eng.text_renderer.width(controls_hint2, 1.0f)) * 0.5f, 540.0f, 1.0f, 0.7f, 0.7f, 0.7f, 1.0f);
+            }
+        }
+        if ui_demo {
+            eng.ui.begin_panel("Inspector", 24.0f, 96.0f, 300.0f, 440.0f);
+            eng.ui.row(3);
+            if eng.ui.tab("Object", ui_tab == 0) { ui_tab = 0; }
+            if eng.ui.tab("World", ui_tab == 1) { ui_tab = 1; }
+            if eng.ui.tab("Audio", ui_tab == 2) { ui_tab = 2; }
+            eng.ui.spacer(4.0f);
+            if ui_tab == 0 {
+                eng.ui.heading("Transform");
+                ui_scale_x = eng.ui.drag_value("Scale X", ui_scale_x, 0.05f);
+                ui_scale_y = eng.ui.drag_value("Scale Y", ui_scale_y, 0.05f);
+                ui_snap = eng.ui.checkbox("Snap to grid", ui_snap);
+                eng.ui.separator();
+                eng.ui.heading("Actions");
+                eng.ui.row(2);
+                if eng.ui.button("Reset") { ui_scale_x = 1.0f; ui_scale_y = 1.0f; ui_clicks = ui_clicks + 1; }
+                if eng.ui.button_primary("Apply") { ui_clicks = ui_clicks + 1; }
+                eng.ui.tooltip("Apply the change to the scene");
+                eng.ui.label("clicks so far: {ui_clicks}");
+            } else if ui_tab == 1 {
+                eng.ui.heading("Physics");
+                ui_gravity = eng.ui.slider("Gravity", ui_gravity, 0.0f, 40.0f);
+                ui_grid = eng.ui.checkbox("Show grid", ui_grid);
+                eng.ui.progress(ui_load, "streaming {(ui_load * 100.0f) as Int}%");
+                ui_load = ui_load + 0.002f;
+                if ui_load > 1.0f { ui_load = 0.0f; }
+                eng.ui.separator();
+                eng.ui.heading("Layers");
+                if eng.ui.selectable("Terrain", ui_selected == 0) { ui_selected = 0; }
+                if eng.ui.selectable("Coins", ui_selected == 1) { ui_selected = 1; }
+                if eng.ui.selectable("Hazards", ui_selected == 2) { ui_selected = 2; }
+                if eng.ui.selectable("Props", ui_selected == 3) { ui_selected = 3; }
+                if eng.ui.selectable("Sky", ui_selected == 4) { ui_selected = 4; }
+            } else {
+                eng.ui.heading("Mixer");
+                ui_volume = eng.ui.slider("Master", ui_volume, 0.0f, 1.0f);
+                controls.music = eng.ui.slider("Music", controls.music, 0.0f, 1.0f);
+                controls.effects = eng.ui.slider("Effects", controls.effects, 0.0f, 1.0f);
+                eng.ui.label_colored("(these are the real volumes)", 3);
+            }
+            eng.ui.end_panel();
+            eng.ui.begin_panel("Notes", 340.0f, 96.0f, 240.0f, 150.0f);
+            eng.ui.label("Paper, ink and a");
+            eng.ui.label("little purple.");
+            if eng.ui.button("Dismiss") { ui_clicks = ui_clicks + 1; }
+            eng.ui.end_panel();
+            }
+        eng.stats.end("hud");
+
+        frame_no = frame_no + 1;
+        eng.stats.begin("present");
+        eng.end_frame();
+        eng.stats.end("present");
+        if frame_sleep_ms > 0L { SleepMm::sleep(frame_sleep_ms); }
+
+        // Every 120 frames: average, slowest 1%, worst, own work vs waiting for the display, hitches, and the per-section times.
+        let hitch = eng.stats.take_hitch();
+        if hitch > 0.0f {
+            print("hitch {hitch} ms at {WallClock::now().toString()}");
+        }
+        if eng.stats.frames_since_report() >= 120 {
+            print(eng.stats.report());
+            eng.stats.mark_reported();
+        }
+
+        angle = angle + 0.01f;
+        time = time + 1.0f;
+    }
+    voxels.shutdown();
+    world.shutdown();
+    eng.stop();
+    print("simulation steps run: {clock.steps_run()} in {(Env::currentTimeMillis() - started_ms) / 1000L} s, dropped {clock.dropped_steps()}");
+    if islands_mode && terrain_edited {
+        if islands_save(&islands, islands_seed) { print("terrain saved to {islands_save_path(islands_seed)}"); }
+    }
+    if voxel_mode && terrain_edited {
+        if voxels_save(&voxels, islands_seed, &inventory) { print("blocks saved to {voxels_save_path(islands_seed)}"); }
+    }
+    print("Marshmallow closed cleanly.");
+}
+
+extern class GL11Info = "org.lwjgl.opengl.GL11" {
+    static fn glGetString(name: Int) -> String;
+    static fn glFinish() -> Unit;
+    static fn glEnable(cap: Int) -> Unit;
+    static fn glDisable(cap: Int) -> Unit;
+}
+extern class EnvM = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}

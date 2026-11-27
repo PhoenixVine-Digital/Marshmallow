@@ -1,0 +1,170 @@
+// Making a new project (File, New project...): a folder with everything a game needs to build and run, copied from `assets/template` with its name and the place of the HotChocolate
+// checkout written in. The template is made of ordinary files (build files, a first `Main.hotc`, a level, the Gradle wrapper), so it can be changed like any other.
+
+// `text` with every `from` changed to `to` (plain text, not a pattern).
+fn np_replace(text: String, from: String, to: String) -> String {
+    let parts = str_split(text, from);
+    var out = parts.get(0);
+    var i = 1;
+    while i < parts.length() { out = "{out}{to}{parts.get(i)}"; i = i + 1; }
+    return out;
+}
+
+// Where the HotChocolate checkout is (the language and engine that games build against): `HOTCHOCOLATE_HOME`, the one used last, or the folder next to the editor's own that
+// holds one with its compiler installed, written with forward slashes; the empty string when none is there.
+fn np_hc_home() -> String {
+    let from_env = EnvW::getenv("HOTCHOCOLATE_HOME");
+    if from_env != null && fs_is_dir("{from_env}/build/install/hotchocolate") { return picker_slashes(FileP::new(from_env).getCanonicalPath()); }
+    // the one used last (kept in `hotchocolate.txt` beside the editor)
+    match fs_read_file("hotchocolate.txt") {
+        Ok { value: text } => {
+            let kept = text.trim();
+            if kept.length() > 0 && fs_is_dir("{kept}/build/install/hotchocolate") { return picker_slashes(kept); }
+        }
+        Err { error: e } => {}
+    }
+    let next_to = picker_slashes(FileP::new("../HotChocolate").getCanonicalPath());
+    if fs_is_dir("{next_to}/build/install/hotchocolate") { return next_to; }
+    return "";
+}
+
+// The problem with a project name, or the empty string when it will do (it becomes a folder name and the title of the game).
+fn np_name_problem(name: String) -> String {
+    if name.length() == 0 { return "the project needs a name"; }
+    if name.length() > 60 { return "the name is too long"; }
+    var i = 0;
+    while i < name.length() {
+        let c = name.substring(i, i + 1);
+        if c == "/" || c == ":" || c == "*" || c == "?" || c == "<" || c == ">" || c == "|" || c == "\"" || c == "\\" { return "the name cannot have the character {c} in it"; }
+        i = i + 1;
+    }
+    if name.substring(0, 1) == "." || name.substring(name.length() - 1, name.length()) == "." { return "the name cannot begin or end with a dot"; }
+    return "";
+}
+
+// Copies the template folder `src` to `dst`: text files with the name and the HotChocolate place filled in, the Gradle wrapper's .jar as it is. The empty string, or what went wrong.
+fn np_copy_tree(src: String, dst: String, name: String, hc_home: String) -> String {
+    if !fs_create_dirs(dst) && !fs_is_dir(dst) { return "cannot make the folder {dst}"; }
+    let entries = fs_list_dir(src);
+    var i = 0;
+    while i < entries.length() {
+        let entry = entries.get(i);
+        let from = "{src}/{entry}";
+        let to = "{dst}/{entry}";
+        if fs_is_dir(from) {
+            let problem = np_copy_tree(from, to, name, hc_home);
+            if problem != "" { return problem; }
+        } else if str_ends_with(entry, ".jar") {
+            match fs_read_bytes(from) {
+                Ok { value: bytes } => {
+                    match fs_write_bytes(to, &bytes) {
+                        Ok { value: done } => {}
+                        Err { error: e } => { return "cannot write {to}: {e}"; }
+                    }
+                }
+                Err { error: e } => { return "cannot read {from}: {e}"; }
+            }
+        } else {
+            match fs_read_file(from) {
+                Ok { value: text } => {
+                    let filled = np_replace(np_replace(text, "\{\{NAME\}\}", name), "\{\{HC_HOME\}\}", hc_home);
+                    match fs_write_file(to, filled) {
+                        Ok { value: done } => {}
+                        Err { error: e } => { return "cannot write {to}: {e}"; }
+                    }
+                }
+                Err { error: e } => { return "cannot read {from}: {e}"; }
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+// Makes the project `name` in folder `parent` (as `<parent>/<name>`). The empty string when it is made, otherwise what is wrong; an existing folder is never written into.
+fn project_create(parent: String, name: String, hc_home: String) -> String {
+    let bad_name = np_name_problem(name);
+    if bad_name != "" { return bad_name; }
+    if hc_home.length() == 0 { return "the HotChocolate folder was not found: set HOTCHOCOLATE_HOME to it (the folder with build/install/hotchocolate in it)"; }
+    if !fs_is_dir("assets/template") { return "the template (assets/template next to the editor) is missing"; }
+    if !fs_is_dir(parent) { return "the folder {parent} does not exist"; }
+    let dst = "{picker_slashes(parent)}/{name}";
+    if fs_exists(dst) { return "{dst} already exists"; }
+    return np_copy_tree("assets/template", dst, name, hc_home);
+}
+
+// ---- the dialog ----
+
+struct Wizard {
+    open: Bool,
+    name: String,
+    // the folder the project's own folder is made in, and where HotChocolate is
+    parent: String,
+    hc_home: String,
+    message: String,
+}
+
+// The folder new projects go in to begin with: `WHISK_PROJECTS_DIR`, else the person's Documents folder, else their home folder.
+fn wizard_default_parent() -> String {
+    let from_env = EnvW::getenv("WHISK_PROJECTS_DIR");
+    if from_env != null { return picker_slashes(from_env); }
+    let home = JSystemWin::getProperty("user.home");
+    if home == null { return "."; }
+    let docs = "{picker_slashes(home)}/Documents";
+    if fs_is_dir(docs) { return docs; }
+    return picker_slashes(home);
+}
+
+fn wizard_new() -> Wizard {
+    return Wizard { open: false, name: "My Game", parent: wizard_default_parent(), hc_home: "", message: "" };
+}
+
+fn wizard_open(wz: &mut Wizard) {
+    wz.open = true;
+    wz.message = "";
+    wz.hc_home = np_hc_home();
+    var n = 1;
+    var name = "My Game";
+    while fs_exists("{wz.parent}/{name}") && n < 100 { n = n + 1; name = "My Game {n}"; }
+    wz.name = name;
+}
+
+// Draws the dialog while it is open. Returns the whole path of the project when it was made (the empty string otherwise). `picker` is for the Choose folder button (answer target 7).
+fn wizard_draw(ui: &mut Ui, wz: &mut Wizard, picker: &mut Picker, lay_w: Float, lay_h: Float) -> String {
+    if !wz.open { return ""; }
+    let w = 600.0f;
+    let h = 400.0f;
+    ui.modal_panel = ui.panel_count;
+    ui.begin_popup("New project", (lay_w - w) * 0.5f, (lay_h - h) * 0.5f, w, h);
+    ui.label_colored("A project is a folder with a game that builds and runs, a first level,", 3);
+    ui.label_colored("and the files the editor works on.", 3);
+    ui.separator();
+    wz.name = ui.text_field("name", wz.name);
+    wz.parent = ui.text_field("in folder", wz.parent);
+    if ui.button("Choose the folder...") { picker_open_folder(picker, "Choose the folder for the new project", wz.parent, 7); }
+    wz.hc_home = ui.text_field("HotChocolate", wz.hc_home);
+    ui.label_colored("the language and engine the game is built with", 3);
+    ui.separator();
+    var makes = "makes {wz.parent}/{wz.name}";
+    while makes.length() > 8 && ui.tw(makes, 1.0f) > 560.0f { makes = "makes ...{makes.substring(makes.length() - (makes.length() - 8) + 1, makes.length())}"; if makes.length() > 60 { makes = "makes ...{makes.substring(makes.length() - 55, makes.length())}"; } }
+    ui.label_colored(makes, 3);
+    if wz.message != "" { ui.label_colored(wz.message, 5); }
+    var made = "";
+    ui.row(2);
+    if ui.button_primary("Create") {
+        let problem = project_create(wz.parent, wz.name, wz.hc_home);
+        if problem == "" {
+            made = "{wz.parent}/{wz.name}";
+            wz.open = false;
+            match fs_write_file("hotchocolate.txt", wz.hc_home) {
+                Ok { value: done } => {}
+                Err { error: e } => {}
+            }
+        } else {
+            wz.message = problem;
+        }
+    }
+    if ui.button("Cancel") { wz.open = false; }
+    ui.end_panel();
+    return made;
+}

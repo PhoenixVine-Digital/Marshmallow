@@ -1,0 +1,400 @@
+// A file picker, so a path is chosen from the folders of the project instead of typed. It is a dialog over the window (nothing under it reacts while it is open): the folder
+// being looked at, "Up", the folders and the files that match what was asked for; a click on a folder goes into it, a click on a file chooses it. To save, it also has a name to
+// type for the file and a Save button. Paths are relative to the project folder.
+
+// The window of the system for choosing a file (java.awt.FileDialog is the real Windows Open and Save screen), asked to open in a folder.
+extern class FrameP = "java.awt.Frame" {
+    fn new() -> Self;
+}
+
+// The window is opened on a thread of its own (it waits for the person, and Marshmallow goes on drawing and says it is waiting). The thread is told what to do, and answers, through these.
+extern interface RunnableP = "java.lang.Runnable" {
+    fn run(&self) -> Unit;
+}
+extern class ThreadP = "java.lang.Thread" {
+    fn new(task: &dyn RunnableP) -> Self;
+    fn start(&self) -> Unit;
+    fn setDaemon(&self, on: Bool) -> Unit;
+    fn setName(&self, name: String) -> Unit;
+}
+extern class FlagP = "java.util.concurrent.atomic.AtomicBoolean" {
+    fn new() -> Self;
+    fn set(&self, value: Bool) -> Unit;
+    fn get(&self) -> Bool;
+}
+static PICK_DONE: FlagP = FlagP::new();
+static PICK_TITLE: String = "";
+static PICK_FOLDER: String = "";
+static PICK_PATTERN: String = "";
+static PICK_NAME: String = "";
+static PICK_SAVE: Bool = false;
+static PICK_FILE: String = "";
+static PICK_DIR: String = "";
+static PICK_FOLDER_MODE: Bool = false;
+static PICK_DIALOGS: Vec<FileDialogP> = Vec<FileDialogP> { data: [], len: 0 };
+
+// On Windows the window is the one of the system that File Explorer and other programs use (Open and Save, as `OpenFileDialog` and `SaveFileDialog` show them), made by a small
+// PowerShell script (`assets/pick_file.ps1`) that writes the path chosen into a file; the old window of Java's own (above) is for other systems. `PICK_PROCS` holds the script's
+// process, so that Cancel can end it.
+extern class ProcessP = "java.lang.Process" {
+    fn waitFor(&self) -> Int;
+    fn destroy(&self) -> Unit;
+}
+extern class RuntimeP = "java.lang.Runtime" {
+    static fn getRuntime() -> RuntimeP;
+    fn exec(&self, command: [String]) -> ProcessP;
+}
+static PICK_PROCS: Vec<ProcessP> = Vec<ProcessP> { data: [], len: 0 };
+extern class FileDialogP = "java.awt.FileDialog" {
+    fn new(parent: FrameP, title: String, mode: Int) -> Self;
+    fn setDirectory(&self, dir: String) -> Unit;
+    fn setFile(&self, file: String) -> Unit;
+    fn setVisible(&self, visible: Bool) -> Unit;
+    fn getFile(&self) -> String;
+    fn getDirectory(&self) -> String;
+    fn dispose(&self) -> Unit;
+}
+extern class FileP = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn getCanonicalPath(&self) -> String;
+}
+
+struct Picker {
+    // the system's window asked for a path and has answered (0 not yet, 1 a path was chosen, 2 none), to be reported by the next `picker_draw`
+    pending: Int,
+    // the system's window is open on its thread: what is needed to read its answer (the project's whole path and how the program names it)
+    waiting: Bool,
+    // a folder is being chosen (the answer is the folder's whole path)
+    folder_mode: Bool,
+    root_full: String,
+    root_name: String,
+    // what to tell the person when the path chosen cannot be used
+    note: String,
+    open: Bool,
+    title: String,
+    // the folder shown, relative to the project ("" for the project folder itself)
+    dir: String,
+    // the endings of the files to show (lower case, like ".glb"); none for every file
+    exts: Vec<String>,
+    save: Bool,
+    name: String,
+    // who asked (the caller's own number) and a note for it (an Inspector field's name)
+    target: Int,
+    field: String,
+    // the path chosen, relative to the project
+    result: String,
+}
+
+fn picker_new() -> Picker {
+    return Picker { pending: 0, waiting: false, folder_mode: false, root_full: "", root_name: "", note: "", open: false, title: "", dir: "", exts: Vec<String> { data: [], len: 0 }, save: false, name: "", target: 0, field: "", result: "" };
+}
+
+// Opens the picker in folder `dir` (relative to the project). `save`: ask for a name too (starting as `name`).
+fn picker_open(p: &mut Picker, root: String, title: String, dir: String, exts: &Vec<String>, save: Bool, name: String, target: Int, field: String) {
+    p.note = "";
+    PICK_FOLDER_MODE = false;
+    p.folder_mode = false;
+    if EnvW::getenv("WHISK_PICKER") == null {
+        // the system's file window, in the folder wanted, with the kinds of file asked for (a pattern in the file name box is how the Windows one is told to show only those)
+        let root_full = picker_slashes(FileP::new(root).getCanonicalPath());
+        var folder = root_full;
+        if dir.length() > 0 { folder = "{root_full}/{dir}"; }
+        PICK_TITLE = title;
+        PICK_FOLDER = FileP::new(folder).getCanonicalPath();
+        PICK_SAVE = save;
+        PICK_NAME = name;
+        var pattern = "";
+        var e = 0;
+        while e < exts.length() {
+            if pattern.length() > 0 { pattern = "{pattern};"; }
+            pattern = "{pattern}*{exts.get(e)}";
+            e = e + 1;
+        }
+        PICK_PATTERN = pattern;
+        PICK_FILE = "";
+        PICK_DIR = "";
+        PICK_DIALOGS.clear();
+        PICK_PROCS.clear();
+        PICK_DONE.set(false);
+        p.target = target;
+        p.field = field;
+        p.result = "";
+        p.save = save;
+        p.root_full = root_full;
+        p.root_name = root;
+        p.waiting = true;
+        p.open = true;
+        let worker = ThreadP::new(|| { picker_thread(); });
+        worker.setDaemon(true);
+        worker.setName("file window");
+        worker.start();
+        return;
+    }
+    p.open = true;
+    p.title = title;
+    p.dir = dir;
+    p.exts = em_copy_strings(exts);
+    p.save = save;
+    p.name = name;
+    p.target = target;
+    p.field = field;
+    p.result = "";
+}
+
+// What the thread of the system's file window does: show it, wait for the person, keep the answer.
+// Opens the Windows window for choosing a folder, starting in `start` (a whole path). The answer, a whole path, comes back as `result`, like a file's. Only with the Windows window.
+fn picker_open_folder(p: &mut Picker, title: String, start: String, target: Int) {
+    p.note = "";
+    p.target = target;
+    p.field = "";
+    p.result = "";
+    p.save = false;
+    if !picker_on_windows() || EnvW::getenv("WHISK_PICKER") != null || !fs_is_file("assets/pick_file.ps1") {
+        p.note = "choosing a folder needs the Windows file window";
+        p.pending = 2;
+        p.open = true;
+        return;
+    }
+    PICK_FOLDER_MODE = true;
+    p.folder_mode = true;
+    PICK_TITLE = title;
+    PICK_FOLDER = FileP::new(start).getCanonicalPath();
+    PICK_SAVE = false;
+    PICK_NAME = "";
+    PICK_PATTERN = "";
+    PICK_FILE = "";
+    PICK_DIR = "";
+    PICK_DIALOGS.clear();
+    PICK_PROCS.clear();
+    PICK_DONE.set(false);
+    p.root_full = "";
+    p.root_name = "";
+    p.waiting = true;
+    p.open = true;
+    let worker = ThreadP::new(|| { picker_thread(); });
+    worker.setDaemon(true);
+    worker.setName("file window");
+    worker.start();
+}
+
+fn picker_on_windows() -> Bool {
+    let os_name = JSystemWin::getProperty("os.name");
+    return os_name != null && os_name.toLowerCase().indexOf("win") >= 0;
+}
+
+// The same, with the window of Windows: the script writes the path chosen into a file, which is read when it ends.
+fn picker_thread_windows() {
+    var mode = "open";
+    if PICK_SAVE { mode = "save"; }
+    if PICK_FOLDER_MODE { mode = "folder"; }
+    let out = FileP::new("marshmallow_pick_result.txt").getCanonicalPath();
+    fs_delete(out);
+    var filter = "All files|*.*";
+    if PICK_PATTERN.length() > 0 { filter = "Files ({PICK_PATTERN})|{PICK_PATTERN}|All files|*.*"; }
+    var folder = PICK_FOLDER;
+    if folder.length() == 0 { folder = "(none)"; }
+    var start_name = PICK_NAME;
+    if start_name.length() == 0 { start_name = "(none)"; }
+    let script = FileP::new("assets/pick_file.ps1").getCanonicalPath();
+    let command = ["powershell.exe", "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, mode, PICK_TITLE, folder, filter, start_name, out];
+    let proc = RuntimeP::getRuntime().exec(command);
+    PICK_PROCS.push(proc);
+    let code = proc.waitFor();
+    if fs_is_file(out) {
+        match fs_read_file(out) {
+            Ok { value: text } => {
+                let full = text.trim();
+                if full.length() > 0 { PICK_FILE = full; PICK_DIR = ""; }
+            }
+            Err { error: e } => {}
+        }
+        fs_delete(out);
+    }
+    PICK_DONE.set(true);
+}
+
+fn picker_thread() {
+    if picker_on_windows() && fs_is_file("assets/pick_file.ps1") {
+        picker_thread_windows();
+        return;
+    }
+    let dialog = FileDialogP::new(FrameP::new(), PICK_TITLE, if_save(PICK_SAVE));
+    dialog.setDirectory(PICK_FOLDER);
+    if PICK_SAVE {
+        dialog.setFile(PICK_NAME);
+    } else if PICK_PATTERN.length() > 0 {
+        dialog.setFile(PICK_PATTERN);
+    }
+    PICK_DIALOGS.push(dialog);
+    dialog.setVisible(true);
+    let file = dialog.getFile();
+    let dir_chosen = dialog.getDirectory();
+    dialog.dispose();
+    if file != null && dir_chosen != null {
+        PICK_FILE = file;
+        PICK_DIR = dir_chosen;
+    }
+    PICK_DONE.set(true);
+}
+
+// A path with forward slashes only.
+fn picker_slashes(path: String) -> String {
+    let parts = str_split(path, "\\");
+    var out = parts.get(0);
+    var i = 1;
+    while i < parts.length() { out = "{out}/{parts.get(i)}"; i = i + 1; }
+    return out;
+}
+
+// What the system's window answered (`full`: the whole path chosen, with forward slashes) as the picker's result: the path relative to the project folder `root_full`. A path
+// outside the project is the whole path after a "/" when saving, and is refused (with a note) when opening, as a project's files are named inside it.
+fn picker_resolve(p: &mut Picker, root_full: String, full: String, save: Bool, root: String) {
+    if full.length() > root_full.length() + 1 && full.substring(0, root_full.length() + 1) == "{root_full}/" {
+        p.result = full.substring(root_full.length() + 1, full.length());
+        p.pending = 1;
+    } else if save {
+        p.result = "/{full}";
+        p.pending = 1;
+    } else {
+        p.result = "";
+        p.pending = 2;
+        p.note = "choose a file inside the project folder ({root})";
+    }
+}
+
+fn if_save(save: Bool) -> Int {
+    if save { return 1; }
+    return 0;
+}
+
+fn em_copy_strings(v: &Vec<String>) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var i = 0;
+    while i < v.length() { out.push(v.get(i)); i = i + 1; }
+    return out;
+}
+
+// The folder above `dir` ("assets/models" is "assets", "assets" is "").
+fn picker_parent(dir: String) -> String {
+    let cut = str_last_index_of(dir, "/");
+    if cut < 0 { return ""; }
+    return dir.substring(0, cut);
+}
+
+fn picker_join(dir: String, name: String) -> String {
+    if dir.length() == 0 { return name; }
+    return "{dir}/{name}";
+}
+
+// The path `full` (as the project names it, "{root}/assets/x") relative to the project, or `fallback` when it is somewhere else.
+fn picker_relative(root: String, full: String, fallback: String) -> String {
+    let prefix = "{root}/";
+    if full.length() > prefix.length() && full.substring(0, prefix.length()) == prefix { return full.substring(prefix.length(), full.length()); }
+    return fallback;
+}
+
+fn picker_matches(p: &Picker, file: String) -> Bool {
+    if p.exts.length() == 0 { return true; }
+    let lower = file.toLowerCase();
+    var i = 0;
+    while i < p.exts.length() {
+        if str_ends_with(lower, p.exts.get(i)) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Draws the picker while it is open. 1: a path was chosen (it is in `result`), 2: it was cancelled, 0: still open, or not open.
+fn picker_draw(ui: &mut Ui, p: &mut Picker, root: String, lay_w: Float, lay_h: Float) -> Int {
+    if !p.open { return 0; }
+    if p.waiting {
+        if PICK_DONE.get() {
+            p.waiting = false;
+            p.open = false;
+            p.result = "";
+            p.pending = 2;
+            if PICK_FILE.length() > 0 && p.folder_mode {
+                p.result = picker_slashes(PICK_FILE);
+                p.pending = 1;
+            } else if PICK_FILE.length() > 0 {
+                picker_resolve(p, p.root_full, picker_slashes(FileP::new("{PICK_DIR}{PICK_FILE}").getCanonicalPath()), p.save, p.root_name);
+            }
+            let finished = p.pending;
+            p.pending = 0;
+            ui.close_popup();
+            return finished;
+        }
+        // while the window is open: say so, in case it is hidden behind another one, and offer to give up
+        if ui.popup_key != "File window" { ui.open_popup("File window"); }
+        let waited = ui.dialog("File window", "The Windows file window is open. If you cannot see it, look for it on the taskbar or behind other windows.", &vec_of("Cancel"));
+        if waited == 0 && PICK_DIALOGS.length() > 0 { PICK_DIALOGS.get(PICK_DIALOGS.length() - 1).setVisible(false); }
+        if waited == 0 && PICK_PROCS.length() > 0 { PICK_PROCS.get(PICK_PROCS.length() - 1).destroy(); }
+        return 0;
+    }
+    if p.pending > 0 {
+        let answer = p.pending;
+        p.pending = 0;
+        p.open = false;
+        return answer;
+    }
+    var w = 540.0f;
+    var h = lay_h - 120.0f;
+    if h > 560.0f { h = 560.0f; }
+    if h < 300.0f { h = 300.0f; }
+    if w > lay_w - 40.0f { w = lay_w - 40.0f; }
+    let x = (lay_w - w) * 0.5f;
+    let y = (lay_h - h) * 0.5f + 16.0f;
+    ui.modal_panel = ui.panel_count;
+    ui.begin_popup(p.title, x, y, w, h);
+    var picked = 0;
+    ui.label_colored("folder: /{p.dir}", 3);
+    if p.save {
+        p.name = ui.text_field("name", p.name);
+        ui.row(3);
+    } else {
+        ui.row(2);
+    }
+    if ui.button("Up") { p.dir = picker_parent(p.dir); }
+    if p.save {
+        if ui.button_primary("Save here") {
+            if p.name.length() > 0 { p.result = picker_join(p.dir, p.name); p.open = false; picked = 1; }
+        }
+    }
+    if ui.button("Cancel") { p.open = false; picked = 2; }
+    ui.separator();
+    let names = fs_list_dir("{root}/{p.dir}");
+    // folders first, then the files that match
+    var i = 0;
+    while i < names.length() {
+        let n = names.get(i);
+        if fs_is_dir("{root}/{picker_join(p.dir, n)}") {
+            if ui.selectable("{n}/", false) { p.dir = picker_join(p.dir, n); }
+        }
+        i = i + 1;
+    }
+    i = 0;
+    var shown = 0;
+    while i < names.length() {
+        let n = names.get(i);
+        if !fs_is_dir("{root}/{picker_join(p.dir, n)}") && picker_matches(p, n) {
+            shown = shown + 1;
+            if ui.selectable(n, false) {
+                if p.save {
+                    // (a click on a file takes its name, to save over it or to type another)
+                    var stem = n;
+                    let dot = str_last_index_of(n, ".");
+                    if dot > 0 { stem = n.substring(0, dot); }
+                    p.name = stem;
+                } else {
+                    p.result = picker_join(p.dir, n);
+                    p.open = false;
+                    picked = 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    if shown == 0 { ui.label_colored("no matching files in this folder", 3); }
+    ui.end_panel();
+    return picked;
+}

@@ -1,0 +1,56 @@
+// Buttons with a picture instead of a word (see IconArt.hotc for the pictures). The pictures are made as textures in the ink colour of the look in use, and made again when the look changes.
+
+// The textures of all the pictures, in the order of `icon_names`, in `ink` (0xAARRGGBB).
+fn icons_make(ink: Int) -> Vec<Texture> {
+    var out = Vec<Texture> { data: [], len: 0 };
+    let names = icon_names();
+    var i = 0;
+    while i < names.length() {
+        let art = icon_art(names.get(i));
+        var px = Vec<Int> { data: [], len: 0 };
+        var k = 0;
+        while k < 100 {
+            if art.substring(k, k + 1) == "#" { px.push(ink); } else { px.push(0); }
+            k = k + 1;
+        }
+        out.push(modeler_make_tex(10, 10, &px));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn icon_find(name: String) -> Int {
+    let names = icon_names();
+    var i = 0;
+    while i < names.length() {
+        if names.get(i) == name { return i; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Icon buttons are small and fixed in size, laid out by hand: `icon_row` makes room for a row of them, and `icon_at` draws the one in place `slot` of it (0, 1, 2 ...). The
+// widgets of the toolkit's own `row` are not used, as a row that is not filled up leaves what follows on top of it.
+fn icon_row(ui: &mut Ui) {
+    ui.next_rect(28.0f);
+}
+
+// A button that is a picture, 28 wide and 26 tall, in place `slot` of the row made by `icon_row`: it looks like the others, the picture drawn twice as big in the middle, and says
+// `tip` when the mouse rests on it. `on` shows it pressed in (a mode that is on, like play while playing).
+fn icon_at(ui: &mut Ui, slot: Int, tex: &Texture, tip: String, on: Bool) -> Bool {
+    let x = ui.rx + (slot as Float) * 31.0f;
+    let y = ui.ry;
+    let id = ui.next_id;
+    ui.next_id = ui.next_id + 1;
+    let state = ui.interact(id, x, y, 28.0f, 26.0f);
+    var fill = 0;
+    var lift = 0.0f;
+    var shadow = 3.0f;
+    if on { fill = 4; }
+    if state == 1 { lift = -1.0f; shadow = 5.0f; fill = 4; }
+    if state == 2 { lift = 2.0f; shadow = 0.0f; fill = 3; }
+    ui.paper_box(x + lift, y + lift, 28.0f, 26.0f, ui.radius, fill, 2, shadow);
+    ui.push_image(tex.id, x + lift + 4.0f, y + lift + 3.0f, 20.0f, 20.0f);
+    ui.tooltip(tip);
+    return state == 3;
+}

@@ -1,0 +1,73 @@
+// {{NAME}}: a game made with Marshmallow. This is the whole starting game: it reads the level in assets/level1.json (made in the editor) and shows it.
+// Esc quits. Put the rules of the game here and in files beside this one; the pictures, models, sounds and numbers it uses go in assets/.
+use engine;
+use scene;
+use model;
+use json;
+use fs;
+use crash;
+
+// The entities of the level (a wall, a model, ... as the editor wrote them), or none when the file cannot be read.
+fn load_level() -> Vec<SceneEntity> {
+    match scene_load("assets/level1.json") {
+        Ok { value: level } => { return level.entities; }
+        Err { error: problem } => {
+            print("assets/level1.json: {problem}");
+            return Vec<SceneEntity> { data: [], len: 0 };
+        }
+    }
+}
+
+fn game_main() {
+    var eng = Engine::start("{{NAME}}", 1280, 720);
+    let level = load_level();
+    // the models the level stands, loaded once
+    var models = Vec<Model> { data: [], len: 0 };
+    var i = 0;
+    while i < level.length() {
+        if level.get(i).prefab == "model" { models.push(model_load(scene_str(&level.get(i), "model", ""))); } else { models.push(model_empty()); }
+        i = i + 1;
+    }
+    var turn = 0.7f;
+    while eng.begin_frame() {
+        if eng.key_down(256) { eng.quit(); }
+        turn = turn + eng.dt * 0.15f;
+        let cam = Camera3::orbit(0.0f, 1.0f, 0.0f, turn, 0.5f, 12.0f);
+        eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
+        var e = 0;
+        while e < level.length() {
+            let ent = level.get(e);
+            if ent.prefab == "wall" {
+                eng.draw_box(scene_num(&ent, "x", 0.0f), scene_num(&ent, "y", 0.0f), scene_num(&ent, "z", 0.0f),
+                    scene_num(&ent, "half_x", 0.5f), scene_num(&ent, "half_y", 0.5f), scene_num(&ent, "half_z", 0.5f), 0.5f, 0.42f, 0.7f);
+            }
+            if ent.prefab == "model" && models.get(e).ok {
+                eng.draw_model(&models.get(e), scene_num(&ent, "x", 0.0f), scene_num(&ent, "y", 0.0f), scene_num(&ent, "z", 0.0f),
+                    scene_num(&ent, "height", 1.5f), scene_num(&ent, "yaw", 0.0f) * 0.017453292f, 1.0f, 1.0f, 1.0f);
+            }
+            e = e + 1;
+        }
+        eng.end_3d();
+        eng.text("{{NAME}}   Esc quits", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.end_frame();
+    }
+    eng.stop();
+}
+
+// What the player runs: the game, and if it stops with an error a `crash.log` beside it says why. (Started by the Windows program made with `packageExe`, it starts the game
+// again in its own folder first.)
+fn main() {
+    if relaunch_requested() {
+        let code = relaunch_in_app_dir("hc", "-XX:-DontCompileHugeMethods");
+        if code != 0 { crash_dialog("{{NAME}}", "{{NAME}} stopped with an error. There is a file called crash.log in its folder."); }
+        crash_exit(code);
+    }
+    let info = build_info();
+    try {
+        game_main();
+    } catch (e: CrashError) {
+        crash_report("{{NAME}}", &info, e, "crash.log");
+        crash_exit(1);
+    }
+    crash_exit(0);
+}

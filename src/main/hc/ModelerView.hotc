@@ -1,0 +1,1968 @@
+// The modeler's window and its editable file. See Modeler.hotc for the mesh itself.
+//
+// `<base>.mesh.json` keeps everything the editor needs to open a model again (the glTF beside it is for the engine).
+
+// ---- the editable file ----
+
+fn em_json_floats(v: &Vec<Float>) -> Json {
+    let a = json_array();
+    var i = 0;
+    while i < v.length() { json_push(&a, json_num(v.get(i) as Double)); i = i + 1; }
+    return a;
+}
+
+fn em_json_ints(v: &Vec<Int>) -> Json {
+    let a = json_array();
+    var i = 0;
+    while i < v.length() { json_push(&a, json_num(v.get(i) as Double)); i = i + 1; }
+    return a;
+}
+
+fn em_jf(arr: &Json, i: Int) -> Float {
+    match json_at(arr, i) {
+        Some { value: v } => { return json_as_double(&v, 0.0) as Float; }
+        None => { return 0.0f; }
+    }
+}
+
+fn em_ji(arr: &Json, i: Int) -> Int {
+    match json_at(arr, i) {
+        Some { value: v } => { return json_as_double(&v, 0.0) as Int; }
+        None => { return 0; }
+    }
+}
+
+// Saves the model: `<base>.mesh.json` (to edit) and `<base>.gltf`, `.bin`, `.png` (for the engine). The empty string when it worked.
+fn em_save_all(m: &EditMesh, base: String) -> String {
+    let doc = json_object();
+    json_set(&doc, "w", json_num(m.tex_w as Double));
+    json_set(&doc, "h", json_num(m.tex_h as Double));
+    let gs = json_array();
+    var g = 0;
+    while g < m.groups.length() {
+        let o = json_object();
+        json_set(&o, "name", json_str(m.groups.get(g).name));
+        json_set(&o, "parent", json_num(m.groups.get(g).parent as Double));
+        json_set(&o, "px", json_num(m.groups.get(g).px as Double));
+        json_set(&o, "py", json_num(m.groups.get(g).py as Double));
+        json_set(&o, "pz", json_num(m.groups.get(g).pz as Double));
+        json_push(&gs, o);
+        g = g + 1;
+    }
+    json_set(&doc, "groups", gs);
+    json_set(&doc, "pos", em_json_floats(&m.pos));
+    json_set(&doc, "faces", em_json_ints(&m.faces));
+    json_set(&doc, "uvs", em_json_floats(&m.uvs));
+    json_set(&doc, "group_of", em_json_ints(&m.group_of));
+    json_set(&doc, "pixels", em_json_ints(&m.pixels));
+    let anims = json_array();
+    var an = 0;
+    while an < m.anims.length() {
+        let ao = json_object();
+        json_set(&ao, "name", json_str(m.anims.get(an).name));
+        json_set(&ao, "length", json_num(m.anims.get(an).length as Double));
+        json_set(&ao, "loop", json_bool(m.anims.get(an).looping));
+        let keys = json_array();
+        var k = 0;
+        while k < m.anims.get(an).keys.length() {
+            let key = m.anims.get(an).keys.get(k);
+            let row = json_array();
+            json_push(&row, json_num(key.group as Double));
+            json_push(&row, json_num(key.time as Double));
+            json_push(&row, json_num(key.px as Double)); json_push(&row, json_num(key.py as Double)); json_push(&row, json_num(key.pz as Double));
+            json_push(&row, json_num(key.rx as Double)); json_push(&row, json_num(key.ry as Double)); json_push(&row, json_num(key.rz as Double));
+            json_push(&row, json_num(key.sx as Double)); json_push(&row, json_num(key.sy as Double)); json_push(&row, json_num(key.sz as Double));
+            json_push(&row, json_num(key.ease as Double));
+            json_push(&keys, row);
+            k = k + 1;
+        }
+        json_set(&ao, "keys", keys);
+        json_push(&anims, ao);
+        an = an + 1;
+    }
+    json_set(&doc, "anims", anims);
+    match fs_write_file("{base}.mesh.json", json_to_string(&doc)) {
+        Ok { value: done } => {}
+        Err { error: e } => { return "could not write {base}.mesh.json: {e}"; }
+    }
+    return em_save_gltf(m, base);
+}
+
+// Reads `<base>.mesh.json`; the empty string when it worked.
+fn em_load(base: String, out: &mut EditMesh) -> String {
+    match fs_read_file("{base}.mesh.json") {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    var m = em_new(json_as_int(&json_get_or_null(&doc, "w"), 32), json_as_int(&json_get_or_null(&doc, "h"), 32));
+                    let gs = json_get_or_null(&doc, "groups");
+                    var g = 0;
+                    while g < json_len(&gs) {
+                        match json_at(&gs, g) {
+                            Some { value: o } => {
+                                m.groups.push(MGroup {
+                                    name: json_as_string(&json_get_or_null(&o, "name"), "group"),
+                                    parent: json_as_int(&json_get_or_null(&o, "parent"), -1),
+                                    px: json_as_double(&json_get_or_null(&o, "px"), 0.0) as Float,
+                                    py: json_as_double(&json_get_or_null(&o, "py"), 0.0) as Float,
+                                    pz: json_as_double(&json_get_or_null(&o, "pz"), 0.0) as Float,
+                                });
+                            }
+                            None => {}
+                        }
+                        g = g + 1;
+                    }
+                    let pos = json_get_or_null(&doc, "pos");
+                    var i = 0;
+                    while i < json_len(&pos) { m.pos.push(em_jf(&pos, i)); i = i + 1; }
+                    let faces = json_get_or_null(&doc, "faces");
+                    i = 0;
+                    while i < json_len(&faces) { m.faces.push(em_ji(&faces, i)); i = i + 1; }
+                    let uvs = json_get_or_null(&doc, "uvs");
+                    i = 0;
+                    while i < json_len(&uvs) { m.uvs.push(em_jf(&uvs, i)); i = i + 1; }
+                    let gof = json_get_or_null(&doc, "group_of");
+                    i = 0;
+                    while i < json_len(&gof) { m.group_of.push(em_ji(&gof, i)); i = i + 1; }
+                    let px = json_get_or_null(&doc, "pixels");
+                    if json_len(&px) == m.tex_w * m.tex_h {
+                        i = 0;
+                        while i < json_len(&px) { m.pixels.set(i, em_ji(&px, i)); i = i + 1; }
+                    }
+                    let anims = json_get_or_null(&doc, "anims");
+                    var an = 0;
+                    while an < json_len(&anims) {
+                        match json_at(&anims, an) {
+                            Some { value: ao } => {
+                                var anim = em_anim_new(json_as_string(&json_get_or_null(&ao, "name"), "animation"));
+                                anim.length = json_as_double(&json_get_or_null(&ao, "length"), 1.0) as Float;
+                                anim.looping = json_as_bool(&json_get_or_null(&ao, "loop"), true);
+                                let keys = json_get_or_null(&ao, "keys");
+                                var k = 0;
+                                while k < json_len(&keys) {
+                                    match json_at(&keys, k) {
+                                        Some { value: row } => {
+                                            anim.keys.push(MKey { group: em_ji(&row, 0), time: em_jf(&row, 1), px: em_jf(&row, 2), py: em_jf(&row, 3), pz: em_jf(&row, 4),
+                                                rx: em_jf(&row, 5), ry: em_jf(&row, 6), rz: em_jf(&row, 7), sx: em_jf(&row, 8), sy: em_jf(&row, 9), sz: em_jf(&row, 10), ease: em_ji(&row, 11) });
+                                        }
+                                        None => {}
+                                    }
+                                    k = k + 1;
+                                }
+                                m.anims.push(anim);
+                            }
+                            None => {}
+                        }
+                        an = an + 1;
+                    }
+                    if m.faces.length() != m.group_of.length() * 4 || m.uvs.length() != m.group_of.length() * 8 { return "{base}.mesh.json: the faces do not add up"; }
+                    out.pos = m.pos; out.faces = m.faces; out.uvs = m.uvs; out.group_of = m.group_of; out.groups = m.groups;
+                    out.tex_w = m.tex_w; out.tex_h = m.tex_h; out.pixels = m.pixels; out.anims = m.anims;
+                    return "";
+                }
+                Err { error: e } => { return "{base}.mesh.json: {e}"; }
+            }
+        }
+        Err { error: e } => { return "cannot read {base}.mesh.json: {e}"; }
+    }
+}
+
+// ---- editing ----
+
+// Moves every corner of the faces in group `g` by (dx, dy, dz).
+fn em_move_group(m: &mut EditMesh, g: Int, dx: Float, dy: Float, dz: Float) {
+    var done = Vec<Bool> { data: [], len: 0 };
+    var i = 0;
+    while i < em_vertex_count(m) { done.push(false); i = i + 1; }
+    var f = 0;
+    while f < em_face_count(m) {
+        if m.group_of.get(f) == g {
+            var k = 0;
+            while k < 4 {
+                let v = m.faces.get(4 * f + k);
+                if v >= 0 && !done.get(v) {
+                    m.pos.set(3 * v, m.pos.get(3 * v) + dx);
+                    m.pos.set(3 * v + 1, m.pos.get(3 * v + 1) + dy);
+                    m.pos.set(3 * v + 2, m.pos.get(3 * v + 2) + dz);
+                    done.set(v, true);
+                }
+                k = k + 1;
+            }
+        }
+        f = f + 1;
+    }
+}
+
+// Takes group `g` out with its faces; its children go to its parent.
+fn em_delete_group(m: &mut EditMesh, g: Int) {
+    var faces = Vec<Int> { data: [], len: 0 };
+    var uvs = Vec<Float> { data: [], len: 0 };
+    var gof = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < em_face_count(m) {
+        let own = m.group_of.get(f);
+        if own != g {
+            var k = 0;
+            while k < 4 { faces.push(m.faces.get(4 * f + k)); k = k + 1; }
+            k = 0;
+            while k < 8 { uvs.push(m.uvs.get(8 * f + k)); k = k + 1; }
+            if own > g { gof.push(own - 1); } else { gof.push(own); }
+        }
+        f = f + 1;
+    }
+    m.faces = faces;
+    m.uvs = uvs;
+    m.group_of = gof;
+    em_anim_drop_group(m, g);
+    let up = m.groups.get(g).parent;
+    var groups = Vec<MGroup> { data: [], len: 0 };
+    var h = 0;
+    while h < m.groups.length() {
+        if h != g {
+            var gr = m.groups.get(h);
+            if gr.parent == g { gr.parent = up; }
+            if gr.parent > g { gr.parent = gr.parent - 1; }
+            groups.push(gr);
+        }
+        h = h + 1;
+    }
+    m.groups = groups;
+}
+
+// Whether group `at` has `ancestor` above it.
+fn em_has_ancestor(m: &EditMesh, at: Int, ancestor: Int) -> Bool {
+    var p = m.groups.get(at).parent;
+    var steps = 0;
+    while p >= 0 && steps < 64 {
+        if p == ancestor { return true; }
+        p = m.groups.get(p).parent;
+        steps = steps + 1;
+    }
+    return false;
+}
+
+fn em_depth(m: &EditMesh, at: Int) -> Int {
+    var d = 0;
+    var p = m.groups.get(at).parent;
+    while p >= 0 && d < 64 { d = d + 1; p = m.groups.get(p).parent; }
+    return d;
+}
+
+// ---- the window ----
+
+// What the window gives the modeler each frame.
+struct MIn {
+    x: Float,
+    y: Float,
+    down: Bool,
+    pressed: Bool,
+    right: Bool,
+    middle: Bool,
+    dx: Float,
+    dy: Float,
+    wheel: Float,
+    shift: Bool,
+    save: Bool,
+    undo: Bool,
+    redo: Bool,
+    delete: Bool,
+    copy: Bool,
+    paste: Bool,
+    // the seconds since the last frame
+    dt: Float,
+    // keys: Space plays and stops, 1 2 3 the modes, F frames the model, Home puts the camera back, Ctrl+N a new model, Ctrl+O opens one
+    key_space: Bool,
+    key_1: Bool,
+    key_2: Bool,
+    key_3: Bool,
+    key_f: Bool,
+    key_home: Bool,
+    new_model: Bool,
+    open_model: Bool,
+}
+
+struct ModelerState {
+    m: EditMesh,
+    path: String,
+    cam: Cam3,
+    // one mesh for each group that has faces (`mesh_of` says which, -1 for none), and the picture
+    meshes: Vec<Mesh>,
+    mesh_of: Vec<Int>,
+    tex: Texture,
+    stale: Bool,
+    sel: Int,
+    dirty: Bool,
+    status: String,
+    // what a click picks: 0 a group, 1 a vertex, 2 a face; the selected vertices and faces
+    mode: Int,
+    sel_v: Vec<Int>,
+    sel_f: Vec<Int>,
+    // the arrow being dragged (0 x, 1 y, 2 z, -1 none) and the one under the mouse
+    drag_axis: Int,
+    hot_axis: Int,
+    undo: Vec<EditMesh>,
+    redo: Vec<EditMesh>,
+    field_busy: Bool,
+    // the selected faces drawn over the model
+    overlay: Mesh,
+    // the models in the folder of the file (names without `.mesh.json`)
+    files: Vec<String>,
+    files_stale: Bool,
+    // the models made elsewhere in that folder (glb, gltf, obj: with their endings) that can be brought in
+    imports: Vec<String>,
+    // the pictures of the buttons (in the order of `icon_names`) and which look they were made for
+    icons: Vec<Texture>,
+    icons_dark: Bool,
+    icons_made: Bool,
+    // the outliner: the names of the groups that are hidden (not drawn or picked), the group being dragged to a new parent (-1 for none)
+    hidden: Vec<String>,
+    o_drag: Int,
+    // work that would lose unsaved changes waits for an answer (`pending`: 1 a new model, 2 open, 3 import, 4 back to the scene, 5 close the program), `go` is the work to do now,
+    // `exit` asks the window to close
+    pending: Int,
+    go: Int,
+    want_close: Bool,
+    exit: Bool,
+    // the project folder, the look, and a request to change the look (made in the View menu, done by the window)
+    root: String,
+    dark: Bool,
+    dark_toggle: Bool,
+    soft: Bool,
+    soft_toggle: Bool,
+    // the mode tab clicked in the title bar this frame (-1 for none), and a drag along the keyframe rows
+    tab_click: Int,
+    scrub: Bool,
+    // a key being dragged along its row (its group, -1 for none, and the time it is at now), and the poses copied (keys: only their group and numbers count)
+    drag_key: Int,
+    drag_key_time: Float,
+    clip: Vec<MKey>,
+    // painting: the tool (0 pencil, 1 eraser, 2 fill, 3 picker), the brush size, the colour, the palette; the pictures made from the pixels (`tex` is what the model
+    // is drawn with, `sheet_tex` what the panel shows, with the places of the faces marked); the density the faces are laid out at; where the sheet is in the window;
+    // a stroke being drawn (0 none, 1 on the sheet, 2 on the model) and where its last dot was
+    tool: Int,
+    brush: Int,
+    colour: Int,
+    palette: Vec<Int>,
+    tex_owned: Bool,
+    tex_stale: Bool,
+    sheet_tex: Texture,
+    pal_tex: Texture,
+    swatch_tex: Texture,
+    swatch_for: Int,
+    show_layout: Bool,
+    density: Float,
+    sheet_x: Float,
+    sheet_y: Float,
+    sheet_w: Float,
+    sheet_h: Float,
+    stroke: Int,
+    last_tx: Int,
+    last_ty: Int,
+    // animating: the panel is open, which animation, the time shown (seconds), playing, a pose field being dragged
+    anim_open: Bool,
+    cur_anim: Int,
+    time: Float,
+    playing: Bool,
+    pose_busy: Bool,
+}
+
+// A texture of the pixels (0xAARRGGBB), crisp.
+fn modeler_make_tex(w: Int, h: Int, pixels: &Vec<Int>) -> Texture {
+    var px = [0; w * h];
+    var p = 0;
+    while p < w * h && p < pixels.length() { px[p] = pixels.get(p); p = p + 1; }
+    let t = Texture::from_pixels(&ImagePixels { width: w, height: h, pixels: px });
+    t.set_nearest();
+    return t;
+}
+
+fn modeler_new(path: String) -> ModelerState {
+    var m = em_new(32, 32);
+    em_add_group(&mut m, "root", -1, 0.0f, 0.0f, 0.0f);
+    em_add_box(&mut m, 0, 0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f);
+    em_place_new(&mut m, 0, 16.0f);
+    let palette = em_palette();
+    return ModelerState {
+        m: m, path: path, cam: Cam3 { tx: 0.0f, ty: 0.8f, tz: 0.0f, yaw: 0.9f, pitch: 0.45f, dist: 5.0f },
+        meshes: Vec<Mesh> { data: [], len: 0 }, mesh_of: Vec<Int> { data: [], len: 0 }, tex: Texture::white(), stale: true, sel: 0, dirty: false, status: "",
+        mode: 0, sel_v: Vec<Int> { data: [], len: 0 }, sel_f: Vec<Int> { data: [], len: 0 }, drag_axis: -1, hot_axis: -1,
+        undo: Vec<EditMesh> { data: [], len: 0 }, redo: Vec<EditMesh> { data: [], len: 0 }, field_busy: false,
+        overlay: Mesh::from_indexed_lit([0.0f; 24], [0; 3]), files: Vec<String> { data: [], len: 0 }, files_stale: true, imports: Vec<String> { data: [], len: 0 }, hidden: Vec<String> { data: [], len: 0 }, o_drag: -1, pending: 0, go: 0, want_close: false, exit: false, icons: Vec<Texture> { data: [], len: 0 }, icons_dark: false, icons_made: false, root: "", dark: false, dark_toggle: false, soft: false, soft_toggle: false, tab_click: -1, scrub: false, drag_key: -1, drag_key_time: 0.0f, clip: Vec<MKey> { data: [], len: 0 },
+        tool: 0, brush: 1, colour: palette.get(8), palette: palette, tex_owned: false, tex_stale: true, sheet_tex: Texture::white(), pal_tex: modeler_make_tex(8, 4, &palette),
+        swatch_tex: Texture::white(), swatch_for: 0, show_layout: true, density: 16.0f, sheet_x: 0.0f, sheet_y: 0.0f, sheet_w: 0.0f, sheet_h: 0.0f, stroke: 0, last_tx: -1, last_ty: -1,
+        anim_open: false, cur_anim: 0, time: 0.0f, playing: false, pose_busy: false,
+    };
+}
+
+fn modeler_clear_selection(ms: &mut ModelerState) {
+    ms.sel_v = Vec<Int> { data: [], len: 0 };
+    ms.sel_f = Vec<Int> { data: [], len: 0 };
+}
+
+// Keeps the state before an edit, so Ctrl+Z can come back to it.
+fn modeler_push_undo(ms: &mut ModelerState) {
+    ms.undo.push(em_clone(&ms.m));
+    if ms.undo.length() > 60 {
+        var keep = Vec<EditMesh> { data: [], len: 0 };
+        var i = 1;
+        while i < ms.undo.length() { keep.push(ms.undo.get(i)); i = i + 1; }
+        ms.undo = keep;
+    }
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+}
+
+fn modeler_undo(ms: &mut ModelerState) {
+    if ms.undo.length() == 0 { ms.status = "nothing to undo"; return; }
+    ms.redo.push(em_clone(&ms.m));
+    let last = ms.undo.get(ms.undo.length() - 1);
+    ms.undo.pop();
+    em_restore(&mut ms.m, &last);
+    modeler_after_restore(ms);
+}
+
+fn modeler_redo(ms: &mut ModelerState) {
+    if ms.redo.length() == 0 { ms.status = "nothing to redo"; return; }
+    ms.undo.push(em_clone(&ms.m));
+    let last = ms.redo.get(ms.redo.length() - 1);
+    ms.redo.pop();
+    em_restore(&mut ms.m, &last);
+    modeler_after_restore(ms);
+}
+
+fn modeler_after_restore(ms: &mut ModelerState) {
+    modeler_clear_selection(ms);
+    if ms.sel >= ms.m.groups.length() { ms.sel = ms.m.groups.length() - 1; }
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+// The vertices the selection means to move: the selected ones, or those of the selected faces.
+fn modeler_moving(ms: &ModelerState) -> Vec<Int> {
+    if ms.anim_open { return Vec<Int> { data: [], len: 0 }; }
+    if ms.mode == 1 { return em_copy_i(&ms.sel_v); }
+    if ms.mode == 2 { return em_vertices_of_faces(&ms.m, &ms.sel_f); }
+    return Vec<Int> { data: [], len: 0 };
+}
+
+fn modeler_move_selection(ms: &mut ModelerState, dx: Float, dy: Float, dz: Float) {
+    let verts = modeler_moving(ms);
+    var i = 0;
+    while i < verts.length() {
+        let v = verts.get(i);
+        ms.m.pos.set(3 * v, ms.m.pos.get(3 * v) + dx);
+        ms.m.pos.set(3 * v + 1, ms.m.pos.get(3 * v + 1) + dy);
+        ms.m.pos.set(3 * v + 2, ms.m.pos.get(3 * v + 2) + dz);
+        i = i + 1;
+    }
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+// The last part of a path ("../a/b/name" is "name").
+fn str_base_name(path: String) -> String {
+    let cut = str_last_index_of(path, "/");
+    if cut < 0 { return path; }
+    return path.substring(cut + 1, path.length());
+}
+
+fn modeler_dir_of(path: String) -> String {
+    let cut = str_last_index_of(path, "/");
+    if cut < 0 { return "."; }
+    return path.substring(0, cut);
+}
+
+fn modeler_refresh_files(ms: &mut ModelerState) {
+    ms.files = Vec<String> { data: [], len: 0 };
+    ms.imports = Vec<String> { data: [], len: 0 };
+    let names = fs_list_dir(modeler_dir_of(ms.path));
+    var i = 0;
+    while i < names.length() {
+        let n = names.get(i);
+        if str_ends_with(n, ".mesh.json") { ms.files.push(n.substring(0, n.length() - 10)); }
+        if str_ends_with(n, ".glb") || str_ends_with(n, ".gltf") || str_ends_with(n, ".obj") { ms.imports.push(n); }
+        i = i + 1;
+    }
+    ms.files_stale = false;
+}
+
+// Opens `<dir>/<name>.mesh.json`.
+fn modeler_open(ms: &mut ModelerState, name: String) {
+    let base = "{modeler_dir_of(ms.path)}/{name}";
+    let problem = em_load(base, &mut ms.m);
+    if problem != "" { ms.status = problem; return; }
+    ms.path = base;
+    ms.cur_anim = 0;
+    ms.time = 0.0f;
+    ms.playing = false;
+    ms.sel = 0;
+    ms.dirty = false;
+    ms.undo = Vec<EditMesh> { data: [], len: 0 };
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.status = "opened {name}";
+}
+
+// Brings in the model file `name` (glb, gltf or obj) of the folder as a model to edit. Saving writes `<name>_edit.*`, so the original is not touched.
+fn modeler_import(ms: &mut ModelerState, name: String) {
+    let dir = modeler_dir_of(ms.path);
+    var em = em_new(32, 32);
+    let problem = em_import("{dir}/{name}", ms.density, &mut em);
+    if problem != "" { ms.status = problem; return; }
+    var stem = name;
+    let dot = str_last_index_of(name, ".");
+    if dot > 0 { stem = name.substring(0, dot); }
+    ms.m = em;
+    ms.path = "{dir}/{stem}_edit";
+    ms.cur_anim = 0;
+    ms.time = 0.0f;
+    ms.playing = false;
+    ms.sel = 0;
+    ms.dirty = true;
+    ms.undo = Vec<EditMesh> { data: [], len: 0 };
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.status = "imported {name}: {ms.m.groups.length()} groups, {em_face_count(&ms.m)} faces, {ms.m.anims.length()} animations; Save writes {stem}_edit";
+}
+
+// A fresh model: one group with a box.
+fn modeler_fresh(ms: &mut ModelerState) {
+    var m = em_new(32, 32);
+    em_add_group(&mut m, "root", -1, 0.0f, 0.0f, 0.0f);
+    em_add_box(&mut m, 0, 0.0f, 0.5f, 0.0f, 0.5f, 0.5f, 0.5f);
+    em_place_new(&mut m, 0, ms.density);
+    ms.m = m;
+    ms.path = "{modeler_dir_of(ms.path)}/new_model";
+    ms.cur_anim = 0;
+    ms.time = 0.0f;
+    ms.playing = false;
+    ms.sel = 0;
+    ms.dirty = false;
+    ms.undo = Vec<EditMesh> { data: [], len: 0 };
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.status = "a new model";
+}
+
+// Makes the meshes and the picture again from the model.
+fn modeler_rebuild(ms: &mut ModelerState) {
+    ms.meshes = Vec<Mesh> { data: [], len: 0 };
+    ms.mesh_of = Vec<Int> { data: [], len: 0 };
+    var g = 0;
+    while g < ms.m.groups.length() {
+        var corners = 0;
+        var tris = 0;
+        var f = 0;
+        while f < em_face_count(&ms.m) {
+            if ms.m.group_of.get(f) == g {
+                let c = if_face_corners(&ms.m, f);
+                corners = corners + c;
+                tris = tris + c - 2;
+            }
+            f = f + 1;
+        }
+        if corners == 0 {
+            ms.mesh_of.push(-1);
+        } else {
+            var verts = [0.0f; corners * 8];
+            var idx = [0; tris * 3];
+            var vi = 0;
+            var ii = 0;
+            f = 0;
+            while f < em_face_count(&ms.m) {
+                if ms.m.group_of.get(f) == g {
+                    let n = if_face_corners(&ms.m, f);
+                    let nrm = em_face_normal(&ms.m, f);
+                    let first = vi / 8;
+                    var k = 0;
+                    while k < n {
+                        let v = ms.m.faces.get(4 * f + k);
+                        verts[vi] = ms.m.pos.get(3 * v);
+                        verts[vi + 1] = ms.m.pos.get(3 * v + 1);
+                        verts[vi + 2] = ms.m.pos.get(3 * v + 2);
+                        verts[vi + 3] = nrm.x;
+                        verts[vi + 4] = nrm.y;
+                        verts[vi + 5] = nrm.z;
+                        verts[vi + 6] = ms.m.uvs.get(8 * f + 2 * k);
+                        verts[vi + 7] = ms.m.uvs.get(8 * f + 2 * k + 1);
+                        vi = vi + 8;
+                        k = k + 1;
+                    }
+                    var t = 1;
+                    while t + 1 < n {
+                        idx[ii] = first;
+                        idx[ii + 1] = first + t;
+                        idx[ii + 2] = first + t + 1;
+                        ii = ii + 3;
+                        t = t + 1;
+                    }
+                }
+                f = f + 1;
+            }
+            ms.meshes.push(Mesh::from_indexed_lit(verts, idx));
+            ms.mesh_of.push(ms.meshes.length() - 1);
+        }
+        g = g + 1;
+    }
+    modeler_rebuild_textures(ms);
+    ms.stale = false;
+}
+
+// Makes the model's picture and the panel's picture again from the pixels (the old ones are freed).
+fn modeler_rebuild_textures(ms: &mut ModelerState) {
+    if ms.tex_owned {
+        GL11V::glDeleteTextures(ms.tex.id);
+        GL11V::glDeleteTextures(ms.sheet_tex.id);
+    }
+    ms.tex = modeler_make_tex(ms.m.tex_w, ms.m.tex_h, &ms.m.pixels);
+    // the panel's picture: the same, with the edge of each face's place tinted when asked for
+    var shown = em_copy_i(&ms.m.pixels);
+    if ms.show_layout {
+        var rect = Vec<Int> { data: [], len: 0 };
+        var f = 0;
+        while f < em_face_count(&ms.m) {
+            em_face_rect(&ms.m, f, &mut rect);
+            var x = rect.get(0);
+            while x < rect.get(0) + rect.get(2) {
+                em_tint_pixel(&mut shown, ms.m.tex_w, ms.m.tex_h, x, rect.get(1));
+                em_tint_pixel(&mut shown, ms.m.tex_w, ms.m.tex_h, x, rect.get(1) + rect.get(3) - 1);
+                x = x + 1;
+            }
+            var y = rect.get(1);
+            while y < rect.get(1) + rect.get(3) {
+                em_tint_pixel(&mut shown, ms.m.tex_w, ms.m.tex_h, rect.get(0), y);
+                em_tint_pixel(&mut shown, ms.m.tex_w, ms.m.tex_h, rect.get(0) + rect.get(2) - 1, y);
+                y = y + 1;
+            }
+            f = f + 1;
+        }
+    }
+    ms.sheet_tex = modeler_make_tex(ms.m.tex_w, ms.m.tex_h, &shown);
+    ms.tex_owned = true;
+    ms.tex_stale = false;
+}
+
+// Mixes a purple into one pixel of `px` (an edge mark on the panel's picture).
+fn em_tint_pixel(px: &mut Vec<Int>, w: Int, h: Int, x: Int, y: Int) {
+    if x < 0 || y < 0 || x >= w || y >= h { return; }
+    let c = px.get(y * w + x);
+    let r = (((c >> 16) & 255) * 6 + 123 * 4) / 10;
+    let g = (((c >> 8) & 255) * 6 + 90 * 4) / 10;
+    let b = ((c & 255) * 6 + 192 * 4) / 10;
+    px.set(y * w + x, em_argb((c >> 24) & 255, r, g, b));
+}
+
+// One paint action at picture pixel (tx, ty); `first` is the start of a stroke.
+fn modeler_paint_at(ms: &mut ModelerState, tx: Int, ty: Int, first: Bool, line: Bool) {
+    if tx < 0 || ty < 0 || tx >= ms.m.tex_w || ty >= ms.m.tex_h { return; }
+    if ms.tool == 3 {
+        let picked = ms.m.pixels.get(ty * ms.m.tex_w + tx);
+        if ((picked >> 24) & 255) > 0 { ms.colour = picked; }
+        return;
+    }
+    if ms.tool == 2 {
+        if first { em_fill(&mut ms.m, tx, ty, ms.colour); ms.tex_stale = true; ms.dirty = true; }
+        return;
+    }
+    var c = ms.colour;
+    if ms.tool == 1 { c = em_argb(0, 0, 0, 0); }
+    if line && ms.last_tx >= 0 { em_paint_line(&mut ms.m, ms.last_tx, ms.last_ty, tx, ty, ms.brush, c); } else { em_paint_dot(&mut ms.m, tx, ty, ms.brush, c); }
+    ms.last_tx = tx;
+    ms.last_ty = ty;
+    ms.tex_stale = true;
+    ms.dirty = true;
+}
+
+// The middle of what the selection moves (the arrows stand there), and false when nothing is selected.
+fn modeler_centre(ms: &ModelerState, out: &mut Vec<Float>) -> Bool {
+    let verts = modeler_moving(ms);
+    if verts.length() == 0 { return false; }
+    var x = 0.0f;
+    var y = 0.0f;
+    var z = 0.0f;
+    var i = 0;
+    while i < verts.length() {
+        x = x + ms.m.pos.get(3 * verts.get(i)); y = y + ms.m.pos.get(3 * verts.get(i) + 1); z = z + ms.m.pos.get(3 * verts.get(i) + 2);
+        i = i + 1;
+    }
+    let n = verts.length() as Float;
+    out.clear();
+    out.push(x / n); out.push(y / n); out.push(z / n);
+    return true;
+}
+
+fn modeler_axis_vec(axis: Int) -> Vec3 {
+    if axis == 0 { return Vec3 { x: 1.0f, y: 0.0f, z: 0.0f }; }
+    if axis == 1 { return Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }; }
+    return Vec3 { x: 0.0f, y: 0.0f, z: 1.0f };
+}
+
+fn modeler_draw(ms: &mut ModelerState, v: &View, fb_w: Int, fb_h: Int, lit: &Shader, cube: &Mesh, white: &Texture, shadow: &mut ShadowMap) {
+    let eye = ms.cam.eye();
+    let proj = Mat4::perspective(45.0f * 3.14159265f / 180.0f, v.w / v.h, 0.1f, 200.0f);
+    let view = Mat4::look_at(&eye, &Vec3 { x: ms.cam.tx, y: ms.cam.ty, z: ms.cam.tz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
+    let vp = proj.multiply(&view);
+    let vx = v.x as Int;
+    let vy = fb_h - (v.y as Int) - (v.h as Int);
+    GL11V::glViewport(vx, vy, v.w as Int, v.h as Int);
+    GL11V::glEnable(3089);
+    GL11V::glScissor(vx, vy, v.w as Int, v.h as Int);
+    GL11V::glClearColor(0.90f, 0.87f, 0.95f, 1.0f);
+    GL11V::glClear(16640);
+    GL11V::glEnable(2929);
+    shadow.apply(lit, false);
+    lit.use_program();
+    lit.set_vec3("uLightDir", &Vec3 { x: -0.5f, y: -0.8f, z: -0.35f });
+    lit.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 0.97f, z: 0.9f });
+    lit.set_vec3("uViewPos", &eye);
+    lit.set_vec3("uAmbient", &Vec3 { x: 0.54f, y: 0.51f, z: 0.64f });
+    lit.set_int("uLightCount", 0);
+    white.bind();
+    let grid = Vec3 { x: 0.72f, y: 0.68f, z: 0.80f };
+    let axis = Vec3 { x: 0.49f, y: 0.34f, z: 0.75f };
+    var gi = -4;
+    while gi <= 4 {
+        var tint = grid;
+        if gi == 0 { tint = axis; }
+        draw_box(lit, cube, &vp, gi as Float, -0.01f, 0.0f, 0.01f, 0.005f, 4.0f, &tint);
+        draw_box(lit, cube, &vp, 0.0f, -0.01f, gi as Float, 4.0f, 0.005f, 0.01f, &tint);
+        gi = gi + 1;
+    }
+    // with the animation panel open the groups are drawn where the pose at the time puts them (each group's own space to the model's space)
+    var worlds = Vec<Mat4> { data: [], len: 0 };
+    let has_anim = ms.anim_open && ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length();
+    var wg = 0;
+    while wg < ms.m.groups.length() {
+        var pose_matrix = Mat4::identity();
+        if ms.anim_open {
+            var anim_now = em_anim_new("");
+            if has_anim { anim_now = ms.m.anims.get(ms.cur_anim); }
+            let gp = ms.m.groups.get(wg);
+            pose_matrix = em_group_world(&ms.m, &anim_now, has_anim, wg, ms.time, 0).multiply(&Mat4::translation(0.0f - gp.px, 0.0f - gp.py, 0.0f - gp.pz));
+        }
+        worlds.push(pose_matrix);
+        wg = wg + 1;
+    }
+    // the model, pushed back a little so its edges can be drawn over it
+    GL11V::glEnable(32823);
+    GL11V::glPolygonOffset(1.0f, 1.0f);
+    ms.tex.bind();
+    var g = 0;
+    while g < ms.mesh_of.length() {
+        let mi = ms.mesh_of.get(g);
+        if mi >= 0 && !modeler_is_hidden(ms, g) {
+            lit.set_mat4("uMVP", &vp.multiply(&worlds.get(g)));
+            lit.set_mat4("uModel", &worlds.get(g));
+            var tint = Vec3 { x: 1.0f, y: 1.0f, z: 1.0f };
+            if g == ms.sel { tint = Vec3 { x: 1.12f, y: 0.98f, z: 1.2f }; }
+            lit.set_vec3("uTint", &tint);
+            ms.meshes.get(mi).draw();
+        }
+        g = g + 1;
+    }
+    GL11V::glDisable(32823);
+    white.bind();
+    // the edges, in dark purple
+    GL11V::glPolygonMode(1032, 6913);
+    GL11V::glLineWidth(1.0f);
+    g = 0;
+    while g < ms.mesh_of.length() {
+        let mi = ms.mesh_of.get(g);
+        if mi >= 0 && !modeler_is_hidden(ms, g) {
+            lit.set_mat4("uMVP", &vp.multiply(&worlds.get(g)));
+            lit.set_mat4("uModel", &worlds.get(g));
+            lit.set_vec3("uTint", &Vec3 { x: 0.18f, y: 0.1f, z: 0.3f });
+            ms.meshes.get(mi).draw();
+        }
+        g = g + 1;
+    }
+    GL11V::glPolygonMode(1032, 6914);
+    // the selected faces, in orange, a hair above the surface
+    if ms.mode == 2 && ms.sel_f.length() > 0 && !ms.anim_open {
+        var vv = [0.0f; ms.sel_f.length() * 32];
+        var ii = [0; ms.sel_f.length() * 6];
+        var vi = 0;
+        var ni = 0;
+        var s = 0;
+        while s < ms.sel_f.length() {
+            let f = ms.sel_f.get(s);
+            let nrm = em_face_normal(&ms.m, f);
+            let n = em_face_corners_of(&ms.m, f);
+            let first = vi / 8;
+            var k = 0;
+            while k < 4 {
+                var kk = k;
+                if kk >= n { kk = n - 1; }
+                let vert = ms.m.faces.get(4 * f + kk);
+                vv[vi] = ms.m.pos.get(3 * vert) + nrm.x * 0.004f;
+                vv[vi + 1] = ms.m.pos.get(3 * vert + 1) + nrm.y * 0.004f;
+                vv[vi + 2] = ms.m.pos.get(3 * vert + 2) + nrm.z * 0.004f;
+                vv[vi + 3] = nrm.x;
+                vv[vi + 4] = nrm.y;
+                vv[vi + 5] = nrm.z;
+                vi = vi + 8;
+                k = k + 1;
+            }
+            ii[ni] = first; ii[ni + 1] = first + 1; ii[ni + 2] = first + 2;
+            ii[ni + 3] = first; ii[ni + 4] = first + 2; ii[ni + 5] = first + 3;
+            if n == 3 { ii[ni + 3] = first; ii[ni + 4] = first; ii[ni + 5] = first; }
+            ni = ni + 6;
+            s = s + 1;
+        }
+        ms.overlay.update_indexed_lit(vv, ii);
+        lit.set_mat4("uMVP", &vp);
+        lit.set_mat4("uModel", &Mat4::identity());
+        lit.set_vec3("uTint", &Vec3 { x: 1.0f, y: 0.62f, z: 0.2f });
+        ms.overlay.draw();
+    }
+    // the vertices (in vertex mode), small blocks: orange when selected
+    let dot = ms.cam.dist * 0.012f;
+    if ms.mode == 1 {
+        var used = Vec<Bool> { data: [], len: 0 };
+        var u = 0;
+        while u < em_vertex_count(&ms.m) { used.push(false); u = u + 1; }
+        var f = 0;
+        while f < em_face_count(&ms.m) {
+            var k = 0;
+            while k < em_face_corners_of(&ms.m, f) { used.set(ms.m.faces.get(4 * f + k), true); k = k + 1; }
+            f = f + 1;
+        }
+        u = 0;
+        while u < em_vertex_count(&ms.m) {
+            if used.get(u) && !ms.sel_v.contains(u) {
+                draw_box(lit, cube, &vp, ms.m.pos.get(3 * u), ms.m.pos.get(3 * u + 1), ms.m.pos.get(3 * u + 2), dot, dot, dot, &Vec3 { x: 0.35f, y: 0.22f, z: 0.55f });
+            }
+            u = u + 1;
+        }
+    }
+    GL11V::glDisable(2929);
+    if ms.mode == 1 {
+        var s = 0;
+        while s < ms.sel_v.length() {
+            let u = ms.sel_v.get(s);
+            draw_box(lit, cube, &vp, ms.m.pos.get(3 * u), ms.m.pos.get(3 * u + 1), ms.m.pos.get(3 * u + 2), dot * 1.3f, dot * 1.3f, dot * 1.3f, &Vec3 { x: 1.0f, y: 0.62f, z: 0.2f });
+            s = s + 1;
+        }
+    }
+    // the arrows to move the selection along
+    var c = Vec<Float> { data: [], len: 0 };
+    if modeler_centre(ms, &mut c) {
+        let len = ms.cam.dist * 0.18f;
+        let t = ms.cam.dist * 0.006f;
+        var a = 0;
+        while a < 3 {
+            var tint = Vec3 { x: 0.95f, y: 0.35f, z: 0.3f };
+            if a == 1 { tint = Vec3 { x: 0.4f, y: 0.85f, z: 0.45f }; }
+            if a == 2 { tint = Vec3 { x: 0.35f, y: 0.55f, z: 1.0f }; }
+            if a == ms.hot_axis || a == ms.drag_axis { tint = Vec3 { x: 1.0f, y: 0.95f, z: 0.5f }; }
+            let av = modeler_axis_vec(a);
+            let hx = t + av.x * (len * 0.5f - t);
+            let hy = t + av.y * (len * 0.5f - t);
+            let hz = t + av.z * (len * 0.5f - t);
+            draw_box(lit, cube, &vp, c.get(0) + av.x * len * 0.5f, c.get(1) + av.y * len * 0.5f, c.get(2) + av.z * len * 0.5f, hx, hy, hz, &tint);
+            draw_box(lit, cube, &vp, c.get(0) + av.x * len, c.get(1) + av.y * len, c.get(2) + av.z * len, t * 2.5f, t * 2.5f, t * 2.5f, &tint);
+            a = a + 1;
+        }
+    }
+    // the selected group's pivot, a small orange block
+    if ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+        let pg = ms.m.groups.get(ms.sel);
+        if ms.anim_open {
+            // (the pivot of the posed group: the middle of its own space moved to where the pose puts it)
+            let wm = worlds.get(ms.sel).multiply(&Mat4::translation(pg.px, pg.py, pg.pz));
+            draw_box(lit, cube, &vp, wm.m03, wm.m13, wm.m23, 0.05f, 0.05f, 0.05f, &Vec3 { x: 1.0f, y: 0.55f, z: 0.2f });
+        } else {
+            draw_box(lit, cube, &vp, pg.px, pg.py, pg.pz, 0.05f, 0.05f, 0.05f, &Vec3 { x: 1.0f, y: 0.55f, z: 0.2f });
+        }
+    }
+    GL11V::glEnable(2929);
+    // the three axes in the corner, turning with the camera (x red, y green, z blue)
+    let gsize = 90;
+    let gx = vx + 10;
+    let gy = vy + 40;
+    GL11V::glViewport(gx, gy, gsize, gsize);
+    GL11V::glScissor(gx, gy, gsize, gsize);
+    GL11V::glClear(256);
+    let gcam = Cam3 { tx: 0.0f, ty: 0.0f, tz: 0.0f, yaw: ms.cam.yaw, pitch: ms.cam.pitch, dist: 3.4f };
+    let geye = gcam.eye();
+    let gproj = Mat4::perspective(40.0f * 3.14159265f / 180.0f, 1.0f, 0.1f, 20.0f);
+    let gview = Mat4::look_at(&geye, &Vec3 { x: 0.0f, y: 0.0f, z: 0.0f }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
+    let gvp = gproj.multiply(&gview);
+    white.bind();
+    lit.use_program();
+    draw_box(lit, cube, &gvp, 0.5f, 0.0f, 0.0f, 0.5f, 0.035f, 0.035f, &Vec3 { x: 0.95f, y: 0.35f, z: 0.3f });
+    draw_box(lit, cube, &gvp, 1.05f, 0.0f, 0.0f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.95f, y: 0.35f, z: 0.3f });
+    draw_box(lit, cube, &gvp, 0.0f, 0.5f, 0.0f, 0.035f, 0.5f, 0.035f, &Vec3 { x: 0.4f, y: 0.8f, z: 0.45f });
+    draw_box(lit, cube, &gvp, 0.0f, 1.05f, 0.0f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.4f, y: 0.8f, z: 0.45f });
+    draw_box(lit, cube, &gvp, 0.0f, 0.0f, 0.5f, 0.035f, 0.035f, 0.5f, &Vec3 { x: 0.35f, y: 0.55f, z: 1.0f });
+    draw_box(lit, cube, &gvp, 0.0f, 0.0f, 1.05f, 0.1f, 0.1f, 0.1f, &Vec3 { x: 0.35f, y: 0.55f, z: 1.0f });
+    GL11V::glViewport(vx, vy, v.w as Int, v.h as Int);
+    GL11V::glScissor(vx, vy, v.w as Int, v.h as Int);
+    GL11V::glDisable(3089);
+    GL11V::glViewport(0, 0, fb_w, fb_h);
+}
+
+// Where a new shape goes: on the selected group's pivot.
+fn modeler_spot(ms: &ModelerState) -> Vec3 {
+    if ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+        let g = ms.m.groups.get(ms.sel);
+        return Vec3 { x: g.px, y: g.py + 0.25f, z: g.pz };
+    }
+    return Vec3 { x: 0.0f, y: 0.25f, z: 0.0f };
+}
+
+// ---- the workspaces (as in Blockbench: Edit, Paint, Animate) and what the tools do ----
+
+// 0 Edit (pick and change the shape), 1 Paint, 2 Animate.
+fn modeler_workspace(ms: &ModelerState) -> Int {
+    if ms.anim_open { return 2; }
+    if ms.mode == 3 { return 1; }
+    return 0;
+}
+
+fn modeler_set_workspace(ms: &mut ModelerState, ws: Int) {
+    ms.playing = false;
+    modeler_clear_selection(ms);
+    if ws == 2 {
+        ms.anim_open = true;
+        ms.mode = 0;
+    } else if ws == 1 {
+        ms.anim_open = false;
+        ms.mode = 3;
+    } else {
+        ms.anim_open = false;
+        if ms.mode == 3 { ms.mode = 0; }
+    }
+}
+
+// Adds a box (0), a cylinder (1) or a group (2) at the selected group's pivot.
+fn modeler_add_shape(ms: &mut ModelerState, kind: Int) {
+    modeler_push_undo(ms);
+    if kind == 2 {
+        var at = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
+        if ms.sel >= 0 && ms.sel < ms.m.groups.length() { at = Vec3 { x: ms.m.groups.get(ms.sel).px, y: ms.m.groups.get(ms.sel).py, z: ms.m.groups.get(ms.sel).pz }; }
+        em_add_group(&mut ms.m, "group {ms.m.groups.length() + 1}", ms.sel, at.x, at.y, at.z);
+        ms.sel = ms.m.groups.length() - 1;
+        ms.dirty = true;
+        return;
+    }
+    let at = modeler_spot(ms);
+    let first_new = em_face_count(&ms.m);
+    if kind == 0 { em_add_box(&mut ms.m, ms.sel, at.x, at.y, at.z, 0.25f, 0.25f, 0.25f); }
+    else { em_add_cylinder(&mut ms.m, ms.sel, at.x, at.y, at.z, 0.25f, 0.25f, 8); }
+    em_place_new(&mut ms.m, first_new, ms.density);
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+fn modeler_delete_faces_now(ms: &mut ModelerState) {
+    if ms.sel_f.length() == 0 { return; }
+    modeler_push_undo(ms);
+    em_delete_faces(&mut ms.m, &ms.sel_f);
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+fn modeler_extrude_now(ms: &mut ModelerState) {
+    if ms.sel_f.length() == 0 { return; }
+    modeler_push_undo(ms);
+    let first_new = em_face_count(&ms.m);
+    em_extrude(&mut ms.m, &ms.sel_f, 0.25f);
+    em_place_new(&mut ms.m, first_new, ms.density);
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+fn modeler_merge_now(ms: &mut ModelerState) {
+    if ms.sel_v.length() < 2 { return; }
+    modeler_push_undo(ms);
+    em_merge(&mut ms.m, &ms.sel_v);
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+fn modeler_faces_to_group_now(ms: &mut ModelerState) {
+    if ms.sel_f.length() == 0 || ms.sel < 0 { return; }
+    modeler_push_undo(ms);
+    var tg = 0;
+    while tg < ms.sel_f.length() { ms.m.group_of.set(ms.sel_f.get(tg), ms.sel); tg = tg + 1; }
+    ms.stale = true;
+    ms.dirty = true;
+}
+
+fn modeler_delete_group_now(ms: &mut ModelerState) {
+    if ms.m.groups.length() > 1 && ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+        modeler_push_undo(ms);
+        em_delete_group(&mut ms.m, ms.sel);
+        if ms.sel >= ms.m.groups.length() { ms.sel = ms.m.groups.length() - 1; }
+        modeler_clear_selection(ms);
+        ms.stale = true;
+        ms.dirty = true;
+    } else {
+        ms.status = "a model keeps at least one group";
+    }
+}
+
+fn modeler_is_hidden(ms: &ModelerState, g: Int) -> Bool {
+    if g < 0 || g >= ms.m.groups.length() { return false; }
+    return ms.hidden.contains(ms.m.groups.get(g).name);
+}
+
+fn modeler_toggle_hidden(ms: &mut ModelerState, g: Int) {
+    let name = ms.m.groups.get(g).name;
+    if ms.hidden.contains(name) { ms.hidden.remove(ms.hidden.index_of(name)); } else { ms.hidden.push(name); }
+}
+
+// The words of the title bar: the project, and "unsaved" when there are changes.
+fn modeler_title(ms: &ModelerState, root: String) -> String {
+    if ms.dirty { return "{project_name(root)}  (unsaved)"; }
+    return project_name(root);
+}
+
+// Asks to do `action` (1 a new model, 2 open one, 3 import one, 4 back to the scene, 5 close the program): at once when nothing is unsaved, otherwise after the question.
+fn modeler_ask(ms: &mut ModelerState, ui: &mut Ui, action: Int) {
+    if !ms.dirty {
+        ms.go = action;
+    } else {
+        ms.pending = action;
+        ui.open_popup("Unsaved changes");
+    }
+}
+
+// Puts the camera back where it starts.
+fn modeler_home(ms: &mut ModelerState) {
+    ms.cam = Cam3 { tx: 0.0f, ty: 0.8f, tz: 0.0f, yaw: 0.9f, pitch: 0.45f, dist: 5.0f };
+}
+
+// Turns the camera to the middle of the model and as far from it as the whole of it needs (the group selected when something is selected in Edit's vertex or face mode).
+fn modeler_frame_model(ms: &mut ModelerState) {
+    if em_vertex_count(&ms.m) == 0 { modeler_home(ms); return; }
+    var lo_x = 1000000.0f; var lo_y = 1000000.0f; var lo_z = 1000000.0f;
+    var hi_x = 0.0f - 1000000.0f; var hi_y = 0.0f - 1000000.0f; var hi_z = 0.0f - 1000000.0f;
+    var f = 0;
+    while f < em_face_count(&ms.m) {
+        var k = 0;
+        while k < em_face_corners_of(&ms.m, f) {
+            let v = ms.m.faces.get(4 * f + k);
+            let x = ms.m.pos.get(3 * v); let y = ms.m.pos.get(3 * v + 1); let z = ms.m.pos.get(3 * v + 2);
+            if x < lo_x { lo_x = x; } if x > hi_x { hi_x = x; }
+            if y < lo_y { lo_y = y; } if y > hi_y { hi_y = y; }
+            if z < lo_z { lo_z = z; } if z > hi_z { hi_z = z; }
+            k = k + 1;
+        }
+        f = f + 1;
+    }
+    if hi_x < lo_x { modeler_home(ms); return; }
+    ms.cam.tx = (lo_x + hi_x) * 0.5f;
+    ms.cam.ty = (lo_y + hi_y) * 0.5f;
+    ms.cam.tz = (lo_z + hi_z) * 0.5f;
+    let dx = hi_x - lo_x; let dy = hi_y - lo_y; let dz = hi_z - lo_z;
+    let radius = Math::sqrt((dx * dx + dy * dy + dz * dz) as Double) as Float * 0.5f;
+    var dist = radius * 2.4f;
+    if dist < 1.0f { dist = 1.0f; }
+    ms.cam.dist = dist;
+}
+
+// Opens the model whose files start with `base` (no ending): `<base>.mesh.json`.
+fn modeler_open_base(ms: &mut ModelerState, base: String) {
+    let problem = em_load(base, &mut ms.m);
+    if problem != "" { ms.status = problem; return; }
+    ms.path = base;
+    ms.cur_anim = 0;
+    ms.time = 0.0f;
+    ms.playing = false;
+    ms.sel = 0;
+    ms.dirty = false;
+    ms.undo = Vec<EditMesh> { data: [], len: 0 };
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.status = "opened {str_base_name(base)}";
+}
+
+// Brings in the model file at `full` (glb, gltf or obj). Saving writes `<name>_edit.*` beside it, so the original is not touched.
+fn modeler_import_file(ms: &mut ModelerState, full: String) {
+    var em = em_new(32, 32);
+    let problem = em_import(full, ms.density, &mut em);
+    if problem != "" { ms.status = problem; return; }
+    let file = str_base_name(full);
+    var stem = file;
+    let dot = str_last_index_of(file, ".");
+    if dot > 0 { stem = file.substring(0, dot); }
+    ms.m = em;
+    ms.path = "{modeler_dir_of(full)}/{stem}_edit";
+    ms.cur_anim = 0;
+    ms.time = 0.0f;
+    ms.playing = false;
+    ms.sel = 0;
+    ms.dirty = true;
+    ms.undo = Vec<EditMesh> { data: [], len: 0 };
+    ms.redo = Vec<EditMesh> { data: [], len: 0 };
+    modeler_clear_selection(ms);
+    ms.stale = true;
+    ms.status = "imported {file}: {ms.m.groups.length()} groups, {em_face_count(&ms.m)} faces, {ms.m.anims.length()} animations; Save writes {stem}_edit";
+}
+
+// Copies the poses of the groups that have a key at the time shown (or, when none has, the pose every keyed group has there between its keys).
+fn modeler_copy_keys(ms: &mut ModelerState) {
+    if ms.cur_anim < 0 || ms.cur_anim >= ms.m.anims.length() { return; }
+    let anim = ms.m.anims.get(ms.cur_anim);
+    ms.clip = Vec<MKey> { data: [], len: 0 };
+    var g = 0;
+    while g < ms.m.groups.length() {
+        let at = em_key_at(&anim, g, ms.time);
+        if at >= 0 {
+            let v = em_key_values(&anim.keys.get(at));
+            ms.clip.push(MKey { group: g, time: ms.time, px: v.get(0), py: v.get(1), pz: v.get(2), rx: v.get(3), ry: v.get(4), rz: v.get(5), sx: v.get(6), sy: v.get(7), sz: v.get(8), ease: 0 });
+        }
+        g = g + 1;
+    }
+    if ms.clip.length() == 0 {
+        g = 0;
+        while g < ms.m.groups.length() {
+            if em_group_keys(&anim, g).length() > 0 {
+                let v = em_sample_euler(&anim, g, ms.time);
+                ms.clip.push(MKey { group: g, time: ms.time, px: v.get(0), py: v.get(1), pz: v.get(2), rx: v.get(3), ry: v.get(4), rz: v.get(5), sx: v.get(6), sy: v.get(7), sz: v.get(8), ease: 0 });
+            }
+            g = g + 1;
+        }
+    }
+    ms.status = "copied {ms.clip.length()} poses from {ui_num(ms.time)} s";
+}
+
+// Puts the copied poses at the time shown, as keys of the same groups.
+fn modeler_paste_keys(ms: &mut ModelerState) {
+    if ms.cur_anim < 0 || ms.cur_anim >= ms.m.anims.length() { return; }
+    if ms.clip.length() == 0 { ms.status = "nothing copied yet"; return; }
+    modeler_push_undo(ms);
+    var live = ms.m.anims.get(ms.cur_anim);
+    var n = 0;
+    var i = 0;
+    while i < ms.clip.length() {
+        let k = ms.clip.get(i);
+        if k.group >= 0 && k.group < ms.m.groups.length() {
+            let v = em_key_values(&k);
+            em_key_set(&mut live, k.group, ms.time, &v);
+            n = n + 1;
+        }
+        i = i + 1;
+    }
+    ms.dirty = true;
+    ms.status = "pasted {n} poses at {ui_num(ms.time)} s";
+}
+
+// The mouse over the time line of the animation panel: x from `x0` to `x1` is 0 to `length` seconds. Returns the time at x, clamped.
+fn modeler_time_at(x: Float, x0: Float, x1: Float, length: Float) -> Float {
+    var f = (x - x0) / (x1 - x0);
+    if f < 0.0f { f = 0.0f; }
+    if f > 1.0f { f = 1.0f; }
+    return f * length;
+}
+
+// Draws the keyframe rows of the animation panel: a row for every group that has keys (and for the selected one), a square at each key, a red line at the time shown. A click or drag
+// on the rows sets the time, and a click picks the row's group. `inp` is the mouse.
+fn modeler_tracks(ms: &mut ModelerState, ui: &mut Ui, inp: &MIn) {
+    let anim = ms.m.anims.get(ms.cur_anim);
+    var rows = Vec<Int> { data: [], len: 0 };
+    var g = 0;
+    while g < ms.m.groups.length() {
+        if g == ms.sel || em_group_keys(&anim, g).length() > 0 { rows.push(g); }
+        g = g + 1;
+    }
+    let row_h = 22.0f;
+    let height = row_h * (rows.length() as Float) + 10.0f;
+    ui.next_rect(height);
+    let left = ui.rx;
+    let top = ui.ry;
+    let width = ui.rw;
+    let x0 = left + 112.0f;
+    let x1 = left + width - 10.0f;
+    ui.push_box(left, top, width, height, 4.0f, 1.5f, 1, 2, 0.0f);
+    var r = 0;
+    while r < rows.length() {
+        let gr = rows.get(r);
+        let yy = top + 5.0f + (r as Float) * row_h;
+        if gr == ms.sel { ui.push_box(left + 3.0f, yy, width - 6.0f, row_h, 3.0f, 0.0f, 4, -1, 0.0f); }
+        var name = ms.m.groups.get(gr).name;
+        if name.length() > 11 { name = name.substring(0, 11); }
+        ui.push_text(name, left + 8.0f, yy + (row_h - ui.th(1, 1.0f)) * 0.5f, 1.0f, 2);
+        let ks = em_group_keys(&anim, gr);
+        var k = 0;
+        while k < ks.length() {
+            let kx = x0 + (anim.keys.get(ks.get(k)).time / anim.length) * (x1 - x0);
+            ui.push_box(kx - 5.0f, yy + row_h * 0.5f - 5.0f, 10.0f, 10.0f, 2.0f, 1.5f, 3, 2, 0.0f);
+            k = k + 1;
+        }
+        r = r + 1;
+    }
+    // the time shown
+    let px = x0 + (ms.time / anim.length) * (x1 - x0);
+    ui.push_box(px - 1.0f, top + 2.0f, 2.0f, height - 4.0f, 0.0f, 0.0f, 5, -1, 0.0f);
+    // the mouse: a press on the rows begins a drag of the time; a press on a row picks its group; near a key it takes that key's time
+    let inside = inp.x >= left && inp.x < left + width && inp.y >= top && inp.y < top + height;
+    if inp.pressed && inside && inp.x >= x0 - 8.0f {
+        // (on a key's square the key is taken to be dragged along its row; anywhere else it is the time that is dragged)
+        let prow = ((inp.y - top - 5.0f) / row_h) as Int;
+        var hit_group = -1;
+        var hit_time = 0.0f;
+        if prow >= 0 && prow < rows.length() {
+            let pks = em_group_keys(&anim, rows.get(prow));
+            var pk = 0;
+            while pk < pks.length() {
+                let pkx = x0 + (anim.keys.get(pks.get(pk)).time / anim.length) * (x1 - x0);
+                if abs_f(pkx - inp.x) < 7.0f { hit_group = rows.get(prow); hit_time = anim.keys.get(pks.get(pk)).time; }
+                pk = pk + 1;
+            }
+        }
+        if hit_group >= 0 {
+            modeler_push_undo(ms);
+            ms.drag_key = hit_group;
+            ms.drag_key_time = hit_time;
+            ms.sel = hit_group;
+            ms.time = hit_time;
+            ms.playing = false;
+        } else {
+            ms.scrub = true;
+        }
+    }
+    if !inp.down { ms.scrub = false; ms.drag_key = -1; }
+    if ms.drag_key >= 0 && inp.down && !inp.pressed {
+        // (in steps of a hundredth of a second; a key dropped on another takes its place)
+        let raw_t = modeler_time_at(inp.x, x0, x1, anim.length);
+        let new_t = ((((raw_t * 100.0f) + 0.5f) as Int) as Float) / 100.0f;
+        if abs_f(new_t - ms.drag_key_time) > 0.0005f {
+            var live_anim = ms.m.anims.get(ms.cur_anim);
+            let at = em_key_at(&live_anim, ms.drag_key, ms.drag_key_time);
+            if at >= 0 {
+                let moved_vals = em_key_values(&live_anim.keys.get(at));
+                em_key_delete(&mut live_anim, ms.drag_key, ms.drag_key_time);
+                em_key_set(&mut live_anim, ms.drag_key, new_t, &moved_vals);
+                ms.drag_key_time = new_t;
+                ms.time = new_t;
+                ms.dirty = true;
+            }
+        }
+    }
+    if ms.scrub && inp.down {
+        var t = modeler_time_at(inp.x, x0, x1, anim.length);
+        let row = ((inp.y - top - 5.0f) / row_h) as Int;
+        if inp.pressed && row >= 0 && row < rows.length() {
+            ms.sel = rows.get(row);
+            let ks = em_group_keys(&anim, ms.sel);
+            var k = 0;
+            while k < ks.length() {
+                let kx = x0 + (anim.keys.get(ks.get(k)).time / anim.length) * (x1 - x0);
+                if abs_f(kx - inp.x) < 7.0f { t = anim.keys.get(ks.get(k)).time; }
+                k = k + 1;
+            }
+        }
+        ms.time = t;
+        ms.playing = false;
+    }
+    if inp.pressed && inside && inp.x < x0 - 8.0f {
+        let row = ((inp.y - top - 5.0f) / row_h) as Int;
+        if row >= 0 && row < rows.length() { ms.sel = rows.get(row); }
+    }
+}
+
+// One frame of the modeler: its panels, the camera, the picking, the picture. True when the person asks to go back to the scene.
+fn modeler_frame(ms: &mut ModelerState, ui: &mut Ui, v_in: &View, lay_w: Float, lay_h: Float, fb_w: Int, fb_h: Int, inp: &MIn, lit: &Shader, cube: &Mesh, white: &Texture, shadow: &mut ShadowMap, picker: &mut Picker) -> Bool {
+    var back = false;
+    var do_save = inp.save;
+    if ms.tab_click >= 0 { modeler_set_workspace(ms, ms.tab_click); ms.tab_click = -1; }
+    if inp.key_1 { modeler_set_workspace(ms, 0); }
+    if inp.key_2 { modeler_set_workspace(ms, 1); }
+    if inp.key_3 { modeler_set_workspace(ms, 2); }
+    if inp.key_f { modeler_frame_model(ms); }
+    if inp.key_home { modeler_home(ms); }
+    if inp.key_space && ms.anim_open && ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length() {
+        if ms.playing {
+            ms.playing = false;
+            ms.time = 0.0f;
+        } else {
+            ms.playing = true;
+            if ms.time >= ms.m.anims.get(ms.cur_anim).length { ms.time = 0.0f; }
+        }
+    }
+    if inp.new_model { modeler_ask(ms, ui, 1); }
+    if inp.open_model { modeler_ask(ms, ui, 2); }
+    if ms.want_close { ms.want_close = false; modeler_ask(ms, ui, 5); }
+    // the picture is between the tools (left) and the outliner and properties (right), and gives room to the time line in Animate
+    var view_h = v_in.h;
+    if ms.anim_open { view_h = v_in.h - 322.0f; }
+    let v = View { cx: v_in.cx, cz: v_in.cz, zoom: v_in.zoom, x: 132.0f, y: v_in.y, w: lay_w - 132.0f - 296.0f, h: view_h };
+    // playing: time goes on, round to the start when the animation loops, and stops at the end when it does not
+    if ms.anim_open && ms.playing && ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length() {
+        ms.time = ms.time + inp.dt;
+        let play_len = ms.m.anims.get(ms.cur_anim).length;
+        if ms.time > play_len {
+            if ms.m.anims.get(ms.cur_anim).looping && play_len > 0.001f { ms.time = ms.time - play_len; } else { ms.time = play_len; ms.playing = false; }
+        }
+    }
+    if inp.copy && ms.anim_open { modeler_copy_keys(ms); }
+    if inp.paste && ms.anim_open { modeler_paste_keys(ms); }
+    if inp.undo { modeler_undo(ms); }
+    if inp.redo { modeler_redo(ms); }
+    var do_delete_faces = inp.delete && ms.mode == 2;
+
+    // ---- the layout, as in Blockbench: the mode tabs (Edit, Paint, Animate) in the title bar, the tools down the left, the outliner over the properties on the right, the time line
+    // along the bottom in Animate ----
+    let ws = modeler_workspace(ms);
+    let right_x = lay_w - 284.0f;
+    // the pictures of the buttons, in the ink of the look in use
+    if !ms.icons_made || ms.icons_dark != ms.dark {
+        var gi_old = 0;
+        while gi_old < ms.icons.length() { GL11V::glDeleteTextures(ms.icons.get(gi_old).id); gi_old = gi_old + 1; }
+        var ink = em_argb(255, 39, 29, 52);
+        if ms.dark { ink = em_argb(255, 236, 231, 246); }
+        ms.icons = icons_make(ink);
+        ms.icons_made = true;
+        ms.icons_dark = ms.dark;
+    }
+
+    // the tools: what is on the strip depends on the mode
+    ui.begin_panel("Tools", 12.0f, 48.0f, 112.0f, lay_h - 60.0f);
+    if ws == 0 {
+        ui.label_colored("pick", 3);
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("group")), "Pick groups", ms.mode == 0) { ms.mode = 0; modeler_clear_selection(ms); }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("vertex")), "Pick vertices (Shift adds)", ms.mode == 1) { ms.mode = 1; modeler_clear_selection(ms); }
+        if icon_at(ui, 2, &ms.icons.get(icon_find("face")), "Pick faces (Shift adds)", ms.mode == 2) { ms.mode = 2; modeler_clear_selection(ms); }
+        ui.separator();
+        ui.label_colored("add", 3);
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("box")), "Add a box", false) { modeler_add_shape(ms, 0); }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("cylinder")), "Add a cylinder", false) { modeler_add_shape(ms, 1); }
+        if icon_at(ui, 2, &ms.icons.get(icon_find("groupadd")), "Add a group", false) { modeler_add_shape(ms, 2); }
+        if ms.mode == 2 {
+            ui.separator();
+            ui.label_colored("{ms.sel_f.length()} faces", 3);
+            icon_row(ui);
+            if icon_at(ui, 0, &ms.icons.get(icon_find("extrude")), "Extrude the faces", false) { modeler_extrude_now(ms); }
+            if icon_at(ui, 1, &ms.icons.get(icon_find("delfaces")), "Delete the faces (Delete)", false) { do_delete_faces = true; }
+            if icon_at(ui, 2, &ms.icons.get(icon_find("togroup")), "Move the faces to the selected group", false) { modeler_faces_to_group_now(ms); }
+        }
+        if ms.mode == 1 {
+            ui.separator();
+            ui.label_colored("{ms.sel_v.length()} vertices", 3);
+            icon_row(ui);
+            if icon_at(ui, 0, &ms.icons.get(icon_find("merge")), "Merge the vertices into one", false) { modeler_merge_now(ms); }
+        }
+    }
+    if ws == 1 {
+        ui.label_colored("paint", 3);
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("pencil")), "Pencil", ms.tool == 0) { ms.tool = 0; }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("erase")), "Eraser", ms.tool == 1) { ms.tool = 1; }
+        if icon_at(ui, 2, &ms.icons.get(icon_find("fill")), "Fill", ms.tool == 2) { ms.tool = 2; }
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("dropper")), "Pick the colour under the mouse", ms.tool == 3) { ms.tool = 3; }
+        ms.brush = (ui.slider("brush", ms.brush as Float, 1.0f, 6.0f) + 0.5f) as Int;
+    }
+    if ws == 2 {
+        ui.label_colored("keys", 3);
+        let tool_anim_ok = ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length() && ms.sel >= 0 && ms.sel < ms.m.groups.length();
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("key")), "Key the pose shown at this time", false) {
+            if tool_anim_ok {
+                modeler_push_undo(ms);
+                var anim_here = ms.m.anims.get(ms.cur_anim);
+                let here_pose = em_sample_euler(&anim_here, ms.sel, ms.time);
+                em_key_set(&mut anim_here, ms.sel, ms.time, &here_pose);
+                ms.dirty = true;
+            }
+        }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("delkey")), "Delete the key at this time", false) {
+            if tool_anim_ok && em_key_at(&ms.m.anims.get(ms.cur_anim), ms.sel, ms.time) >= 0 {
+                modeler_push_undo(ms);
+                var live_anim = ms.m.anims.get(ms.cur_anim);
+                em_key_delete(&mut live_anim, ms.sel, ms.time);
+                ms.dirty = true;
+            }
+        }
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("prev")), "Go to the previous key of this group", false) {
+            if tool_anim_ok {
+                let a = ms.m.anims.get(ms.cur_anim);
+                let ks = em_group_keys(&a, ms.sel);
+                var best = -1.0f;
+                var pi = 0;
+                while pi < ks.length() { let kt = a.keys.get(ks.get(pi)).time; if kt < ms.time - 0.0005f && kt > best { best = kt; } pi = pi + 1; }
+                if best >= 0.0f { ms.time = best; ms.playing = false; }
+            }
+        }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("next")), "Go to the next key of this group", false) {
+            if tool_anim_ok {
+                let a = ms.m.anims.get(ms.cur_anim);
+                let ks = em_group_keys(&a, ms.sel);
+                var best = 100000.0f;
+                var ni2 = 0;
+                while ni2 < ks.length() { let kt = a.keys.get(ks.get(ni2)).time; if kt > ms.time + 0.0005f && kt < best { best = kt; } ni2 = ni2 + 1; }
+                if best < 99999.0f { ms.time = best; ms.playing = false; }
+            }
+        }
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("copy")), "Copy the poses at this time (Ctrl+C)", false) { modeler_copy_keys(ms); }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("paste")), "Paste the poses at this time (Ctrl+V)", false) { modeler_paste_keys(ms); }
+    }
+    ui.separator();
+    icon_row(ui);
+    if icon_at(ui, 0, &ms.icons.get(icon_find("undo")), "Undo (Ctrl+Z)", false) { modeler_undo(ms); }
+    if icon_at(ui, 1, &ms.icons.get(icon_find("redo")), "Redo (Ctrl+Y)", false) { modeler_redo(ms); }
+    ui.end_panel();
+    if do_delete_faces { modeler_delete_faces_now(ms); }
+
+    // the outliner: the groups as a tree
+    ui.begin_panel("Outliner", right_x, 48.0f, 272.0f, 300.0f);
+    var gi = 0;
+    var drop_target = -1;
+    while gi < ms.m.groups.length() {
+        ui.next_rect(26.0f);
+        let rx = ui.rx;
+        let ry = ui.ry;
+        let rw = ui.rw;
+        let row_id = ui.next_id;
+        ui.next_id = ui.next_id + 1;
+        let eye_id = ui.next_id;
+        ui.next_id = ui.next_id + 1;
+        let row_state = ui.interact(row_id, rx, ry, rw - 26.0f, 26.0f);
+        let eye_state = ui.interact(eye_id, rx + rw - 24.0f, ry + 2.0f, 22.0f, 22.0f);
+        let hidden_now = modeler_is_hidden(ms, gi);
+        let over_row = ui.mouse_free() && ui.mouse_in(rx, ry, rw, 26.0f);
+        // a press takes the group and begins to drag it; a group may be dropped on one that is not under it
+        if inp.pressed && ui.mouse_free() && ui.mouse_in(rx, ry, rw - 26.0f, 26.0f) { ms.sel = gi; ms.o_drag = gi; }
+        var target_here = false;
+        if ms.o_drag >= 0 && over_row && gi != ms.o_drag && !em_has_ancestor(&ms.m, gi, ms.o_drag) {
+            target_here = true;
+            drop_target = gi;
+        }
+        if target_here {
+            ui.push_box(rx, ry, rw, 26.0f, 6.0f, 2.0f, 4, 3, 0.0f);
+        } else if gi == ms.sel {
+            ui.push_box(rx, ry, rw, 26.0f, 6.0f, 2.0f, 4, 2, 0.0f);
+        } else if row_state == 1 || row_state == 2 {
+            ui.push_box(rx, ry, rw, 26.0f, 6.0f, 0.0f, 1, -1, 0.0f);
+        }
+        var ink = 2;
+        if hidden_now { ink = 8; }
+        let indent = 8.0f + 14.0f * (em_depth(&ms.m, gi) as Float);
+        ui.push_text(ms.m.groups.get(gi).name, rx + indent, ry + (26.0f - ui.th(1, 1.0f)) * 0.5f, 1.0f, ink);
+        // the eye: filled when the group shows, empty when it is hidden
+        var eye_fill = 3;
+        if hidden_now { eye_fill = 7; }
+        ui.push_box(rx + rw - 20.0f, ry + 7.0f, 12.0f, 12.0f, 3.0f, 2.0f, eye_fill, 2, 0.0f);
+        if eye_state == 3 { modeler_toggle_hidden(ms, gi); ms.stale = true; }
+        gi = gi + 1;
+    }
+    if ms.o_drag >= 0 {
+        if inp.down {
+            if drop_target >= 0 { ms.status = "release on {ms.m.groups.get(drop_target).name} to put {ms.m.groups.get(ms.o_drag).name} under it"; }
+        } else {
+            if drop_target >= 0 {
+                modeler_push_undo(ms);
+                var moved = ms.m.groups.get(ms.o_drag);
+                moved.parent = drop_target;
+                ms.m.groups.set(ms.o_drag, moved);
+                ms.dirty = true;
+                ms.status = "{moved.name} is now under {ms.m.groups.get(drop_target).name}";
+            }
+            ms.o_drag = -1;
+        }
+    }
+    ui.end_panel();
+
+    // the time line (Animate): animations, play, the rows of keys
+    if ws == 2 {
+        ui.begin_panel("Animation", 132.0f, lay_h - 322.0f, lay_w - 132.0f - 296.0f, 310.0f);
+        let has_one = ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length();
+        if ms.m.anims.length() > 0 {
+            var anim_names = Vec<String> { data: [], len: 0 };
+            var ni = 0;
+            while ni < ms.m.anims.length() { anim_names.push(ms.m.anims.get(ni).name); ni = ni + 1; }
+            if ms.cur_anim >= ms.m.anims.length() { ms.cur_anim = 0; }
+            let chosen_anim = ui.dropdown("animation", &anim_names, ms.cur_anim);
+            if chosen_anim != ms.cur_anim { ms.cur_anim = chosen_anim; ms.time = 0.0f; ms.playing = false; }
+        } else {
+            ui.label_colored("no animations yet: make one with New", 3);
+        }
+        icon_row(ui);
+        if icon_at(ui, 0, &ms.icons.get(icon_find("new")), "New animation", false) {
+            modeler_push_undo(ms);
+            ms.m.anims.push(em_anim_new("animation {ms.m.anims.length() + 1}"));
+            ms.cur_anim = ms.m.anims.length() - 1;
+            ms.time = 0.0f;
+            ms.playing = false;
+            ms.dirty = true;
+        }
+        if icon_at(ui, 1, &ms.icons.get(icon_find("delete")), "Delete this animation", false) {
+            if has_one {
+                modeler_push_undo(ms);
+                var rest_anims = Vec<MAnim> { data: [], len: 0 };
+                var di = 0;
+                while di < ms.m.anims.length() { if di != ms.cur_anim { rest_anims.push(ms.m.anims.get(di)); } di = di + 1; }
+                ms.m.anims = rest_anims;
+                ms.cur_anim = 0;
+                ms.time = 0.0f;
+                ms.playing = false;
+                ms.dirty = true;
+            }
+        }
+        var play_icon = "play";
+        var play_tip = "Play";
+        if ms.playing { play_icon = "stop"; play_tip = "Stop (back to the start)"; }
+        if icon_at(ui, 2, &ms.icons.get(icon_find(play_icon)), play_tip, ms.playing) {
+            if has_one {
+                if ms.playing {
+                    ms.playing = false;
+                    ms.time = 0.0f;
+                } else {
+                    ms.playing = true;
+                    if ms.time >= ms.m.anims.get(ms.cur_anim).length { ms.time = 0.0f; }
+                }
+            }
+        }
+        if icon_at(ui, 3, &ms.icons.get(icon_find("start")), "Back to the start", false) { ms.time = 0.0f; ms.playing = false; }
+        if has_one {
+            let anim = ms.m.anims.get(ms.cur_anim);
+            let new_time = ui.slider("time (s)", ms.time, 0.0f, anim.length);
+            if new_time != ms.time { ms.time = new_time; ms.playing = false; }
+            // (a looping animation starts again at its end when it plays; one that does not loop stops there)
+            let loop_now = anim.looping;
+            let loop_next = ui.checkbox("loop (play again from the start at the end)", loop_now);
+            if loop_next != loop_now {
+                var live_anim = ms.m.anims.get(ms.cur_anim);
+                live_anim.looping = loop_next;
+                ms.dirty = true;
+            }
+            modeler_tracks(ms, ui, inp);
+        }
+        ui.end_panel();
+    }
+
+    // the properties: of the group, of the picture, or of the pose, as the mode wants
+    ui.begin_panel("Properties", right_x, 360.0f, 272.0f, lay_h - 372.0f);
+    if ws == 2 {
+        if ms.cur_anim >= 0 && ms.cur_anim < ms.m.anims.length() {
+            var anim = ms.m.anims.get(ms.cur_anim);
+            let new_name = ui.text_field("animation", anim.name);
+            if new_name != anim.name { anim.name = new_name; ms.dirty = true; }
+            let new_len = ui.drag_value("length (s)", anim.length, 0.05f);
+            if new_len != anim.length && new_len >= 0.1f { anim.length = new_len; if ms.time > new_len { ms.time = new_len; } ms.dirty = true; }
+            let new_loop = ui.checkbox("loops", anim.looping);
+            if new_loop != anim.looping { anim.looping = new_loop; ms.dirty = true; }
+            ui.separator();
+            if ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+                ui.heading("Pose of {ms.m.groups.get(ms.sel).name}");
+                ui.label_colored("at {ui_num(ms.time)} s: change a number to key it", 3);
+                // how the pose goes from the key here to the next one
+                let key_here = em_key_at(&anim, ms.sel, ms.time);
+                if key_here >= 0 {
+                    let ease_names = em_ease_names();
+                    let ease_now = anim.keys.get(key_here).ease;
+                    let ease_pick = ui.dropdown("to next key", &ease_names, ease_now);
+                    if ease_pick != ease_now {
+                        modeler_push_undo(ms);
+                        var live_ease = ms.m.anims.get(ms.cur_anim);
+                        em_key_set_ease(&mut live_ease, ms.sel, ms.time, ease_pick);
+                        ms.dirty = true;
+                    }
+                } else {
+                    ui.label_colored("no key at this time: change a number to make one", 3);
+                }
+                let shown = em_sample_euler(&anim, ms.sel, ms.time);
+                var next = em_copy_f(&shown);
+                ui.label_colored("move (x, y, z)", 3);
+                ui.row(3);
+                next.set(0, ui.drag_value("x", shown.get(0), 0.02f));
+                next.set(1, ui.drag_value("y", shown.get(1), 0.02f));
+                next.set(2, ui.drag_value("z", shown.get(2), 0.02f));
+                ui.label_colored("turn in degrees (x, y, z)", 3);
+                ui.row(3);
+                next.set(3, ui.drag_value("x", shown.get(3), 1.0f));
+                next.set(4, ui.drag_value("y", shown.get(4), 1.0f));
+                next.set(5, ui.drag_value("z", shown.get(5), 1.0f));
+                ui.label_colored("size (x, y, z)", 3);
+                ui.row(3);
+                next.set(6, ui.drag_value("x", shown.get(6), 0.01f));
+                next.set(7, ui.drag_value("y", shown.get(7), 0.01f));
+                next.set(8, ui.drag_value("z", shown.get(8), 0.01f));
+                var changed = false;
+                var ci = 0;
+                while ci < 9 { if next.get(ci) != shown.get(ci) { changed = true; } ci = ci + 1; }
+                if changed {
+                    if !ms.pose_busy { modeler_push_undo(ms); anim = ms.m.anims.get(ms.cur_anim); }
+                    em_key_set(&mut anim, ms.sel, ms.time, &next);
+                    ms.playing = false;
+                    ms.dirty = true;
+                }
+                ms.pose_busy = changed;
+            }
+        } else {
+            ui.label_colored("make an animation (the time line below) and pick a group", 3);
+        }
+    }
+    if ws == 1 {
+        ui.heading("Texture");
+        var sheet_scale = 224.0f / (ms.m.tex_w as Float);
+        if sheet_scale > 8.0f { sheet_scale = 8.0f; }
+        let sw = (ms.m.tex_w as Float) * sheet_scale;
+        let sh = (ms.m.tex_h as Float) * sheet_scale;
+        ui.next_rect(sh + 12.0f);
+        let sx = ui.rx + (ui.rw - sw - 12.0f) * 0.5f;
+        ui.paper_box(sx, ui.ry, sw + 12.0f, sh + 12.0f, 6.0f, 1, 2, 0.0f);
+        ui.push_image(ms.sheet_tex.id, sx + 6.0f, ui.ry + 6.0f, sw, sh);
+        ms.sheet_x = sx + 6.0f;
+        ms.sheet_y = ui.ry + 6.0f;
+        ms.sheet_w = sw;
+        ms.sheet_h = sh;
+        ui.label_colored("{ms.m.tex_w} x {ms.m.tex_h} pixels", 3);
+        let shown_layout = ui.checkbox("show where the faces are", ms.show_layout);
+        if shown_layout != ms.show_layout { ms.show_layout = shown_layout; ms.tex_stale = true; }
+        ms.density = ui.slider("pixels to a unit", ms.density, 4.0f, 32.0f);
+        ui.row(2);
+        if ui.button("Lay out again") { modeler_push_undo(ms); em_relayout_all(&mut ms.m, ms.density); ms.stale = true; ms.dirty = true; }
+        if ui.button("Bigger") {
+            if ms.m.tex_w < 256 { modeler_push_undo(ms); em_resize_sheet(&mut ms.m, ms.m.tex_w * 2, ms.m.tex_h * 2); ms.stale = true; ms.dirty = true; }
+        }
+        ui.separator();
+        ui.heading("Color");
+        // the palette: a click on a colour takes it
+        let pal_cell = 28.0f;
+        ui.next_rect(pal_cell * 4.0f);
+        let pal_x = ui.rx + (ui.rw - pal_cell * 8.0f) * 0.5f;
+        ui.push_image(ms.pal_tex.id, pal_x, ui.ry, pal_cell * 8.0f, pal_cell * 4.0f);
+        if inp.pressed && inp.x >= pal_x && inp.x < pal_x + pal_cell * 8.0f && inp.y >= ui.ry && inp.y < ui.ry + pal_cell * 4.0f {
+            let pc = ((inp.x - pal_x) / pal_cell) as Int;
+            let pr = ((inp.y - ui.ry) / pal_cell) as Int;
+            if pr * 8 + pc < ms.palette.length() { ms.colour = ms.palette.get(pr * 8 + pc); }
+        }
+        // the colour in use (a block of it, and its number to type: six hex digits)
+        if ms.swatch_for != ms.colour || ms.swatch_tex.id == 0 {
+            var one = Vec<Int> { data: [], len: 0 };
+            one.push(ms.colour);
+            if ms.swatch_tex.id != 0 && ms.swatch_for != 0 { GL11V::glDeleteTextures(ms.swatch_tex.id); }
+            ms.swatch_tex = modeler_make_tex(1, 1, &one);
+            ms.swatch_for = ms.colour;
+        }
+        ui.next_rect(20.0f);
+        ui.push_image(ms.swatch_tex.id, ui.rx, ui.ry, ui.rw, 20.0f);
+        let typed = ui.text_field("colour", em_hex(ms.colour));
+        if typed != em_hex(ms.colour) && typed.length() == 6 {
+            let parsed = em_parse_hex(typed);
+            if parsed >= 0 { ms.colour = em_argb(255, (parsed >> 16) & 255, (parsed >> 8) & 255, parsed & 255); }
+        }
+    }
+    if ws == 0 {
+        if ms.mode == 1 || ms.mode == 2 {
+            ui.heading("Selection");
+            ui.label_colored("move it (or drag its arrows)", 3);
+            let mx_in = ui.drag_value("move x", 0.0f, 0.02f);
+            let my_in = ui.drag_value("move y", 0.0f, 0.02f);
+            let mz_in = ui.drag_value("move z", 0.0f, 0.02f);
+            let moved = mx_in != 0.0f || my_in != 0.0f || mz_in != 0.0f;
+            if moved {
+                if !ms.field_busy { modeler_push_undo(ms); }
+                modeler_move_selection(ms, mx_in, my_in, mz_in);
+            }
+            ms.field_busy = moved;
+            ui.separator();
+        }
+        ui.heading("Group");
+        if ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+            var gr = ms.m.groups.get(ms.sel);
+            let new_name = ui.text_field("name", gr.name);
+            if new_name != gr.name {
+                gr.name = new_name;
+                ms.m.groups.set(ms.sel, gr);
+                ms.dirty = true;
+            }
+            var options = vec_of("(none)");
+            var ids = vec_of(-1);
+            var chosen = 0;
+            var oi = 0;
+            while oi < ms.m.groups.length() {
+                if oi != ms.sel && !em_has_ancestor(&ms.m, oi, ms.sel) {
+                    options.push(ms.m.groups.get(oi).name);
+                    ids.push(oi);
+                    if oi == gr.parent { chosen = options.length() - 1; }
+                }
+                oi = oi + 1;
+            }
+            let picked = ui.dropdown("parent", &options, chosen);
+            if picked != chosen {
+                gr.parent = ids.get(picked);
+                ms.m.groups.set(ms.sel, gr);
+                ms.dirty = true;
+            }
+            let npx = ui.drag_value("pivot x", gr.px, 0.02f);
+            let npy = ui.drag_value("pivot y", gr.py, 0.02f);
+            let npz = ui.drag_value("pivot z", gr.pz, 0.02f);
+            if npx != gr.px || npy != gr.py || npz != gr.pz {
+                gr.px = npx;
+                gr.py = npy;
+                gr.pz = npz;
+                ms.m.groups.set(ms.sel, gr);
+                ms.dirty = true;
+            }
+            ui.row(3);
+            if ui.button("Mirror x") { modeler_push_undo(ms); em_mirror_group(&mut ms.m, ms.sel, 0); ms.stale = true; ms.dirty = true; }
+            if ui.button("Mirror y") { modeler_push_undo(ms); em_mirror_group(&mut ms.m, ms.sel, 1); ms.stale = true; ms.dirty = true; }
+            if ui.button("Mirror z") { modeler_push_undo(ms); em_mirror_group(&mut ms.m, ms.sel, 2); ms.stale = true; ms.dirty = true; }
+            var count = 0;
+            var cf = 0;
+            while cf < em_face_count(&ms.m) { if ms.m.group_of.get(cf) == ms.sel { count = count + 1; } cf = cf + 1; }
+            ui.label_colored("{count} faces; Mirror adds a copy across the pivot", 3);
+        }
+    }
+    ui.end_panel();
+    // (the model's state, over the bottom of the picture)
+    var tag = "saved";
+    if ms.dirty { tag = "unsaved"; }
+    var state_line = "{str_base_name(ms.path)}: {em_face_count(&ms.m)} faces, {tag}   {ms.status}";
+    while state_line.length() > 3 && ui.tw(state_line, 1.0f) > v.w - 20.0f { state_line = state_line.substring(0, state_line.length() - 1); }
+    ui.push_text(state_line, v.x + 10.0f, v.y + v.h - 26.0f, 1.0f, 3);
+
+    // the drop-down menus, over the panels
+    var file_items = vec_of("Open model...");
+    file_items.push("Import model..."); file_items.push("Save (Ctrl+S)"); file_items.push("Save as..."); file_items.push("New model"); file_items.push("Back to the scene"); file_items.push("Show file path");
+    let file_pick = ui.menu("File", &file_items);
+    if file_pick == 0 { modeler_ask(ms, ui, 2); }
+    if file_pick == 1 { modeler_ask(ms, ui, 3); }
+    if file_pick == 2 { do_save = true; }
+    if file_pick == 3 {
+        var save_exts = vec_of(".mesh.json");
+        save_exts.push(".gltf");
+        picker_open(picker, ms.root, "Save the model as", picker_relative(ms.root, modeler_dir_of(ms.path), "assets/models"), &save_exts, true, str_base_name(ms.path), 2, "");
+    }
+    if file_pick == 4 { modeler_ask(ms, ui, 1); }
+    if file_pick == 5 { modeler_ask(ms, ui, 4); }
+    if file_pick == 6 { ui.open_popup("File path"); }
+    let path_done = ui.dialog("File path", "Model: {ms.path}  (.mesh.json, .gltf, .bin and .png)", &vec_of("Close"));
+
+    var edit_items = vec_of("Undo (Ctrl+Z)");
+    edit_items.push("Redo (Ctrl+Y)"); edit_items.push("Delete group"); edit_items.push("Delete selected faces");
+    let edit_pick = ui.menu("Edit", &edit_items);
+    if edit_pick == 0 { modeler_undo(ms); }
+    if edit_pick == 1 { modeler_redo(ms); }
+    if edit_pick == 2 {
+        if ms.m.groups.length() > 1 && ms.sel >= 0 && ms.sel < ms.m.groups.length() {
+            modeler_push_undo(ms);
+            em_delete_group(&mut ms.m, ms.sel);
+            if ms.sel >= ms.m.groups.length() { ms.sel = ms.m.groups.length() - 1; }
+            modeler_clear_selection(ms);
+            ms.stale = true;
+            ms.dirty = true;
+        } else {
+            ms.status = "a model keeps at least one group";
+        }
+    }
+    if edit_pick == 3 && ms.sel_f.length() > 0 {
+        modeler_push_undo(ms);
+        em_delete_faces(&mut ms.m, &ms.sel_f);
+        modeler_clear_selection(ms);
+        ms.stale = true;
+        ms.dirty = true;
+    }
+    var add_items = vec_of("Box");
+    add_items.push("Cylinder"); add_items.push("Group");
+    let add_pick = ui.menu("Add", &add_items);
+    if add_pick == 0 || add_pick == 1 {
+        modeler_push_undo(ms);
+        let at = modeler_spot(ms);
+        let first_new = em_face_count(&ms.m);
+        if add_pick == 0 { em_add_box(&mut ms.m, ms.sel, at.x, at.y, at.z, 0.25f, 0.25f, 0.25f); }
+        else { em_add_cylinder(&mut ms.m, ms.sel, at.x, at.y, at.z, 0.25f, 0.25f, 8); }
+        em_place_new(&mut ms.m, first_new, ms.density);
+        ms.stale = true;
+        ms.dirty = true;
+    }
+    if add_pick == 2 {
+        modeler_push_undo(ms);
+        var at = Vec3 { x: 0.0f, y: 0.0f, z: 0.0f };
+        if ms.sel >= 0 && ms.sel < ms.m.groups.length() { at = Vec3 { x: ms.m.groups.get(ms.sel).px, y: ms.m.groups.get(ms.sel).py, z: ms.m.groups.get(ms.sel).pz }; }
+        em_add_group(&mut ms.m, "group {ms.m.groups.length() + 1}", ms.sel, at.x, at.y, at.z);
+        ms.sel = ms.m.groups.length() - 1;
+        ms.dirty = true;
+    }
+    var view_items = vec_of(menu_tick(ms.anim_open, "Animate mode"));
+    view_items.push(menu_tick(ms.show_layout, "Face places on the picture"));
+    view_items.push(menu_tick(ms.dark, "Dark mode"));
+    view_items.push(menu_tick(ms.soft, "Soft shadows"));
+    let view_pick = ui.menu("View", &view_items);
+    if view_pick == 0 {
+        if ms.anim_open { modeler_set_workspace(ms, 0); } else { modeler_set_workspace(ms, 2); }
+    }
+    if view_pick == 1 { ms.show_layout = !ms.show_layout; ms.tex_stale = true; }
+    if view_pick == 2 { ms.dark_toggle = true; }
+    if view_pick == 3 { ms.soft_toggle = true; }
+    let help_pick = ui.menu("Help", &vec_of("Keyboard shortcuts"));
+    if help_pick == 0 { ui.open_popup("Keyboard shortcuts"); }
+    let help_done = ui.dialog("Keyboard shortcuts", help_modeler_text(), &vec_of("Close"));
+
+    if do_save {
+        let problem = em_save_all(&ms.m, ms.path);
+        if problem == "" {
+            ms.dirty = false;
+            ms.status = "saved {ms.path}.gltf";
+            ms.files_stale = true;
+        } else {
+            ms.status = problem;
+        }
+    }
+
+    let over_ui = ui.wants_mouse();
+    let inside = v.contains(inp.x, inp.y);
+    if !over_ui && inp.wheel != 0.0f && inside {
+        ms.cam.dist = ms.cam.dist * (1.0f - 0.1f * inp.wheel);
+        if ms.cam.dist < 0.5f { ms.cam.dist = 0.5f; }
+        if ms.cam.dist > 60.0f { ms.cam.dist = 60.0f; }
+    }
+    if (inp.right || inp.middle) && inside {
+        if inp.right {
+            ms.cam.yaw = ms.cam.yaw + inp.dx * 0.01f;
+            ms.cam.pitch = ms.cam.pitch + inp.dy * 0.01f;
+            if ms.cam.pitch > 1.5f { ms.cam.pitch = 1.5f; }
+            if ms.cam.pitch < -1.5f { ms.cam.pitch = -1.5f; }
+        } else {
+            let rgt = ms.cam.right();
+            let upv = ms.cam.up_vec();
+            let k = ms.cam.dist * 0.0016f;
+            ms.cam.tx = ms.cam.tx - rgt.x * inp.dx * k + upv.x * inp.dy * k;
+            ms.cam.ty = ms.cam.ty - rgt.y * inp.dx * k + upv.y * inp.dy * k;
+            ms.cam.tz = ms.cam.tz - rgt.z * inp.dx * k + upv.z * inp.dy * k;
+        }
+    }
+
+    // the arrows: which is under the mouse, dragging one, and picking with a click
+    var c = Vec<Float> { data: [], len: 0 };
+    let has_sel = modeler_centre(ms, &mut c);
+    ms.hot_axis = -1;
+    var arrow_len = ms.cam.dist * 0.18f;
+    if has_sel && !over_ui && inside && ms.drag_axis < 0 {
+        let p0 = em_project(&ms.cam, v, c.get(0), c.get(1), c.get(2));
+        var best_d = 12.0f * 12.0f;
+        var a = 0;
+        while a < 3 {
+            let av = modeler_axis_vec(a);
+            let p1 = em_project(&ms.cam, v, c.get(0) + av.x * arrow_len, c.get(1) + av.y * arrow_len, c.get(2) + av.z * arrow_len);
+            // the distance from the mouse to the segment p0 - p1
+            let sx = p1.x - p0.x;
+            let sy = p1.y - p0.y;
+            let sl = sx * sx + sy * sy;
+            var tt = 0.0f;
+            if sl > 0.0001f { tt = ((inp.x - p0.x) * sx + (inp.y - p0.y) * sy) / sl; }
+            if tt < 0.0f { tt = 0.0f; }
+            if tt > 1.0f { tt = 1.0f; }
+            let qx = p0.x + sx * tt - inp.x;
+            let qy = p0.y + sy * tt - inp.y;
+            let dd = qx * qx + qy * qy;
+            if dd < best_d { best_d = dd; ms.hot_axis = a; }
+            a = a + 1;
+        }
+    }
+    // painting: on the sheet in the panel, or on the model
+    if ms.mode == 3 && !ms.anim_open {
+        let on_sheet = inp.x >= ms.sheet_x && inp.x < ms.sheet_x + ms.sheet_w && inp.y >= ms.sheet_y && inp.y < ms.sheet_y + ms.sheet_h;
+        if inp.pressed && ms.stroke == 0 {
+            if on_sheet {
+                ms.stroke = 1;
+            } else if !over_ui && inside && !inp.right && !inp.middle {
+                ms.stroke = 2;
+            }
+            if ms.stroke > 0 { ms.last_tx = -1; if ms.tool != 3 { modeler_push_undo(ms); } }
+            if ms.stroke > 0 && ms.tool == 2 { ms.last_tx = -1; }
+        }
+        if ms.stroke > 0 && !inp.down { ms.stroke = 0; ms.last_tx = -1; }
+        if ms.stroke == 1 && inp.down {
+            var tx = ((inp.x - ms.sheet_x) / ms.sheet_w * (ms.m.tex_w as Float)) as Int;
+            var ty = ((inp.y - ms.sheet_y) / ms.sheet_h * (ms.m.tex_h as Float)) as Int;
+            if tx < 0 { tx = 0; }
+            if ty < 0 { ty = 0; }
+            if tx >= ms.m.tex_w { tx = ms.m.tex_w - 1; }
+            if ty >= ms.m.tex_h { ty = ms.m.tex_h - 1; }
+            modeler_paint_at(ms, tx, ty, inp.pressed, true);
+        }
+        if ms.stroke == 2 && inp.down {
+            var uv = Vec<Float> { data: [], len: 0 };
+            let hit_face = em_pick_uv(&ms.m, &cam_ray(&ms.cam, v, inp.x, inp.y), &mut uv);
+            if hit_face >= 0 {
+                let tx = (uv.get(0) * (ms.m.tex_w as Float)) as Int;
+                let ty = (uv.get(1) * (ms.m.tex_h as Float)) as Int;
+                var near = false;
+                if ms.last_tx >= 0 && abs_int(tx - ms.last_tx) < 6 && abs_int(ty - ms.last_ty) < 6 { near = true; }
+                modeler_paint_at(ms, tx, ty, inp.pressed, near);
+            }
+        }
+    }
+    if inp.pressed && !over_ui && inside && ms.mode != 3 && !ms.anim_open {
+        if ms.hot_axis >= 0 {
+            modeler_push_undo(ms);
+            ms.drag_axis = ms.hot_axis;
+        } else if ms.mode == 1 {
+            let hit = em_pick_vertex(&ms.m, &ms.cam, v, inp.x, inp.y, 14.0f);
+            if !inp.shift { ms.sel_v = Vec<Int> { data: [], len: 0 }; }
+            if hit >= 0 {
+                if ms.sel_v.contains(hit) { ms.sel_v.remove(ms.sel_v.index_of(hit)); } else { ms.sel_v.push(hit); }
+            }
+        } else {
+            var hit = em_pick_face(&ms.m, &cam_ray(&ms.cam, v, inp.x, inp.y));
+            if hit >= 0 && modeler_is_hidden(ms, ms.m.group_of.get(hit)) { hit = -1; }
+            if ms.mode == 2 {
+                if !inp.shift { ms.sel_f = Vec<Int> { data: [], len: 0 }; }
+                if hit >= 0 {
+                    if ms.sel_f.contains(hit) { ms.sel_f.remove(ms.sel_f.index_of(hit)); } else { ms.sel_f.push(hit); }
+                }
+            } else if hit >= 0 {
+                ms.sel = ms.m.group_of.get(hit);
+            }
+        }
+    }
+    if ms.drag_axis >= 0 {
+        if inp.down && has_sel {
+            let av = modeler_axis_vec(ms.drag_axis);
+            let p0 = em_project(&ms.cam, v, c.get(0), c.get(1), c.get(2));
+            let p1 = em_project(&ms.cam, v, c.get(0) + av.x * arrow_len, c.get(1) + av.y * arrow_len, c.get(2) + av.z * arrow_len);
+            let sx = p1.x - p0.x;
+            let sy = p1.y - p0.y;
+            let sl = sx * sx + sy * sy;
+            if sl > 0.0001f {
+                let amount = ((inp.dx * sx + inp.dy * sy) / sl) * arrow_len;
+                modeler_move_selection(ms, av.x * amount, av.y * amount, av.z * amount);
+            }
+        } else {
+            ms.drag_axis = -1;
+        }
+    }
+    var unsaved_buttons = vec_of("Save");
+    unsaved_buttons.push("Don't save"); unsaved_buttons.push("Cancel");
+    let unsaved_ans = ui.dialog("Unsaved changes", "The model has changes that are not saved. Save them first?", &unsaved_buttons);
+    if unsaved_ans == 0 {
+        let problem = em_save_all(&ms.m, ms.path);
+        if problem == "" { ms.dirty = false; ms.status = "saved {ms.path}.gltf"; ms.go = ms.pending; } else { ms.status = problem; }
+        ms.pending = 0;
+    }
+    if unsaved_ans == 1 { ms.dirty = false; ms.go = ms.pending; ms.pending = 0; }
+    if unsaved_ans == 2 { ms.pending = 0; }
+    // the work that was asked for and is now allowed
+    if ms.go > 0 {
+        let action = ms.go;
+        ms.go = 0;
+        let start_dir = picker_relative(ms.root, modeler_dir_of(ms.path), "assets/models");
+        if action == 1 { modeler_fresh(ms); }
+        if action == 2 { picker_open(picker, ms.root, "Open a model", start_dir, &vec_of(".mesh.json"), false, "", 3, ""); }
+        if action == 3 {
+            var import_exts = vec_of(".glb");
+            import_exts.push(".gltf"); import_exts.push(".obj");
+            picker_open(picker, ms.root, "Import a model", start_dir, &import_exts, false, "", 4, "");
+        }
+        if action == 4 { back = true; }
+        if action == 5 { ms.exit = true; }
+    }
+    if ms.stale { modeler_rebuild(ms); } else if ms.tex_stale { modeler_rebuild_textures(ms); }
+    modeler_draw(ms, v, fb_w, fb_h, lit, cube, white, shadow);
+    return back;
+}

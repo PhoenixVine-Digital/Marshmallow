@@ -1,0 +1,273 @@
+// Keyframe animation of the modeler: a model has animations; an animation has keys; a key says how one group is posed at one time. A pose is an offset from where
+// the group rests (x, y, z), a turn about the group's pivot (degrees about x, y, z, applied as y then x then z) and a scale (x, y, z). Between two keys of a group the pose
+// is blended in a straight line (the turn as the nearest way round), before the first it is the first, after the last it is the last. Saved into the glTF as the
+// animation of the group's node, so the engine plays it.
+
+struct MKey {
+    group: Int,
+    time: Float,
+    px: Float,
+    py: Float,
+    pz: Float,
+    rx: Float,
+    ry: Float,
+    rz: Float,
+    sx: Float,
+    sy: Float,
+    sz: Float,
+    // how the pose changes from this key to the next: 0 straight, 1 slow at both ends, 2 holds and jumps at the next key, 3 starts slowly, 4 ends slowly
+    ease: Int,
+}
+
+struct MAnim {
+    name: String,
+    length: Float,
+    looping: Bool,
+    // all the keys, in time order
+    keys: Vec<MKey>,
+}
+
+fn em_copy_anims(a: &Vec<MAnim>) -> Vec<MAnim> {
+    var out = Vec<MAnim> { data: [], len: 0 };
+    var i = 0;
+    while i < a.length() {
+        var keys = Vec<MKey> { data: [], len: 0 };
+        var k = 0;
+        while k < a.get(i).keys.length() {
+            let o = a.get(i).keys.get(k);
+            keys.push(MKey { group: o.group, time: o.time, px: o.px, py: o.py, pz: o.pz, rx: o.rx, ry: o.ry, rz: o.rz, sx: o.sx, sy: o.sy, sz: o.sz, ease: o.ease });
+            k = k + 1;
+        }
+        out.push(MAnim { name: a.get(i).name, length: a.get(i).length, looping: a.get(i).looping, keys: keys });
+        i = i + 1;
+    }
+    return out;
+}
+
+fn em_anim_new(name: String) -> MAnim {
+    return MAnim { name: name, length: 1.0f, looping: true, keys: Vec<MKey> { data: [], len: 0 } };
+}
+
+// The numbers of a pose in a list: px, py, pz, rx, ry, rz, sx, sy, sz.
+fn em_pose_rest() -> Vec<Float> {
+    var v = vec_of(0.0f);
+    v.push(0.0f); v.push(0.0f); v.push(0.0f); v.push(0.0f); v.push(0.0f); v.push(1.0f); v.push(1.0f); v.push(1.0f);
+    return v;
+}
+
+fn em_key_values(k: &MKey) -> Vec<Float> {
+    var v = vec_of(k.px);
+    v.push(k.py); v.push(k.pz); v.push(k.rx); v.push(k.ry); v.push(k.rz); v.push(k.sx); v.push(k.sy); v.push(k.sz);
+    return v;
+}
+
+// The numbers of the keys of group `g`, in time order.
+fn em_group_keys(a: &MAnim, g: Int) -> Vec<Int> {
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < a.keys.length() {
+        if a.keys.get(i).group == g { out.push(i); }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Which key of group `g` is at time `t` (within a thousandth of a second), or -1.
+fn em_key_at(a: &MAnim, g: Int, t: Float) -> Int {
+    var i = 0;
+    while i < a.keys.length() {
+        if a.keys.get(i).group == g && abs_f(a.keys.get(i).time - t) < 0.0005f { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// Gives group `g` the pose `v` (nine numbers) at time `t`: changes the key there, or adds one.
+fn em_key_set(a: &mut MAnim, g: Int, t: Float, v: &Vec<Float>) {
+    let at = em_key_at(a, g, t);
+    var ease_kept = 0;
+    if at >= 0 { ease_kept = a.keys.get(at).ease; }
+    let key = MKey { group: g, time: t, px: v.get(0), py: v.get(1), pz: v.get(2), rx: v.get(3), ry: v.get(4), rz: v.get(5), sx: v.get(6), sy: v.get(7), sz: v.get(8), ease: ease_kept };
+    if at >= 0 { a.keys.set(at, key); return; }
+    var pos = a.keys.length();
+    var i = 0;
+    while i < a.keys.length() {
+        if a.keys.get(i).time > t { pos = i; i = a.keys.length(); }
+        i = i + 1;
+    }
+    a.keys.insert(pos, key);
+}
+
+// Changes how the pose goes from the key of group `g` at time `t` to its next key (see `MKey`).
+fn em_key_set_ease(a: &mut MAnim, g: Int, t: Float, ease: Int) {
+    let at = em_key_at(a, g, t);
+    if at < 0 { return; }
+    var k = a.keys.get(at);
+    k.ease = ease;
+    a.keys.set(at, k);
+}
+
+fn em_key_delete(a: &mut MAnim, g: Int, t: Float) {
+    let at = em_key_at(a, g, t);
+    if at >= 0 { a.keys.remove(at); }
+}
+
+// The keys before and after time `t` for group `g`: out gets (the number of the key at or before t or -1, the number of the key after t or -1).
+fn em_bracket(a: &MAnim, g: Int, t: Float, out: &mut Vec<Int>) {
+    var before = -1;
+    var after = -1;
+    var i = 0;
+    while i < a.keys.length() {
+        let k = a.keys.get(i);
+        if k.group == g {
+            if k.time <= t + 0.0005f { before = i; }
+            else if after < 0 { after = i; }
+        }
+        i = i + 1;
+    }
+    out.clear();
+    out.push(before);
+    out.push(after);
+}
+
+// How far (0 to 1) a change has got when `f` of the way from one key to the next, by the easing of the first of them.
+fn em_ease(kind: Int, f: Float) -> Float {
+    if kind == 1 { return f * f * (3.0f - 2.0f * f); }
+    if kind == 2 { return 0.0f; }
+    if kind == 3 { return f * f; }
+    if kind == 4 { return 1.0f - (1.0f - f) * (1.0f - f); }
+    return f;
+}
+
+fn em_ease_names() -> Vec<String> {
+    var v = vec_of("straight");
+    v.push("slow at both ends"); v.push("hold, then jump"); v.push("start slowly"); v.push("end slowly");
+    return v;
+}
+
+// The nine numbers of group `g`'s pose at time `t` (blended by the easing of the key before it: what the pose fields show).
+fn em_sample_euler(a: &MAnim, g: Int, t: Float) -> Vec<Float> {
+    var br = Vec<Int> { data: [], len: 0 };
+    em_bracket(a, g, t, &mut br);
+    let before = br.get(0);
+    let after = br.get(1);
+    if before < 0 && after < 0 { return em_pose_rest(); }
+    if before < 0 { return em_key_values(&a.keys.get(after)); }
+    if after < 0 { return em_key_values(&a.keys.get(before)); }
+    let k0 = a.keys.get(before);
+    let k1 = a.keys.get(after);
+    let f = em_ease(k0.ease, (t - k0.time) / (k1.time - k0.time));
+    let v0 = em_key_values(&k0);
+    let v1 = em_key_values(&k1);
+    var out = Vec<Float> { data: [], len: 0 };
+    var i = 0;
+    while i < 9 { out.push(v0.get(i) + (v1.get(i) - v0.get(i)) * f); i = i + 1; }
+    return out;
+}
+
+// A turn of rx, ry, rz degrees (y first, then x, then z) as a quaternion: x, y, z, w.
+fn em_euler_quat(rx: Float, ry: Float, rz: Float) -> Vec<Float> {
+    let d = 0.017453292f * 0.5f;
+    let sx = Math::sin((rx * d) as Double) as Float; let cx = Math::cos((rx * d) as Double) as Float;
+    let sy = Math::sin((ry * d) as Double) as Float; let cy = Math::cos((ry * d) as Double) as Float;
+    let sz = Math::sin((rz * d) as Double) as Float; let cz = Math::cos((rz * d) as Double) as Float;
+    // qy * qx
+    let ax = cy * sx;
+    let ay = sy * cx;
+    let az = 0.0f - sy * sx;
+    let aw = cy * cx;
+    // (qy * qx) * qz, qz = (0, 0, sz, cz)
+    var q = vec_of(aw * 0.0f + ax * cz + ay * sz - az * 0.0f);
+    q.push(aw * 0.0f - ax * sz + ay * cz + az * 0.0f);
+    q.push(aw * sz + ax * 0.0f - ay * 0.0f + az * cz);
+    q.push(aw * cz - ax * 0.0f - ay * 0.0f - az * sz);
+    return q;
+}
+
+// The quaternion of group `g`'s pose at time `t`, blended the nearest way round (x, y, z, w).
+fn em_sample_quat(a: &MAnim, g: Int, t: Float) -> Vec<Float> {
+    var br = Vec<Int> { data: [], len: 0 };
+    em_bracket(a, g, t, &mut br);
+    let before = br.get(0);
+    let after = br.get(1);
+    if before < 0 && after < 0 { return em_euler_quat(0.0f, 0.0f, 0.0f); }
+    if before < 0 { return em_euler_quat(a.keys.get(after).rx, a.keys.get(after).ry, a.keys.get(after).rz); }
+    if after < 0 { return em_euler_quat(a.keys.get(before).rx, a.keys.get(before).ry, a.keys.get(before).rz); }
+    let k0 = a.keys.get(before);
+    let k1 = a.keys.get(after);
+    let f = em_ease(k0.ease, (t - k0.time) / (k1.time - k0.time));
+    let q0 = em_euler_quat(k0.rx, k0.ry, k0.rz);
+    var q1 = em_euler_quat(k1.rx, k1.ry, k1.rz);
+    let dot = q0.get(0) * q1.get(0) + q0.get(1) * q1.get(1) + q0.get(2) * q1.get(2) + q0.get(3) * q1.get(3);
+    if dot < 0.0f {
+        let o = em_euler_quat(k1.rx, k1.ry, k1.rz);
+        q1 = vec_of(0.0f - o.get(0));
+        q1.push(0.0f - o.get(1)); q1.push(0.0f - o.get(2)); q1.push(0.0f - o.get(3));
+    }
+    var out = vec_of(q0.get(0) + (q1.get(0) - q0.get(0)) * f);
+    out.push(q0.get(1) + (q1.get(1) - q0.get(1)) * f);
+    out.push(q0.get(2) + (q1.get(2) - q0.get(2)) * f);
+    out.push(q0.get(3) + (q1.get(3) - q0.get(3)) * f);
+    let len = Math::sqrt((out.get(0) * out.get(0) + out.get(1) * out.get(1) + out.get(2) * out.get(2) + out.get(3) * out.get(3)) as Double) as Float;
+    if len > 0.000001f {
+        var i = 0;
+        while i < 4 { out.set(i, out.get(i) / len); i = i + 1; }
+    }
+    return out;
+}
+
+// The matrix of a turn given as a quaternion (x, y, z, w).
+fn em_quat_matrix(q: &Vec<Float>) -> Mat4 {
+    let x = q.get(0);
+    let y = q.get(1);
+    let z = q.get(2);
+    let w = q.get(3);
+    var m = Mat4::identity();
+    m.m00 = 1.0f - 2.0f * (y * y + z * z); m.m01 = 2.0f * (x * y - z * w); m.m02 = 2.0f * (x * z + y * w);
+    m.m10 = 2.0f * (x * y + z * w); m.m11 = 1.0f - 2.0f * (x * x + z * z); m.m12 = 2.0f * (y * z - x * w);
+    m.m20 = 2.0f * (x * z - y * w); m.m21 = 2.0f * (y * z + x * w); m.m22 = 1.0f - 2.0f * (x * x + y * y);
+    return m;
+}
+
+// Where group `g` rests relative to its parent: its pivot less the parent's pivot.
+fn em_rest_offset(m: &EditMesh, g: Int) -> Vec3 {
+    let gr = m.groups.get(g);
+    if gr.parent < 0 { return Vec3 { x: gr.px, y: gr.py, z: gr.pz }; }
+    let p = m.groups.get(gr.parent);
+    return Vec3 { x: gr.px - p.px, y: gr.py - p.py, z: gr.pz - p.pz };
+}
+
+// The matrix that takes group `g`'s own space (its pivot at the origin) to the model's space, with the pose of animation `anim` at time `t` (`posed` false: at rest).
+fn em_group_world(m: &EditMesh, anim: &MAnim, posed: Bool, g: Int, t: Float, depth: Int) -> Mat4 {
+    let rest = em_rest_offset(m, g);
+    var local = Mat4::translation(rest.x, rest.y, rest.z);
+    if posed {
+        let e = em_sample_euler(anim, g, t);
+        let q = em_sample_quat(anim, g, t);
+        local = Mat4::translation(rest.x + e.get(0), rest.y + e.get(1), rest.z + e.get(2)).multiply(&em_quat_matrix(&q)).multiply(&Mat4::scaling(e.get(6), e.get(7), e.get(8)));
+    }
+    let parent = m.groups.get(g).parent;
+    if parent >= 0 && depth < 64 { return em_group_world(m, anim, posed, parent, t, depth + 1).multiply(&local); }
+    return local;
+}
+
+// Takes the keys of group `g` out of every animation and numbers the groups after it one lower (the group itself has gone).
+fn em_anim_drop_group(m: &mut EditMesh, g: Int) {
+    var a = 0;
+    while a < m.anims.length() {
+        var keys = Vec<MKey> { data: [], len: 0 };
+        var i = 0;
+        while i < m.anims.get(a).keys.length() {
+            var k = m.anims.get(a).keys.get(i);
+            if k.group != g {
+                if k.group > g { k.group = k.group - 1; }
+                keys.push(k);
+            }
+            i = i + 1;
+        }
+        var an = m.anims.get(a);
+        an.keys = keys;
+        m.anims.set(a, an);
+        a = a + 1;
+    }
+}

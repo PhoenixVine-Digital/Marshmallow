@@ -18,7 +18,7 @@ import json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MM = os.path.abspath(os.path.join(HERE, '..'))
-HF = os.path.abspath(os.path.join(HERE, '..', '..', 'HarmonicFoundry'))
+HF = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..', 'HarmonicFoundry'))
 GOLDEN = os.path.join(HERE, 'golden')
 OUT = os.path.join(HERE, 'out')
 BASELINE = os.path.join(HERE, 'perf_baseline.json')

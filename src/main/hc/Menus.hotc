@@ -1,0 +1,308 @@
+// The menu bar of Marshmallow (File, Edit, Add, View, ...): titles along the top whose menus drop down under them, as in most programs. A title is a button; its menu is the
+// toolkit's pop-up menu (`ui.menu`), opened under the title and closed by a click anywhere else, by Escape, or by clicking the title again.
+
+// The pop-up that was open when the mouse button last went down: a press outside a menu closes it before the title under the mouse reports its click (a click
+// is the button coming up), so the title looks here to tell "I was open: close" from "open me".
+static MENU_WAS: String = "";
+
+// Call once a frame before the titles are made.
+fn menu_note_press(ui: &mut Ui) {
+    if ui.pressed { MENU_WAS = ui.popup_key; }
+}
+
+// A title in the bar (in the row being made); its menu is the one `ui.menu("menu:<title>", ...)` draws.
+fn menu_title(ui: &mut Ui, title: String) {
+    let key = title.substring(0, title.length());
+    if ui.button_styled(title, ui.popup_key == key) {
+        if MENU_WAS == key {
+            ui.close_popup();
+        } else {
+            ui.open_popup(key);
+            ui.popup_x = ui.rx;
+            ui.popup_y = ui.ry + 34.0f;
+        }
+    }
+}
+
+// "[x] text" or "[ ] text": a menu line that is a tick box.
+fn menu_tick(on: Bool, text: String) -> String {
+    if on { return "[x] {text}"; }
+    return "[ ] {text}";
+}
+
+// The text of the Help menu's keyboard dialog for the scene editor.
+fn help_scene_text() -> String {
+    return "Ctrl+S save   Ctrl+Z undo   Ctrl+Y redo   Ctrl+D duplicate   Ctrl+A select all   Delete delete\nTab switches between the map and 3D   1 2 3 pick the Move, Resize and Turn tools\nRight drag orbits, middle drag slides the view, the wheel zooms   Shift adds to the selection\nF3 shows the frame figures   F11 fills the screen\nThe Modeler menu opens the model editor (models, painting, animation).";
+}
+
+fn help_modeler_text() -> String {
+    return "Ctrl+S save   Ctrl+Z undo   Ctrl+Y redo   Delete removes the selected faces\nThe Edit panel's Group, Vertex, Face and Paint say what a click picks (Shift adds)\nDrag an arrow to move the selection; Extrude, Merge and Mirror are in the Edit panel\nAnimate opens the animation panel: set the time, change a pose number to key it\nRight drag orbits, middle drag slides the view, the wheel zooms";
+}
+
+// ---- the window's own title bar ----
+//
+// The window has no frame of the system's: this bar is the top of it. The name, the menu titles and the file's name run along it, the buttons to make the window small,
+// big again and to close it are at the right end, a drag on the empty part of the bar moves the window (a double click makes it big or normal again), and a drag at the
+// right or bottom edge, or the corner, changes its size.
+
+extern class GLFWW = "org.lwjgl.glfw.GLFW" {
+    static fn glfwWindowHint(hint: Int, value: Int) -> Unit;
+    static fn glfwSetWindowPos(window: Long, x: Int, y: Int) -> Unit;
+    static fn glfwGetWindowPos(window: Long, x: [Int], y: [Int]) -> Unit;
+    static fn glfwGetWindowSize(window: Long, w: [Int], h: [Int]) -> Unit;
+    static fn glfwSetWindowSize(window: Long, w: Int, h: Int) -> Unit;
+    static fn glfwIconifyWindow(window: Long) -> Unit;
+    static fn glfwMaximizeWindow(window: Long) -> Unit;
+    static fn glfwRestoreWindow(window: Long) -> Unit;
+    static fn glfwGetWindowAttrib(window: Long, attrib: Int) -> Int;
+    static fn glfwSetWindowShouldClose(window: Long, value: Bool) -> Unit;
+}
+
+// GLFW_DECORATED and GLFW_MAXIMIZED
+fn glfw_decorated() -> Int { return 131077; }
+fn glfw_maximized() -> Int { return 131080; }
+
+fn title_bar_height() -> Float { return 36.0f; }
+
+struct TitleBar {
+    // 0 nothing, 1 moving the window, 2 sizing it by the right edge, 3 by the bottom edge, 4 by the corner
+    drag: Int,
+    grab_x: Float,
+    grab_y: Float,
+    start_w: Int,
+    start_h: Int,
+    last_click: Float,
+    // the mode tab clicked this frame (-1 for none), and whether the close button was (the program decides what to do: ask about unsaved work, or close)
+    tab_click: Int,
+    close_click: Bool,
+}
+
+fn title_bar_new() -> TitleBar {
+    return TitleBar { drag: 0, grab_x: 0.0f, grab_y: 0.0f, start_w: 0, start_h: 0, last_click: -10.0f, tab_click: -1, close_click: false };
+}
+
+// Draws the bar and does its work. `menus` are the titles; `title` is the file's name after them. `now` is the time in seconds (for the double click).
+fn title_bar(ui: &mut Ui, tb: &mut TitleBar, handle: Long, lay_w: Float, lay_h: Float, mx: Float, my: Float, down: Bool, pressed: Bool, now: Float, title: String, menus: &Vec<String>, tabs: &Vec<String>, tab_active: Int) {
+    menu_note_press(ui);
+    tb.tab_click = -1;
+    tb.close_click = false;
+    let h = title_bar_height();
+    ui.push_box(0.0f, 0.0f, lay_w, h, 0.0f, 0.0f, 3, -1, 0.0f);
+    ui.push_box(0.0f, h - 2.0f, lay_w, 2.0f, 0.0f, 0.0f, 2, -1, 0.0f);
+    let text_y = (h - 2.0f - ui.th(1, 1.0f)) * 0.5f;
+    ui.push_text("Marshmallow", 14.0f, text_y, 1.0f, 0);
+    var x = 14.0f + ui.tw("Marshmallow", 1.0f) + 26.0f;
+    let menus_from = x - 8.0f;
+    var i = 0;
+    while i < menus.length() {
+        let label = menus.get(i);
+        let w = ui.tw(label, 1.0f) + 24.0f;
+        let id = ui.next_id;
+        ui.next_id = ui.next_id + 1;
+        let state = ui.interact(id, x, 4.0f, w, h - 10.0f);
+        let open = ui.popup_key == label;
+        var ink = 0;
+        if open || state == 1 || state == 2 {
+            ui.push_box(x, 4.0f, w, h - 10.0f, 6.0f, 0.0f, 4, -1, 0.0f);
+            ink = 2;
+        }
+        ui.push_text(label, x + 12.0f, text_y, 1.0f, ink);
+        if state == 3 {
+            if MENU_WAS == label {
+                ui.close_popup();
+            } else {
+                ui.open_popup(label);
+                ui.popup_x = x;
+                ui.popup_y = h;
+            }
+        }
+        x = x + w + 4.0f;
+        i = i + 1;
+    }
+    let menus_to = x;
+    // the buttons at the right: make small, big or normal, close
+    let bw = 46.0f;
+    let bx = lay_w - 3.0f * bw;
+    var maximized = GLFWW::glfwGetWindowAttrib(handle, glfw_maximized()) == 1;
+    // the mode tabs (Edit, Paint, Animate in the modeler), just before the window buttons
+    var tabs_w = 0.0f;
+    var tw_i = 0;
+    while tw_i < tabs.length() { tabs_w = tabs_w + ui.tw(tabs.get(tw_i), 1.0f) + 28.0f; tw_i = tw_i + 1; }
+    var tabs_from = bx;
+    if tabs.length() > 0 { tabs_from = bx - tabs_w - 16.0f; }
+    var tab_x = tabs_from + 8.0f;
+    var tab_i = 0;
+    while tab_i < tabs.length() {
+        let tab_label = tabs.get(tab_i);
+        let tab_w = ui.tw(tab_label, 1.0f) + 24.0f;
+        let tab_id = ui.next_id;
+        ui.next_id = ui.next_id + 1;
+        let tab_state = ui.interact(tab_id, tab_x, 4.0f, tab_w, h - 10.0f);
+        var tab_ink = 0;
+        if tab_i == tab_active || tab_state == 1 || tab_state == 2 {
+            ui.push_box(tab_x, 4.0f, tab_w, h - 10.0f, 6.0f, 0.0f, 4, -1, 0.0f);
+            tab_ink = 2;
+        }
+        ui.push_text(tab_label, tab_x + 12.0f, text_y, 1.0f, tab_ink);
+        if tab_state == 3 { tb.tab_click = tab_i; }
+        tab_x = tab_x + tab_w + 4.0f;
+        tab_i = tab_i + 1;
+    }
+    var b = 0;
+    while b < 3 {
+        let id = ui.next_id;
+        ui.next_id = ui.next_id + 1;
+        let state = ui.interact(id, bx + (b as Float) * bw, 0.0f, bw, h - 2.0f);
+        var ink = 0;
+        if state == 1 || state == 2 {
+            ui.push_box(bx + (b as Float) * bw, 0.0f, bw, h - 2.0f, 0.0f, 0.0f, 4, -1, 0.0f);
+            ink = 2;
+        }
+        var glyph = "-";
+        if b == 1 { glyph = "[]"; }
+        if b == 2 { glyph = "x"; }
+        ui.push_text(glyph, bx + (b as Float) * bw + (bw - ui.tw(glyph, 1.0f)) * 0.5f, text_y, 1.0f, ink);
+        if state == 3 {
+            if b == 0 { GLFWW::glfwIconifyWindow(handle); }
+            if b == 1 {
+                if maximized { GLFWW::glfwRestoreWindow(handle); } else { GLFWW::glfwMaximizeWindow(handle); }
+            }
+            if b == 2 { tb.close_click = true; }
+        }
+        b = b + 1;
+    }
+    // the file's name, in what room is left between the menus and the buttons
+    var room = tabs_from - menus_to - 24.0f;
+    var shown = title;
+    while shown.length() > 3 && ui.tw(shown, 1.0f) > room { shown = shown.substring(0, shown.length() - 1); }
+    if room > 40.0f { ui.push_text(shown, menus_to + 12.0f, text_y, 1.0f, 0); }
+    // a grip in the corner (not when the window fills the screen)
+    if !maximized {
+        ui.push_box(lay_w - 14.0f, lay_h - 4.0f, 10.0f, 2.0f, 0.0f, 0.0f, 2, -1, 0.0f);
+        ui.push_box(lay_w - 4.0f, lay_h - 14.0f, 2.0f, 10.0f, 0.0f, 0.0f, 2, -1, 0.0f);
+    }
+    // moving and sizing the window with the mouse
+    if pressed && tb.drag == 0 && !maximized {
+        let at_right = mx >= lay_w - 8.0f;
+        let at_bottom = my >= lay_h - 8.0f;
+        if at_right && at_bottom { tb.drag = 4; }
+        else if at_right { tb.drag = 2; }
+        else if at_bottom { tb.drag = 3; }
+        else if my >= 0.0f && my < h && (mx < menus_from || mx > menus_to) && mx < tabs_from { tb.drag = 1; }
+        if tb.drag > 0 {
+            tb.grab_x = mx;
+            tb.grab_y = my;
+            var sw = [0; 1];
+            var sh = [0; 1];
+            GLFWW::glfwGetWindowSize(handle, sw, sh);
+            tb.start_w = sw[0];
+            tb.start_h = sh[0];
+        }
+    }
+    // a double click on the bar makes the window big or normal again
+    if pressed && my >= 0.0f && my < h && (mx < menus_from || mx > menus_to) && mx < tabs_from {
+        if now - tb.last_click < 0.4f {
+            if maximized { GLFWW::glfwRestoreWindow(handle); } else { GLFWW::glfwMaximizeWindow(handle); }
+            tb.drag = 0;
+            tb.last_click = -10.0f;
+        } else {
+            tb.last_click = now;
+        }
+    }
+    if tb.drag > 0 && down {
+        if tb.drag == 1 {
+            var px = [0; 1];
+            var py = [0; 1];
+            GLFWW::glfwGetWindowPos(handle, px, py);
+            GLFWW::glfwSetWindowPos(handle, px[0] + ((mx - tb.grab_x) as Int), py[0] + ((my - tb.grab_y) as Int));
+        } else {
+            var nw = tb.start_w;
+            var nh = tb.start_h;
+            if tb.drag == 2 || tb.drag == 4 { nw = tb.start_w + ((mx - tb.grab_x) as Int); }
+            if tb.drag == 3 || tb.drag == 4 { nh = tb.start_h + ((my - tb.grab_y) as Int); }
+            if nw < 640 { nw = 640; }
+            if nh < 480 { nh = 480; }
+            GLFWW::glfwSetWindowSize(handle, nw, nh);
+        }
+    } else {
+        tb.drag = 0;
+    }
+}
+
+// The name of a project folder: its last part ("../Marshmallow" is "Marshmallow").
+fn project_name(root: String) -> String {
+    var r = root;
+    while r.length() > 1 && (str_ends_with(r, "/") || str_ends_with(r, "\\")) { r = r.substring(0, r.length() - 1); }
+    var cut = str_last_index_of(r, "/");
+    let cut2 = str_last_index_of(r, "\\");
+    if cut2 > cut { cut = cut2; }
+    if cut >= 0 && cut < r.length() - 1 { return r.substring(cut + 1, r.length()); }
+    return r;
+}
+
+// ---- the look: light (paper) or dark ----
+
+fn set_pal(ui: &mut Ui, i: Int, r: Float, g: Float, b: Float, a: Float) {
+    ui.pal[i * 4] = r;
+    ui.pal[i * 4 + 1] = g;
+    ui.pal[i * 4 + 2] = b;
+    ui.pal[i * 4 + 3] = a;
+}
+
+// Sets the colours of the interface: the paper and the ink change places (dark paper, light ink), the accents are lifted a little to stand on it. The picture of the 3D view
+// is not part of it.
+fn apply_theme(ui: &mut Ui, dark: Bool) {
+    if dark {
+        set_pal(ui, 0, 0.125f, 0.110f, 0.165f, 1.0f);
+        set_pal(ui, 1, 0.175f, 0.155f, 0.225f, 1.0f);
+        set_pal(ui, 2, 0.925f, 0.905f, 0.965f, 1.0f);
+        set_pal(ui, 3, 0.600f, 0.450f, 0.900f, 1.0f);
+        set_pal(ui, 4, 0.300f, 0.250f, 0.460f, 1.0f);
+        set_pal(ui, 8, 0.925f, 0.905f, 0.965f, 0.14f);
+    } else {
+        set_pal(ui, 0, 0.965f, 0.945f, 0.890f, 1.0f);
+        set_pal(ui, 1, 0.918f, 0.890f, 0.816f, 1.0f);
+        set_pal(ui, 2, 0.153f, 0.114f, 0.204f, 1.0f);
+        set_pal(ui, 3, 0.486f, 0.337f, 0.753f, 1.0f);
+        set_pal(ui, 4, 0.835f, 0.773f, 0.949f, 1.0f);
+        set_pal(ui, 8, 0.153f, 0.114f, 0.204f, 0.14f);
+    }
+}
+
+// The chosen look is kept in `marshmallow_theme.txt` beside the program: "dark" or "light", and "soft" on a second line when the dotted shadows are wanted (without it the look is flat).
+// `WHISK_THEME=dark` (or light) and `WHISK_SOFT=1` override it, test hooks.
+fn theme_file_lines() -> Vec<String> {
+    match fs_read_file("marshmallow_theme.txt") {
+        Ok { value: text } => { return str_split(text, "\n"); }
+        Err { error: e } => { return Vec<String> { data: [], len: 0 }; }
+    }
+}
+
+fn theme_load() -> Bool {
+    let from_env = EnvW::getenv("WHISK_THEME");
+    if from_env != null { return from_env == "dark"; }
+    let lines = theme_file_lines();
+    if lines.length() > 0 { return lines.get(0).trim() == "dark"; }
+    return false;
+}
+
+fn soft_load() -> Bool {
+    if EnvW::getenv("WHISK_SOFT") != null { return true; }
+    let lines = theme_file_lines();
+    var i = 1;
+    while i < lines.length() {
+        if lines.get(i).trim() == "soft" { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn theme_save(dark: Bool, soft: Bool) {
+    var word = "light";
+    if dark { word = "dark"; }
+    if soft { word = "{word}\nsoft"; }
+    match fs_write_file("marshmallow_theme.txt", word) {
+        Ok { value: done } => {}
+        Err { error: e } => {}
+    }
+}

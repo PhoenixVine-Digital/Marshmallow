@@ -1,0 +1,234 @@
+// Bringing a model made elsewhere (glTF, glb, obj) into the modeler, to look at and to change.
+//
+// Each node of the file becomes a group with its pivot where the node rests. Every triangle becomes a face (a vertex at the same place in a part is one vertex), put in
+// the group of the node that carries it, or for a skinned mesh in the group of the joint that moves it most. The picture is made from the materials: a flat colour for
+// each face (a picture on the model is sampled at the middle of each triangle: the detail of a texture is lost). Each animation becomes an animation of the model, with a
+// key for every time one of its tracks has one, for every node it moves. What is lost: the bending of a skinned mesh between joints (a mesh that is stiff on its joints, like
+// a blocky puppet, comes through whole), and nodes that rest turned or scaled (the rest is taken as not turned and not scaled).
+
+// The turn of a quaternion (x, y, z, w) as degrees about x, y, z, in the order the modeler applies them (y, then x, then z).
+fn em_quat_euler(x: Float, y: Float, z: Float, w: Float) -> Vec<Float> {
+    let r10 = 2.0f * (x * y + z * w);
+    let r11 = 1.0f - 2.0f * (x * x + z * z);
+    let r12 = 2.0f * (y * z - x * w);
+    let r02 = 2.0f * (x * z + y * w);
+    let r22 = 1.0f - 2.0f * (x * x + y * y);
+    let to_deg = 57.29578f;
+    var out = vec_of((MathW::atan2((0.0f - r12) as Double, MathW::sqrt((r10 * r10 + r11 * r11) as Double)) as Float) * to_deg);
+    out.push((MathW::atan2(r02 as Double, r22 as Double) as Float) * to_deg);
+    out.push((MathW::atan2(r10 as Double, r11 as Double) as Float) * to_deg);
+    return out;
+}
+
+// The colour (0xAARRGGBB) of a part's picture at (u, v), the picture repeating.
+fn em_sample_part(part: &ModelPart, u: Float, v: Float) -> Int {
+    let w = part.pixels.width;
+    let h = part.pixels.height;
+    if w <= 0 || h <= 0 { return em_argb(255, 200, 200, 200); }
+    var uu = u - ((u as Int) as Float);
+    var vv = v - ((v as Int) as Float);
+    if uu < 0.0f { uu = uu + 1.0f; }
+    if vv < 0.0f { vv = vv + 1.0f; }
+    var x = (uu * (w as Float)) as Int;
+    var y = (vv * (h as Float)) as Int;
+    if x >= w { x = w - 1; }
+    if y >= h { y = h - 1; }
+    return part.pixels.pixels[y * w + x];
+}
+
+// Reads the model at `path` into `out`; the empty string when it worked, else what went wrong. `density` is how many picture pixels a unit of the model gets.
+fn em_import(path: String, density: Float, out: &mut EditMesh) -> String {
+    let model = model_parse(path);
+    if !model.ok { return "cannot read the model {path}"; }
+    var m = em_new(32, 32);
+    let rest = model.pose(-1, 0.0f);
+    var g = 0;
+    if model.nodes.length() == 0 { em_add_group(&mut m, "model", -1, 0.0f, 0.0f, 0.0f); }
+    while g < model.nodes.length() {
+        let nd = model.nodes.get(g);
+        let w = rest.world.get(g);
+        var name = nd.name;
+        if name.length() == 0 { name = "node {g}"; }
+        em_add_group(&mut m, name, nd.parent, w.m03, w.m13, w.m23);
+        g = g + 1;
+    }
+    // a model with a picture gets finer places on the sheet, so the picture can be carried over
+    var has_tex = false;
+    var hp = 0;
+    while hp < model.parts.length() {
+        if model.parts.get(hp).pixel_id >= 0 && model.parts.get(hp).pixels.width > 0 { has_tex = true; }
+        hp = hp + 1;
+    }
+    var use_density = density;
+    if has_tex && use_density < 32.0f { use_density = 32.0f; }
+    // the faces
+    var colours = Vec<Int> { data: [], len: 0 };
+    var face_part = Vec<Int> { data: [], len: 0 };
+    var face_uv = Vec<Float> { data: [], len: 0 };
+    var uv_hold = em_cell_quad(0);
+    var pi = 0;
+    while pi < model.parts.length() {
+        let part = model.parts.get(pi);
+        var stride = 8;
+        if part.skinned { stride = 16; }
+        let first_vertex = em_vertex_count(&m);
+        let tris = part.idx.length / 3;
+        var t = 0;
+        while t < tris {
+            var ids = Vec<Int> { data: [], len: 0 };
+            var u_sum = 0.0f;
+            var v_sum = 0.0f;
+            var cuv = Vec<Float> { data: [], len: 0 };
+            var c = 0;
+            while c < 3 {
+                let vi = part.idx[3 * t + c];
+                let ox = part.verts[vi * stride];
+                let oy = part.verts[vi * stride + 1];
+                let oz = part.verts[vi * stride + 2];
+                var px = ox;
+                var py = oy;
+                var pz = oz;
+                if !part.skinned {
+                    px = part.local.m00 * ox + part.local.m01 * oy + part.local.m02 * oz + part.local.m03;
+                    py = part.local.m10 * ox + part.local.m11 * oy + part.local.m12 * oz + part.local.m13;
+                    pz = part.local.m20 * ox + part.local.m21 * oy + part.local.m22 * oz + part.local.m23;
+                }
+                // a vertex at the same place in this part is the same vertex
+                var found = -1;
+                var s = first_vertex;
+                while s < em_vertex_count(&m) {
+                    if abs_f(m.pos.get(3 * s) - px) < 0.0001f && abs_f(m.pos.get(3 * s + 1) - py) < 0.0001f && abs_f(m.pos.get(3 * s + 2) - pz) < 0.0001f { found = s; s = em_vertex_count(&m); }
+                    s = s + 1;
+                }
+                if found < 0 { found = em_add_vertex(&mut m, px, py, pz); }
+                ids.push(found);
+                u_sum = u_sum + part.verts[vi * stride + 6];
+                v_sum = v_sum + part.verts[vi * stride + 7];
+                cuv.push(part.verts[vi * stride + 6]);
+                cuv.push(part.verts[vi * stride + 7]);
+                c = c + 1;
+            }
+            // the group: the node of the part, or for a skinned mesh the joint with the most weight at the first corner
+            var node = part.node;
+            if part.skinned && part.skin >= 0 && part.skin < model.skins.length() {
+                let vi0 = part.idx[3 * t];
+                var best_k = 0;
+                var best_w = -1.0f;
+                var k = 0;
+                while k < 4 {
+                    let wt = part.verts[vi0 * stride + 12 + k];
+                    if wt > best_w { best_w = wt; best_k = k; }
+                    k = k + 1;
+                }
+                let joint = part.verts[vi0 * stride + 8 + best_k] as Int;
+                let skin = model.skins.get(part.skin);
+                if joint >= 0 && joint < skin.joints.length() { node = skin.joints.get(joint); }
+            }
+            if node < 0 || node >= m.groups.length() { node = 0; }
+            if ids.get(0) != ids.get(1) && ids.get(1) != ids.get(2) && ids.get(0) != ids.get(2) {
+                em_add_face(&mut m, ids.get(0), ids.get(1), ids.get(2), -1, node, &uv_hold);
+                face_part.push(pi);
+                var cu = 0;
+                while cu < 6 { face_uv.push(cuv.get(cu)); cu = cu + 1; }
+                if part.pixel_id >= 0 && part.pixels.width > 0 {
+                    colours.push(em_sample_part(&part, u_sum / 3.0f, v_sum / 3.0f));
+                } else {
+                    colours.push(em_argb(255, (part.tint_r * 255.0f + 0.5f) as Int, (part.tint_g * 255.0f + 0.5f) as Int, (part.tint_b * 255.0f + 0.5f) as Int));
+                }
+            }
+            t = t + 1;
+        }
+        pi = pi + 1;
+    }
+    // a place on the picture for every face, painted in its colour
+    em_place_new(&mut m, 0, use_density);
+    var rect = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < em_face_count(&m) {
+        em_face_rect(&m, f, &mut rect);
+        let src_part = model.parts.get(face_part.get(f));
+        let textured = src_part.pixel_id >= 0 && src_part.pixels.width > 0;
+        var y = rect.get(1);
+        while y < rect.get(1) + rect.get(3) {
+            var x = rect.get(0);
+            while x < rect.get(0) + rect.get(2) {
+                var col = colours.get(f);
+                if textured {
+                    // the pixel's place in the face's rectangle (s across, r down) gives how far it is from each corner of the triangle (first corner bottom left,
+                    // second bottom right, third top right), and so where on the model's own picture it comes from
+                    let s_at = (((x - rect.get(0)) as Float) + 0.5f) / (rect.get(2) as Float);
+                    let r_at = (((y - rect.get(1)) as Float) + 0.5f) / (rect.get(3) as Float);
+                    var wa = 1.0f - s_at;
+                    var wb = s_at + r_at - 1.0f;
+                    var wc = 1.0f - r_at;
+                    if wa < 0.0f { wa = 0.0f; }
+                    if wb < 0.0f { wb = 0.0f; }
+                    if wc < 0.0f { wc = 0.0f; }
+                    let total = wa + wb + wc;
+                    if total > 0.000001f { wa = wa / total; wb = wb / total; wc = wc / total; }
+                    let pu = wa * face_uv.get(6 * f) + wb * face_uv.get(6 * f + 2) + wc * face_uv.get(6 * f + 4);
+                    let pv = wa * face_uv.get(6 * f + 1) + wb * face_uv.get(6 * f + 3) + wc * face_uv.get(6 * f + 5);
+                    col = em_sample_part(&src_part, pu, pv);
+                }
+                em_set_pixel(&mut m, x, y, col);
+                x = x + 1;
+            }
+            y = y + 1;
+        }
+        f = f + 1;
+    }
+    // the animations
+    var a = 0;
+    while a < model.anims.length() {
+        let src = model.anims.get(a);
+        var anim = em_anim_new(src.name);
+        if src.duration > 0.0f { anim.length = src.duration; }
+        var n = 0;
+        while n < model.nodes.length() {
+            // the times at which any track of this node has a key
+            var times = Vec<Float> { data: [], len: 0 };
+            var ch = 0;
+            while ch < src.ch_node.length() {
+                if src.ch_node.get(ch) == n {
+                    var k = 0;
+                    while k < src.ch_t_len.get(ch) {
+                        let tt = src.times.get(src.ch_t_off.get(ch) + k);
+                        if !times.contains(tt) { times.push(tt); }
+                        k = k + 1;
+                    }
+                }
+                ch = ch + 1;
+            }
+            // (in time order)
+            var i = 1;
+            while i < times.length() {
+                var j = i;
+                while j > 0 && times.get(j - 1) > times.get(j) { times.swap(j - 1, j); j = j - 1; }
+                i = i + 1;
+            }
+            let rest_at = em_rest_offset(&m, n);
+            var ti = 0;
+            while ti < times.length() {
+                let tt = times.get(ti);
+                // (a key at the very end is read just before it, the loop point would wrap to the start)
+                var read_at = tt;
+                if src.duration > 0.0f && tt >= src.duration - 0.0001f { read_at = src.duration - 0.0001f; }
+                let trs = model.trs_at(a, read_at);
+                let o = 10 * n;
+                let e = em_quat_euler(trs.get(o + 3), trs.get(o + 4), trs.get(o + 5), trs.get(o + 6));
+                var vals = vec_of(trs.get(o) - rest_at.x);
+                vals.push(trs.get(o + 1) - rest_at.y); vals.push(trs.get(o + 2) - rest_at.z);
+                vals.push(e.get(0)); vals.push(e.get(1)); vals.push(e.get(2));
+                vals.push(trs.get(o + 7)); vals.push(trs.get(o + 8)); vals.push(trs.get(o + 9));
+                em_key_set(&mut anim, n, tt, &vals);
+                ti = ti + 1;
+            }
+            n = n + 1;
+        }
+        m.anims.push(anim);
+        a = a + 1;
+    }
+    out.pos = m.pos; out.faces = m.faces; out.uvs = m.uvs; out.group_of = m.group_of; out.groups = m.groups;
+    out.tex_w = m.tex_w; out.tex_h = m.tex_h; out.pixels = m.pixels; out.anims = m.anims;
+    return "";
+}

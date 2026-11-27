@@ -1,0 +1,388 @@
+// The picture of the modeler: where each face sits on it (the layout), and painting pixels. See Modeler.hotc for the mesh.
+//
+// A face has a rectangle on the picture, as big as the face is (so many picture pixels to a unit of the model). The corners of a face take the corners of its
+// rectangle: the first the bottom left, the second the bottom right, the third the top right, the fourth the top left (a triangle has the first three).
+
+fn em_pixel_default() -> Int {
+    return em_argb(255, 200, 200, 200);
+}
+
+fn em_round(v: Float) -> Int {
+    return (v + 0.5f) as Int;
+}
+
+// The size in picture pixels of face `f` at `density` pixels to a unit (at least 2 by 2): the first edge and the second edge.
+fn em_face_rect_size(m: &EditMesh, f: Int, density: Float, out: &mut Vec<Int>) {
+    let a = m.faces.get(4 * f);
+    let b = m.faces.get(4 * f + 1);
+    let c = m.faces.get(4 * f + 2);
+    let ux = m.pos.get(3 * b) - m.pos.get(3 * a);
+    let uy = m.pos.get(3 * b + 1) - m.pos.get(3 * a + 1);
+    let uz = m.pos.get(3 * b + 2) - m.pos.get(3 * a + 2);
+    let vx = m.pos.get(3 * c) - m.pos.get(3 * b);
+    let vy = m.pos.get(3 * c + 1) - m.pos.get(3 * b + 1);
+    let vz = m.pos.get(3 * c + 2) - m.pos.get(3 * b + 2);
+    var w = em_round((Math::sqrt((ux * ux + uy * uy + uz * uz) as Double) as Float) * density);
+    var h = em_round((Math::sqrt((vx * vx + vy * vy + vz * vz) as Double) as Float) * density);
+    if w < 2 { w = 2; }
+    if h < 2 { h = 2; }
+    out.clear();
+    out.push(w);
+    out.push(h);
+}
+
+// Puts the picture's rectangle (x, y, w, h in pixels) on face `f`.
+fn em_set_face_rect(m: &mut EditMesh, f: Int, x: Int, y: Int, w: Int, h: Int) {
+    let u0 = (x as Float) / (m.tex_w as Float);
+    let u1 = ((x + w) as Float) / (m.tex_w as Float);
+    let v0 = (y as Float) / (m.tex_h as Float);
+    let v1 = ((y + h) as Float) / (m.tex_h as Float);
+    m.uvs.set(8 * f, u0); m.uvs.set(8 * f + 1, v1);
+    m.uvs.set(8 * f + 2, u1); m.uvs.set(8 * f + 3, v1);
+    m.uvs.set(8 * f + 4, u1); m.uvs.set(8 * f + 5, v0);
+    m.uvs.set(8 * f + 6, u0); m.uvs.set(8 * f + 7, v0);
+}
+
+// The pixel rectangle a face's corners cover: x, y, w, h.
+fn em_face_rect(m: &EditMesh, f: Int, out: &mut Vec<Int>) {
+    var u_lo = 2.0f;
+    var u_hi = -1.0f;
+    var v_lo = 2.0f;
+    var v_hi = -1.0f;
+    var k = 0;
+    while k < em_face_corners_of(m, f) {
+        let u = m.uvs.get(8 * f + 2 * k);
+        let v = m.uvs.get(8 * f + 2 * k + 1);
+        if u < u_lo { u_lo = u; }
+        if u > u_hi { u_hi = u; }
+        if v < v_lo { v_lo = v; }
+        if v > v_hi { v_hi = v; }
+        k = k + 1;
+    }
+    let x0 = (u_lo * (m.tex_w as Float) + 0.001f) as Int;
+    let y0 = (v_lo * (m.tex_h as Float) + 0.001f) as Int;
+    var x1 = (u_hi * (m.tex_w as Float) - 0.001f) as Int;
+    var y1 = (v_hi * (m.tex_h as Float) - 0.001f) as Int;
+    if x1 < x0 { x1 = x0; }
+    if y1 < y0 { y1 = y0; }
+    out.clear();
+    out.push(x0);
+    out.push(y0);
+    out.push(x1 - x0 + 1);
+    out.push(y1 - y0 + 1);
+}
+
+fn em_mark(occ: &mut Vec<Bool>, tw: Int, th: Int, x: Int, y: Int, w: Int, h: Int) {
+    var yy = y;
+    while yy < y + h && yy < th {
+        var xx = x;
+        while xx < x + w && xx < tw {
+            if xx >= 0 && yy >= 0 { occ.set(yy * tw + xx, true); }
+            xx = xx + 1;
+        }
+        yy = yy + 1;
+    }
+}
+
+// The first place (x, y) in reading order where a free w by h rectangle fits, or -1 in x.
+fn em_find_slot(occ: &Vec<Bool>, tw: Int, th: Int, w: Int, h: Int, out: &mut Vec<Int>) {
+    out.clear();
+    var y = 0;
+    while y + h <= th {
+        var x = 0;
+        while x + w <= tw {
+            var free = true;
+            var yy = 0;
+            while yy < h && free {
+                var xx = 0;
+                while xx < w && free {
+                    if occ.get((y + yy) * tw + x + xx) { free = false; x = x + xx; }
+                    xx = xx + 1;
+                }
+                yy = yy + 1;
+            }
+            if free { out.push(x); out.push(y); return; }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    out.push(-1);
+    out.push(-1);
+}
+
+// Makes the picture `nw` by `nh` (bigger), keeping what is painted where it is, and the faces on the same pixels.
+fn em_resize_sheet(m: &mut EditMesh, nw: Int, nh: Int) {
+    if nw == m.tex_w && nh == m.tex_h { return; }
+    var px = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < nw * nh { px.push(em_pixel_default()); i = i + 1; }
+    var y = 0;
+    while y < m.tex_h && y < nh {
+        var x = 0;
+        while x < m.tex_w && x < nw {
+            px.set(y * nw + x, m.pixels.get(y * m.tex_w + x));
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    let sx = (m.tex_w as Float) / (nw as Float);
+    let sy = (m.tex_h as Float) / (nh as Float);
+    i = 0;
+    while i < m.uvs.length() {
+        if i % 2 == 0 { m.uvs.set(i, m.uvs.get(i) * sx); } else { m.uvs.set(i, m.uvs.get(i) * sy); }
+        i = i + 1;
+    }
+    m.pixels = px;
+    m.tex_w = nw;
+    m.tex_h = nh;
+}
+
+// Gives the faces from number `from` on a rectangle each, in the free places of the picture (it grows when they do not fit).
+fn em_place_new(m: &mut EditMesh, from: Int, density: Float) {
+    var occ = Vec<Bool> { data: [], len: 0 };
+    var i = 0;
+    while i < m.tex_w * m.tex_h { occ.push(false); i = i + 1; }
+    var rect = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < from && f < em_face_count(m) {
+        em_face_rect(m, f, &mut rect);
+        em_mark(&mut occ, m.tex_w, m.tex_h, rect.get(0), rect.get(1), rect.get(2), rect.get(3));
+        f = f + 1;
+    }
+    var size = Vec<Int> { data: [], len: 0 };
+    var slot = Vec<Int> { data: [], len: 0 };
+    f = from;
+    var grows = 0;
+    while f < em_face_count(m) {
+        em_face_rect_size(m, f, density, &mut size);
+        em_find_slot(&occ, m.tex_w, m.tex_h, size.get(0), size.get(1), &mut slot);
+        if slot.get(0) < 0 {
+            if grows >= 4 { return; }
+            // the picture doubles; the places taken stay where they are
+            let ow = m.tex_w;
+            let oh = m.tex_h;
+            em_resize_sheet(m, ow * 2, oh * 2);
+            occ = Vec<Bool> { data: [], len: 0 };
+            i = 0;
+            while i < m.tex_w * m.tex_h { occ.push(false); i = i + 1; }
+            var g = 0;
+            while g < f {
+                em_face_rect(m, g, &mut rect);
+                em_mark(&mut occ, m.tex_w, m.tex_h, rect.get(0), rect.get(1), rect.get(2), rect.get(3));
+                g = g + 1;
+            }
+            grows = grows + 1;
+        } else {
+            em_set_face_rect(m, f, slot.get(0), slot.get(1), size.get(0), size.get(1));
+            em_mark(&mut occ, m.tex_w, m.tex_h, slot.get(0), slot.get(1), size.get(0), size.get(1));
+            f = f + 1;
+        }
+    }
+}
+
+// Lays out every face again (so each has a rectangle of its own at `density`), taking what was painted on each face along. Faces that shared pixels (a mirror image)
+// get their own after this.
+fn em_relayout_all(m: &mut EditMesh, density: Float) {
+    let old_px = em_copy_i(&m.pixels);
+    let old_w = m.tex_w;
+    let old_h = m.tex_h;
+    var old_rects = Vec<Int> { data: [], len: 0 };
+    var rect = Vec<Int> { data: [], len: 0 };
+    var f = 0;
+    while f < em_face_count(m) {
+        em_face_rect(m, f, &mut rect);
+        old_rects.push(rect.get(0)); old_rects.push(rect.get(1)); old_rects.push(rect.get(2)); old_rects.push(rect.get(3));
+        f = f + 1;
+    }
+    // a blank picture of the same size; the faces are placed from the first one on
+    var px = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < m.tex_w * m.tex_h { px.push(em_pixel_default()); i = i + 1; }
+    m.pixels = px;
+    em_place_new(m, 0, density);
+    // what was painted goes to the new places
+    f = 0;
+    while f < em_face_count(m) {
+        em_face_rect(m, f, &mut rect);
+        let ow = old_rects.get(4 * f + 2);
+        let oh = old_rects.get(4 * f + 3);
+        var yy = 0;
+        while yy < rect.get(3) && yy < oh {
+            var xx = 0;
+            while xx < rect.get(2) && xx < ow {
+                let sx = old_rects.get(4 * f) + xx;
+                let sy = old_rects.get(4 * f + 1) + yy;
+                if sx < old_w && sy < old_h { m.pixels.set((rect.get(1) + yy) * m.tex_w + rect.get(0) + xx, old_px.get(sy * old_w + sx)); }
+                xx = xx + 1;
+            }
+            yy = yy + 1;
+        }
+        f = f + 1;
+    }
+}
+
+// ---- painting ----
+
+fn em_set_pixel(m: &mut EditMesh, x: Int, y: Int, colour: Int) {
+    if x < 0 || y < 0 || x >= m.tex_w || y >= m.tex_h { return; }
+    m.pixels.set(y * m.tex_w + x, colour);
+}
+
+// A square of `size` pixels with (x, y) near its middle.
+fn em_paint_dot(m: &mut EditMesh, x: Int, y: Int, size: Int, colour: Int) {
+    let lo = (size - 1) / 2;
+    var yy = 0;
+    while yy < size {
+        var xx = 0;
+        while xx < size {
+            em_set_pixel(m, x - lo + xx, y - lo + yy, colour);
+            xx = xx + 1;
+        }
+        yy = yy + 1;
+    }
+}
+
+// A line of dots from (x0, y0) to (x1, y1), so a fast stroke leaves no gaps.
+fn em_paint_line(m: &mut EditMesh, x0: Int, y0: Int, x1: Int, y1: Int, size: Int, colour: Int) {
+    var dx = x1 - x0;
+    var dy = y1 - y0;
+    var steps = dx;
+    if steps < 0 { steps = 0 - steps; }
+    var ady = dy;
+    if ady < 0 { ady = 0 - ady; }
+    if ady > steps { steps = ady; }
+    if steps == 0 { em_paint_dot(m, x0, y0, size, colour); return; }
+    var i = 0;
+    while i <= steps {
+        let x = x0 + em_round((dx as Float) * (i as Float) / (steps as Float));
+        let y = y0 + em_round((dy as Float) * (i as Float) / (steps as Float));
+        em_paint_dot(m, x, y, size, colour);
+        i = i + 1;
+    }
+}
+
+// Fills the connected pixels of the colour at (x, y) with `colour` (four ways).
+fn em_fill(m: &mut EditMesh, x: Int, y: Int, colour: Int) {
+    if x < 0 || y < 0 || x >= m.tex_w || y >= m.tex_h { return; }
+    let target = m.pixels.get(y * m.tex_w + x);
+    if target == colour { return; }
+    var stack = Vec<Int> { data: [], len: 0 };
+    stack.push(y * m.tex_w + x);
+    while stack.length() > 0 {
+        let at = stack.pop();
+        if m.pixels.get(at) == target {
+            m.pixels.set(at, colour);
+            let px = at % m.tex_w;
+            let py = at / m.tex_w;
+            if px > 0 { stack.push(at - 1); }
+            if px < m.tex_w - 1 { stack.push(at + 1); }
+            if py > 0 { stack.push(at - m.tex_w); }
+            if py < m.tex_h - 1 { stack.push(at + m.tex_w); }
+        }
+    }
+}
+
+// The 32 colours of the palette (a pixel-art set), as 0xAARRGGBB.
+fn em_palette() -> Vec<Int> {
+    let names = "000000 1D2B53 7E2553 008751 AB5236 5F574F C2C3C7 FFF1E8 FF004D FFA300 FFEC27 00E436 29ADFF 83769C FF77A8 FFCCAA 291814 111D35 422136 125359 742F29 49333B A28879 F3EF7D BE1250 FF6C24 A8E72E 00B543 065AB5 754665 FF6E59 FF9D81";
+    let parts = str_split(names, " ");
+    var out = Vec<Int> { data: [], len: 0 };
+    var i = 0;
+    while i < parts.length() {
+        var v = 0;
+        var k = 0;
+        while k < 6 {
+            v = v * 16 + "0123456789ABCDEF".indexOf(parts.get(i).substring(k, k + 1));
+            k = k + 1;
+        }
+        out.push(em_argb(255, (v >> 16) & 255, (v >> 8) & 255, v & 255));
+        i = i + 1;
+    }
+    return out;
+}
+
+// The nearest face a ray goes through (or -1) and where on the picture: u, v of the point are pushed into `uv`.
+fn em_pick_uv(m: &EditMesh, r: &Ray3, uv: &mut Vec<Float>) -> Int {
+    var best = -1;
+    var best_t = 1000000.0f;
+    uv.clear();
+    uv.push(0.0f);
+    uv.push(0.0f);
+    var f = 0;
+    while f < em_face_count(m) {
+        let n = em_face_corners_of(m, f);
+        var t = 1;
+        while t + 1 < n {
+            let a = m.faces.get(4 * f);
+            let b = m.faces.get(4 * f + t);
+            let c = m.faces.get(4 * f + t + 1);
+            let e1x = m.pos.get(3 * b) - m.pos.get(3 * a);
+            let e1y = m.pos.get(3 * b + 1) - m.pos.get(3 * a + 1);
+            let e1z = m.pos.get(3 * b + 2) - m.pos.get(3 * a + 2);
+            let e2x = m.pos.get(3 * c) - m.pos.get(3 * a);
+            let e2y = m.pos.get(3 * c + 1) - m.pos.get(3 * a + 1);
+            let e2z = m.pos.get(3 * c + 2) - m.pos.get(3 * a + 2);
+            let px = r.dy * e2z - r.dz * e2y;
+            let py = r.dz * e2x - r.dx * e2z;
+            let pz = r.dx * e2y - r.dy * e2x;
+            let det = e1x * px + e1y * py + e1z * pz;
+            if abs_f(det) > 0.0000001f {
+                let inv = 1.0f / det;
+                let tx = r.ox - m.pos.get(3 * a);
+                let ty = r.oy - m.pos.get(3 * a + 1);
+                let tz = r.oz - m.pos.get(3 * a + 2);
+                let u = (tx * px + ty * py + tz * pz) * inv;
+                if u >= 0.0f && u <= 1.0f {
+                    let qx = ty * e1z - tz * e1y;
+                    let qy = tz * e1x - tx * e1z;
+                    let qz = tx * e1y - ty * e1x;
+                    let w = (r.dx * qx + r.dy * qy + r.dz * qz) * inv;
+                    if w >= 0.0f && u + w <= 1.0f {
+                        let dist = (e2x * qx + e2y * qy + e2z * qz) * inv;
+                        if dist > 0.0f && dist < best_t {
+                            best_t = dist;
+                            best = f;
+                            let ua = m.uvs.get(8 * f);
+                            let va = m.uvs.get(8 * f + 1);
+                            let ub = m.uvs.get(8 * f + 2 * t);
+                            let vb = m.uvs.get(8 * f + 2 * t + 1);
+                            let uc = m.uvs.get(8 * f + 2 * (t + 1));
+                            let vc = m.uvs.get(8 * f + 2 * (t + 1) + 1);
+                            uv.set(0, ua + u * (ub - ua) + w * (uc - ua));
+                            uv.set(1, va + u * (vb - va) + w * (vc - va));
+                        }
+                    }
+                }
+            }
+            t = t + 1;
+        }
+        f = f + 1;
+    }
+    return best;
+}
+
+// A colour as six hex digits (red, green, blue).
+fn em_hex(c: Int) -> String {
+    let digits = "0123456789ABCDEF";
+    var out = "";
+    var shift = 20;
+    while shift >= 0 {
+        let d = (c >> shift) & 15;
+        out = out + digits.substring(d, d + 1);
+        shift = shift - 4;
+    }
+    return out;
+}
+
+// The number six hex digits make, or -1 when one is not a hex digit.
+fn em_parse_hex(t: String) -> Int {
+    var v = 0;
+    var k = 0;
+    while k < t.length() {
+        let d = "0123456789ABCDEF".indexOf(t.substring(k, k + 1).toUpperCase());
+        if d < 0 { return -1; }
+        v = v * 16 + d;
+        k = k + 1;
+    }
+    return v;
+}
