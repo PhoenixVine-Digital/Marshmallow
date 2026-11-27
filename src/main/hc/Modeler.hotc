@@ -870,9 +870,18 @@ fn eq_entities_same(a: &SceneEntity, b: &SceneEntity) -> Bool {
 
 // `assets/builtin_kinds.golden.json` holds what the editor's own code made for these kinds before they were moved into the kinds file (the boxes for each case, and a new entity of
 // each): the data version has to give the same. (It was written once, from that code, when the kinds were moved; the code is gone.)
+// The editor's own kinds and, for the tests, the machines and areas that the games declare now (a copy of what Harmonic Foundry writes), all counted as the editor's own so they behave as they did.
+fn load_kinds_for_tests() -> String {
+    let problem = pk_load_builtin();
+    if problem != "" { return problem; }
+    let more = pk_parse_file("assets/test/foundry_kinds.json", false);
+    PK_BUILTIN_COUNT = PKINDS.length();
+    return more;
+}
+
 fn builtin_kinds_selftest() {
     var ok = true;
-    let problem = pk_load_builtin();
+    let problem = load_kinds_for_tests();
     if problem != "" || PKINDS.length() != 20 || PK_BUILTIN_COUNT != 20 { print("builtin kinds test: {problem} {PKINDS.length()}"); return; }
     var gold = json_object();
     match fs_read_file("assets/builtin_kinds.golden.json") {
@@ -966,7 +975,7 @@ fn builtin_kinds_selftest() {
 // them is in `assets/builtin_kinds.map_golden.json`, written once from the editor's own code for them when they were moved (the code is gone). Prints one line.
 fn map_selftest(ui: &mut Ui) {
     var ok = true;
-    let problem = pk_load_builtin();
+    let problem = load_kinds_for_tests();
     if problem != "" { print("map test: {problem}"); return; }
     var gold = json_object();
     match fs_read_file("assets/builtin_kinds.map_golden.json") {
