@@ -2050,16 +2050,12 @@ fn main() {
     crash_exit(0);
 }
 
-// The project folder to open: `WHISK_PROJECT`, else the first line of a `project.txt` beside the program (the packaged program has no Marshmallow next to it), else the one next door.
+// The project folder to open: `WHISK_PROJECT`, else the one opened last (`project.txt` in `%APPDATA%/Marshmallow`, or beside the program) (the packaged program has no Marshmallow next to it), else the one next door.
 fn project_folder() -> String {
     let from_env = EnvW::getenv("WHISK_PROJECT");
     if from_env != null { return from_env; }
-    match fs_read_lines("project.txt") {
-        Some { value: lines } => {
-            if lines.length() > 0 && lines.get(0).trim().length() > 0 { return lines.get(0).trim(); }
-        }
-        None => {}
-    }
+    let kept = settings_read("project.txt").trim();
+    if kept.length() > 0 && fs_is_dir(kept) { return kept; }
     return "samples/marshmallow-demo";
 }
 
@@ -2371,6 +2367,10 @@ fn whisk_main() {
         // switching to another project: everything that belongs to the old one is let go
         if want_project.length() > 0 {
             root = want_project;
+            match fs_write_file(settings_path("project.txt"), want_project) {
+                Ok { value: done } => {}
+                Err { error: e } => {}
+            }
             want_project = "";
             levels = read_levels(root);
             PREFAB_ROOT = root;
@@ -3636,7 +3636,7 @@ fn whisk_main() {
 
         // the drop-down menus, over everything else; what a line picks is done as the old buttons' own work was
         var file_items = vec_of("New project...");
-        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Refresh kinds from the game"); file_items.push("Show file path");
+        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Refresh kinds from the game"); file_items.push("Update Marshmallow..."); file_items.push("Show file path");
         let file_pick = ui.menu("File", &file_items);
         if file_pick == 0 || file_pick == 1 {
             if dirty {
@@ -3655,7 +3655,14 @@ fn whisk_main() {
             launch("cd /d \"{project_here}\" && set HC_DESCRIBE_KINDS=1&& .\\gradlew.bat -q run");
             status = "asking the game for its kinds (it builds first: a few seconds)...";
         }
-        if file_pick == 5 { ui.open_popup("File path"); }
+        if file_pick == 5 {
+            if dirty { status = "save or reload this scene before updating"; } else { ui.open_popup("Update Marshmallow"); }
+        }
+        if file_pick == 6 { ui.open_popup("File path"); }
+        var update_buttons = vec_of("Update");
+        update_buttons.push("Cancel");
+        let update_ans = ui.dialog("Update Marshmallow", update_text(), &update_buttons);
+        if update_ans == 0 && update_source() != "" { update_start(); window.request_close(); }
         var path_text = "Project folder: {root}";
         if rules_mode { path_text = "{path_text}
 Open file: {root}/assets/content.json"; }

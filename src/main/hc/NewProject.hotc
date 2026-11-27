@@ -10,19 +10,38 @@ fn np_replace(text: String, from: String, to: String) -> String {
     return out;
 }
 
+// The editor's own settings (the project it opened last, where HotChocolate is) are kept in `%APPDATA%/Marshmallow`, not beside the program, so that installing a newer version over it
+// keeps them. `settings_path` is where to write one; `settings_read` gives the text of one, from there or else from a file of that name beside the program (how older versions kept them), or "".
+fn settings_path(name: String) -> String {
+    let base = EnvW::getenv("APPDATA");
+    if base == null { return name; }
+    let dir = "{picker_slashes(base)}/Marshmallow";
+    fs_create_dirs(dir);
+    return "{dir}/{name}";
+}
+
+fn settings_read(name: String) -> String {
+    let base = EnvW::getenv("APPDATA");
+    if base != null {
+        match fs_read_file("{picker_slashes(base)}/Marshmallow/{name}") {
+            Ok { value: text } => { return text; }
+            Err { error: e } => {}
+        }
+    }
+    match fs_read_file(name) {
+        Ok { value: text } => { return text; }
+        Err { error: e } => { return ""; }
+    }
+}
+
 // Where the HotChocolate checkout is (the language and engine that games build against): `HOTCHOCOLATE_HOME`, the one used last, or the folder next to the editor's own that
 // holds one with its compiler installed, written with forward slashes; the empty string when none is there.
 fn np_hc_home() -> String {
     let from_env = EnvW::getenv("HOTCHOCOLATE_HOME");
     if from_env != null && fs_is_dir("{from_env}/build/install/hotchocolate") { return picker_slashes(FileP::new(from_env).getCanonicalPath()); }
     // the one used last (kept in `hotchocolate.txt` beside the editor)
-    match fs_read_file("hotchocolate.txt") {
-        Ok { value: text } => {
-            let kept = text.trim();
-            if kept.length() > 0 && fs_is_dir("{kept}/build/install/hotchocolate") { return picker_slashes(kept); }
-        }
-        Err { error: e } => {}
-    }
+    let kept = settings_read("hotchocolate.txt").trim();
+    if kept.length() > 0 && fs_is_dir("{kept}/build/install/hotchocolate") { return picker_slashes(kept); }
     let next_to = picker_slashes(FileP::new("../HotChocolate").getCanonicalPath());
     if fs_is_dir("{next_to}/build/install/hotchocolate") { return next_to; }
     return "";
@@ -156,7 +175,7 @@ fn wizard_draw(ui: &mut Ui, wz: &mut Wizard, picker: &mut Picker, lay_w: Float, 
         if problem == "" {
             made = "{wz.parent}/{wz.name}";
             wz.open = false;
-            match fs_write_file("hotchocolate.txt", wz.hc_home) {
+            match fs_write_file(settings_path("hotchocolate.txt"), wz.hc_home) {
                 Ok { value: done } => {}
                 Err { error: e } => {}
             }

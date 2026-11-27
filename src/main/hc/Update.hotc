@@ -1,0 +1,47 @@
+// Updating the installed program. A Marshmallow made by `./gradlew packageMsi` and installed knows the folder of its source (`source=` in its `version.txt`, written when it was
+// built). File, Update Marshmallow... asks, then starts `assets/update.ps1` in a window of its own and closes: the script builds a newer installer from that folder, installs it over
+// this one (for the current user, no administrator needed) and starts the new program. If the build fails it says so and starts the old one again.
+
+// What `version.txt` beside the program says for `key` (version, commit, built, source), or "" (no such file or line: a program run from the source folder with `gradlew run`).
+fn update_value(key: String) -> String {
+    match fs_read_lines("version.txt") {
+        Some { value: lines } => {
+            var i = 0;
+            while i < lines.length() {
+                let line = lines.get(i);
+                if line.indexOf("{key}=") == 0 { return line.substring(key.length() + 1, line.length()).trim(); }
+                i = i + 1;
+            }
+        }
+        None => {}
+    }
+    return "";
+}
+
+// The source folder to update from when this program can be updated, else "".
+fn update_source() -> String {
+    let source = update_value("source");
+    if source.length() == 0 { return ""; }
+    if !fs_is_file("{source}/gradlew.bat") { return ""; }
+    if !fs_is_file("assets/update.ps1") { return ""; }
+    return source;
+}
+
+// The words of the question in the dialog.
+fn update_text() -> String {
+    let source = update_source();
+    if source == "" {
+        return "This copy cannot update itself: it is not an installed program built from a source folder (or that folder has moved).\nTo make one: ./gradlew packageMsi in the Marshmallow folder, then run the .msi it makes.";
+    }
+    let version = update_value("version");
+    let built = update_value("built");
+    return "Installed: version {version} (built {built}).\nIt will build a new version from\n{source}\nand install it over this one. Marshmallow closes now and opens again when it is done; a window shows how it goes. Your settings are kept.";
+}
+
+// Starts the update window (the caller closes the editor right after).
+fn update_start() {
+    let source = update_source();
+    let script = FileP::new("assets/update.ps1").getCanonicalPath();
+    let app = FileP::new(".").getCanonicalPath();
+    launch("start \"Updating Marshmallow\" powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Source \"{source}\" -AppDir \"{app}\"");
+}
