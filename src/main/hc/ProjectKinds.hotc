@@ -1,0 +1,166 @@
+// The kinds a project's own code declares (see "kinds" in the stdlib's `scene`): read from `<project>/assets/kinds.json`, which the game writes. The editor offers them in its Add
+// menu, makes a new one with the numbers the game gave, draws it as the box the game described and shows its fields in the order and with the widgets the game chose.
+
+struct PkField {
+    name: String,
+    // "float", "int", "bool", "string", "choice" or "file"
+    type_name: String,
+    default_value: Json,
+    choices: Vec<String>,
+    endings: Vec<String>,
+}
+
+struct PkKind {
+    name: String,
+    category: String,
+    has_box: Bool,
+    hx: Float,
+    hy: Float,
+    hz: Float,
+    colour: Int,
+    fields: Vec<PkField>,
+}
+
+static PKINDS: Vec<PkKind> = Vec<PkKind> { data: [], len: 0 };
+// what `kinds.json` said when it was last read, to tell when the game has written it again
+static PKINDS_TEXT: String = "";
+
+fn pk_strings(list: &Json) -> Vec<String> {
+    var out = Vec<String> { data: [], len: 0 };
+    var i = 0;
+    while i < json_len(list) {
+        match json_at(list, i) {
+            Some { value: v } => { out.push(json_as_string(&v, "")); }
+            None => {}
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+// Reads the kinds of the project at `root`. The empty string when it worked (a project with no `kinds.json` has no kinds of its own), otherwise what was wrong with the file.
+fn pk_load(root: String) -> String {
+    PKINDS.clear();
+    PKINDS_TEXT = "";
+    let path = "{root}/assets/kinds.json";
+    if !fs_is_file(path) { return ""; }
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            PKINDS_TEXT = text;
+            match json_parse(text) {
+                Ok { value: doc } => {
+                    let kinds = json_get_or_null(&doc, "kinds");
+                    var i = 0;
+                    while i < json_len(&kinds) {
+                        match json_at(&kinds, i) {
+                            Some { value: k } => {
+                                var fields = Vec<PkField> { data: [], len: 0 };
+                                let fl = json_get_or_null(&k, "fields");
+                                var f = 0;
+                                while f < json_len(&fl) {
+                                    match json_at(&fl, f) {
+                                        Some { value: fd } => {
+                                            fields.push(PkField {
+                                                name: json_as_string(&json_get_or_null(&fd, "name"), ""),
+                                                type_name: json_as_string(&json_get_or_null(&fd, "type"), "float"),
+                                                default_value: json_get_or_null(&fd, "default"),
+                                                choices: pk_strings(&json_get_or_null(&fd, "choices")),
+                                                endings: pk_strings(&json_get_or_null(&fd, "endings")),
+                                            });
+                                        }
+                                        None => {}
+                                    }
+                                    f = f + 1;
+                                }
+                                let b = json_get_or_null(&k, "box");
+                                let has_box = json_has(&k, "box");
+                                PKINDS.push(PkKind {
+                                    name: json_as_string(&json_get_or_null(&k, "name"), ""),
+                                    category: json_as_string(&json_get_or_null(&k, "category"), ""),
+                                    has_box: has_box,
+                                    hx: json_as_double(&json_get_or_null(&b, "hx"), 0.5) as Float,
+                                    hy: json_as_double(&json_get_or_null(&b, "hy"), 0.5) as Float,
+                                    hz: json_as_double(&json_get_or_null(&b, "hz"), 0.5) as Float,
+                                    colour: json_as_int(&json_get_or_null(&b, "colour"), 3),
+                                    fields: fields,
+                                });
+                            }
+                            None => {}
+                        }
+                        i = i + 1;
+                    }
+                }
+                Err { error: e } => { return "assets/kinds.json: {e}"; }
+            }
+        }
+        Err { error: e } => { return "cannot read assets/kinds.json: {e}"; }
+    }
+    return "";
+}
+
+// Reads the file again when the game has changed it. True when the kinds are different now.
+fn pk_reload_if_changed(root: String) -> Bool {
+    let path = "{root}/assets/kinds.json";
+    var now = "";
+    if fs_is_file(path) {
+        match fs_read_file(path) {
+            Ok { value: text } => { now = text; }
+            Err { error: e } => { return false; }
+        }
+    }
+    if now == PKINDS_TEXT { return false; }
+    let problem = pk_load(root);
+    return true;
+}
+
+// The place in `PKINDS` of the kind named `name`, or -1.
+fn pk_find(name: String) -> Int {
+    var i = 0;
+    while i < PKINDS.length() {
+        if PKINDS.get(i).name == name { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn pk_declares(kind: Int, field: String) -> Bool {
+    if kind < 0 { return false; }
+    let fields = PKINDS.get(kind).fields;
+    var i = 0;
+    while i < fields.length() {
+        if fields.get(i).name == field { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// A new entity of kind number `kind` at (x, z): its name, x, y, z and each field at the game's default.
+fn pk_entity(kind: Int, x: Float, z: Float) -> SceneEntity {
+    let kd = PKINDS.get(kind);
+    let data = json_object();
+    json_set(&data, "prefab", json_str(kd.name));
+    json_set(&data, "name", json_str(kd.name));
+    json_set(&data, "x", json_num(x as Double));
+    json_set(&data, "y", json_num(0.0));
+    json_set(&data, "z", json_num(z as Double));
+    var i = 0;
+    while i < kd.fields.length() {
+        let fd = kd.fields.get(i);
+        json_set(&data, fd.name, json_copy(&fd.default_value));
+        i = i + 1;
+    }
+    return SceneEntity { prefab: kd.name, name: kd.name, data: data };
+}
+
+// The boxes of an entity of kind number `kind` (centre, half sizes, colour: 7 numbers each, as `entity_boxes` makes them): the game's box, or none when it described none.
+fn pk_boxes(e: &SceneEntity, kind: Int) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    let kd = PKINDS.get(kind);
+    let hx = scene_num(e, "half_x", kd.hx);
+    let hy = scene_num(e, "half_y", kd.hy);
+    let hz = scene_num(e, "half_z", kd.hz);
+    // (a thing with no box of its own still has something to pick and see: a small block)
+    if !kd.has_box { push_box7(&mut out, scene_num(e, "x", 0.0f), scene_num(e, "y", 0.0f) + 0.25f, scene_num(e, "z", 0.0f), 0.25f, 0.25f, 0.25f, 3); return out; }
+    push_box7(&mut out, scene_num(e, "x", 0.0f), scene_num(e, "y", 0.0f) + hy, scene_num(e, "z", 0.0f), hx, hy, hz, kd.colour);
+    return out;
+}

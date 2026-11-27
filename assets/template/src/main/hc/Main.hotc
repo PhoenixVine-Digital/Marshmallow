@@ -7,6 +7,18 @@ use json;
 use fs;
 use crash;
 
+// What this game says its entities are. The editor reads this (through assets/kinds.json, which the game writes each time it starts, and which the editor's File, Refresh kinds
+// asks for without playing): the kinds are in its Add menu, new ones start with these numbers, and the Inspector shows these fields. Add a kind here when the game gets a new thing.
+// `wall` and `player` are known to the editor already.
+fn declare_kinds() -> Json {
+    let k = kinds_new();
+    let pickup = kind_add(&k, "pickup", "things to collect");
+    kind_box(&pickup, 0.3f, 0.3f, 0.3f, 2);
+    kind_int(&pickup, "value", 1);
+    kind_text(&pickup, "label", "");
+    return k;
+}
+
 // The entities of the level (a wall, a model, ... as the editor wrote them), or none when the file cannot be read.
 fn load_level() -> Vec<SceneEntity> {
     match scene_load("assets/level1.json") {
@@ -19,6 +31,7 @@ fn load_level() -> Vec<SceneEntity> {
 }
 
 fn game_main() {
+    kinds_sync(&declare_kinds(), "assets/kinds.json");
     var eng = Engine::start("{{NAME}}", 1280, 720);
     let level = load_level();
     // the models the level stands, loaded once
@@ -41,6 +54,9 @@ fn game_main() {
                 eng.draw_box(scene_num(&ent, "x", 0.0f), scene_num(&ent, "y", 0.0f), scene_num(&ent, "z", 0.0f),
                     scene_num(&ent, "half_x", 0.5f), scene_num(&ent, "half_y", 0.5f), scene_num(&ent, "half_z", 0.5f), 0.5f, 0.42f, 0.7f);
             }
+            if ent.prefab == "pickup" {
+                eng.draw_box(scene_num(&ent, "x", 0.0f), scene_num(&ent, "y", 0.0f) + 0.3f, scene_num(&ent, "z", 0.0f), 0.3f, 0.3f, 0.3f, 0.96f, 0.75f, 0.23f);
+            }
             if ent.prefab == "model" && models.get(e).ok {
                 eng.draw_model(&models.get(e), scene_num(&ent, "x", 0.0f), scene_num(&ent, "y", 0.0f), scene_num(&ent, "z", 0.0f),
                     scene_num(&ent, "height", 1.5f), scene_num(&ent, "yaw", 0.0f) * 0.017453292f, 1.0f, 1.0f, 1.0f);
@@ -57,6 +73,11 @@ fn game_main() {
 // What the player runs: the game, and if it stops with an error a `crash.log` beside it says why. (Started by the Windows program made with `packageExe`, it starts the game
 // again in its own folder first.)
 fn main() {
+    // (started by the editor only to learn the kinds: write them and end, before a window opens)
+    if kinds_describe_requested() {
+        kinds_sync(&declare_kinds(), "assets/kinds.json");
+        return;
+    }
     if relaunch_requested() {
         let code = relaunch_in_app_dir("hc", "-XX:-DontCompileHugeMethods");
         if code != 0 { crash_dialog("{{NAME}}", "{{NAME}} stopped with an error. There is a file called crash.log in its folder."); }

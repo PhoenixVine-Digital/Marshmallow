@@ -170,6 +170,11 @@ fn footprint(e: &SceneEntity) -> Footprint {
     if e.prefab == "animator" { return Footprint { x0: 1000000.0f, z0: 1000000.0f, x1: 1000001.0f, z1: 1000001.0f }; }
     var hx = 0.45f;
     var hz = 0.45f;
+    let declared_kind = pk_find(e.prefab);
+    if declared_kind >= 0 {
+        hx = max_f(scene_num(e, "half_x", PKINDS.get(declared_kind).hx), 0.3f);
+        hz = max_f(scene_num(e, "half_z", PKINDS.get(declared_kind).hz), 0.3f);
+    }
     if e.prefab == "instance" {
         match scene_expand_one(e, PREFAB_ROOT) {
             Ok { value: parts } => {
@@ -514,6 +519,9 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
     let y = scene_num(e, "y", 0.0f);
     let z = scene_num(e, "z", 0.0f);
     if e.prefab == "animator" { return out; }
+    // a kind the game declared: the box it described
+    let declared = pk_find(e.prefab);
+    if declared >= 0 { return pk_boxes(e, declared); }
     if e.prefab == "emitter" {
         // a source of particles: a small cube where it is, and a smaller one on the way it throws
         push_box7(&mut out, x, scene_num(e, "y", 1.0f), z, 0.22f, 0.22f, 0.22f, 3);
@@ -1500,6 +1508,8 @@ fn shift_ground(data: &Json, dx: Float, dz: Float) {
 }
 
 fn new_entity(prefab: String, x: Float, z: Float) -> SceneEntity {
+    let declared = pk_find(prefab);
+    if declared >= 0 { return pk_entity(declared, x, z); }
     var data = json_object();
     json_set(&data, "prefab", json_str(prefab));
     if prefab == "emitter" {
@@ -2311,6 +2321,7 @@ fn whisk_main() {
     if model_test != null { modeler_selftest(model_test); return; }
     var comp_defs = load_components(root);
     var comp_names = json_keys(&comp_defs);
+    let kinds_problem = pk_load(root);
     scene_cache(true);
 
     if !GLFW::glfwInit() {
@@ -2593,6 +2604,8 @@ fn whisk_main() {
 
     while !window.should_close() {
         stats.begin_frame();
+        // the game writes its kinds each time it starts (and when asked, File, Refresh kinds): take them up when they change
+        if frame_no % 30 == 15 && pk_reload_if_changed(root) { status = "the game's kinds changed: {PKINDS.length()} now"; }
         // switching to another project: everything that belongs to the old one is let go
         if want_project.length() > 0 {
             root = want_project;
@@ -2602,6 +2615,7 @@ fn whisk_main() {
             scene_cache(true);
             comp_defs = load_components(root);
             comp_names = json_keys(&comp_defs);
+            let switched_kinds = pk_load(root);
             MODEL_PATHS.clear();
             MODEL_LIST.clear();
             level_no = 0;
@@ -3594,11 +3608,57 @@ fn whisk_main() {
                     }
                 }
             }
+            // a kind the game declared: its fields as the game described them
+            let pk_here = pk_find(sel1.prefab);
+            if pk_here >= 0 {
+                let pkd = PKINDS.get(pk_here);
+                if pkd.category.length() > 0 { ui.label_colored(pkd.category, 3); }
+                var pf = 0;
+                while pf < pkd.fields.length() {
+                    let fd = pkd.fields.get(pf);
+                    if fd.type_name == "bool" {
+                        let now = scene_bool(&sel1, fd.name, json_as_bool(&fd.default_value, false));
+                        let next = ui.checkbox(fd.name, now);
+                        if next != now { json_set(&sel1.data, fd.name, json_bool(next)); dirty = true; edited_now = true; }
+                    } else if fd.type_name == "string" {
+                        let now = scene_str(&sel1, fd.name, json_as_string(&fd.default_value, ""));
+                        let next = ui.text_field(fd.name, now);
+                        if next != now { json_set(&sel1.data, fd.name, json_str(next)); dirty = true; edited_now = true; }
+                    } else if fd.type_name == "choice" {
+                        var ci = fd.choices.index_of(scene_str(&sel1, fd.name, json_as_string(&fd.default_value, "")));
+                        if ci < 0 { ci = 0; }
+                        if fd.choices.length() > 0 {
+                            let picked = ui.dropdown(fd.name, &fd.choices, ci);
+                            if picked != ci { json_set(&sel1.data, fd.name, json_str(fd.choices.get(picked))); dirty = true; edited_now = true; }
+                        }
+                    } else if fd.type_name == "file" {
+                        let now = scene_str(&sel1, fd.name, json_as_string(&fd.default_value, ""));
+                        let next = ui.text_field(fd.name, now);
+                        if next != now { json_set(&sel1.data, fd.name, json_str(next)); dirty = true; edited_now = true; }
+                        if ui.button("Choose {fd.name}...") {
+                            var start_at = picker_parent(now);
+                            if start_at.length() == 0 { start_at = "assets"; }
+                            picker_open(&mut picker, root, "Choose the {fd.name}", start_at, &fd.endings, false, "", 1, fd.name);
+                        }
+                    } else if fd.type_name == "int" {
+                        let now = scene_int(&sel1, fd.name, json_as_int(&fd.default_value, 0));
+                        let next = ui.drag_value(fd.name, now as Float, 0.1f);
+                        var next_int = next as Int;
+                        if next >= 0.0f { next_int = (next + 0.5f) as Int; } else { next_int = (next - 0.5f) as Int; }
+                        if next_int != now { json_set(&sel1.data, fd.name, json_num(next_int as Double)); dirty = true; edited_now = true; }
+                    } else {
+                        let now = scene_num(&sel1, fd.name, json_as_double(&fd.default_value, 0.0) as Float);
+                        let next = ui.drag_value(fd.name, now, 0.05f);
+                        if next != now { json_set(&sel1.data, fd.name, json_num(next as Double)); dirty = true; edited_now = true; }
+                    }
+                    pf = pf + 1;
+                }
+            }
             let keys = json_keys(&sel1.data);
             var ki = 0;
             while ki < keys.length() {
                 let key = keys.get(ki);
-                if key != "prefab" && key != "name" && key != "overrides" && key != "parent" && key != "components" && !(sel1.prefab == "model" && key == "anim") {
+                if key != "prefab" && key != "name" && key != "overrides" && key != "parent" && key != "components" && !(sel1.prefab == "model" && key == "anim") && !pk_declares(pk_here, key) {
                     match json_get(&sel1.data, key) {
                         Some { value: field } => {
                             let as_text = json_as_string(&field, "\u0001");
@@ -3814,7 +3874,7 @@ fn whisk_main() {
 
         // the drop-down menus, over everything else; what a line picks is done as the old buttons' own work was
         var file_items = vec_of("New project...");
-        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Show file path");
+        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Refresh kinds from the game"); file_items.push("Show file path");
         let file_pick = ui.menu("File", &file_items);
         if file_pick == 0 || file_pick == 1 {
             if dirty {
@@ -3827,7 +3887,13 @@ fn whisk_main() {
         }
         if file_pick == 2 { do_save = true; }
         if file_pick == 3 { do_reload = true; }
-        if file_pick == 4 { ui.open_popup("File path"); }
+        if file_pick == 4 {
+            // (the game is started only to write its kinds, with no window: it is built first, so this takes a few seconds)
+            let project_here = FileP::new(root).getCanonicalPath();
+            launch("cd /d \"{project_here}\" && set HC_DESCRIBE_KINDS=1&& .\\gradlew.bat -q run");
+            status = "asking the game for its kinds (it builds first: a few seconds)...";
+        }
+        if file_pick == 5 { ui.open_popup("File path"); }
         var path_text = "Project folder: {root}";
         if rules_mode { path_text = "{path_text}
 Open file: {root}/assets/content.json"; }
@@ -3842,9 +3908,27 @@ Open file: {root}/{current_rel}"; }
         if edit_pick == 2 { do_duplicate = true; }
         if edit_pick == 3 { do_delete = true; }
         if edit_pick == 4 { do_select_all = true; }
-        var add_items = vec_of("Coin");
+        // (the kinds the game declared come first, then the ones the editor knows)
+        var add_items = Vec<String> { data: [], len: 0 };
+        var add_k = 0;
+        while add_k < PKINDS.length() { add_items.push(PKINDS.get(add_k).name); add_k = add_k + 1; }
+        let declared_count = PKINDS.length();
+        add_items.push("Coin");
         add_items.push("Wall"); add_items.push("Hazard"); add_items.push("Trigger"); add_items.push("Camera"); add_items.push("Light"); add_items.push("Model...");
-        let add_pick = ui.menu("Add", &add_items);
+        var add_pick = ui.menu("Add", &add_items);
+        if add_pick >= 0 && add_pick < declared_count {
+            var decl_x = view.cx;
+            var decl_z = view.cz;
+            if view3d { decl_x = cam.tx; decl_z = cam.tz; }
+            entities.push(pk_entity(add_pick, decl_x, decl_z));
+            selected = entities.length() - 1;
+            sel.clear();
+            sel.push(selected);
+            dirty = true; edited_now = true;
+            add_pick = -1;
+        } else if add_pick >= declared_count {
+            add_pick = add_pick - declared_count;
+        }
         if add_pick == 6 {
             var add_model_exts = vec_of(".glb");
             add_model_exts.push(".gltf"); add_model_exts.push(".obj"); add_model_exts.push(".bbmodel");

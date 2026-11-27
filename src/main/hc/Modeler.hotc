@@ -514,6 +514,7 @@ fn modeler_selftest(base: String) {
     modeler_edit_selftest();
     picker_selftest();
     modeler_paint_selftest();
+    kinds_selftest(base);
     modeler_anim_selftest(base);
     modeler_ease_selftest("{base}_ease");
     modeler_import_selftest("{base}_import");
@@ -773,4 +774,42 @@ fn modeler_ease_selftest(base: String) {
     let again = em_load(base, &mut back);
     if again != "" || back.anims.get(0).keys.get(0).ease != 1 { ok = false; }
     print("model ease test: slow_both={slow_both} samples={samples} kept={back.anims.get(0).keys.get(0).ease} ok={ok}");
+}
+
+// The kinds a game declares: written by the stdlib's `kind_*` calls, read by `pk_load`, made into entities and boxes. Prints one line.
+fn kinds_selftest(base: String) {
+    var ok = true;
+    let k = kinds_new();
+    let door = kind_add(&k, "door", "level pieces");
+    kind_box(&door, 0.1f, 1.0f, 0.8f, 4);
+    kind_bool(&door, "locked", true);
+    kind_float(&door, "speed", 1.5f);
+    kind_int(&door, "hits", 3);
+    kind_choice(&door, "opens", &vec_of("slides"), "slides");
+    kind_file(&door, "sound", &vec_of(".wav"), "");
+    let folder = "{base}_kinds";
+    fs_create_dirs("{folder}/assets");
+    let written = kinds_sync(&k, "{folder}/assets/kinds.json");
+    let again = kinds_sync(&k, "{folder}/assets/kinds.json");
+    if !written || again { ok = false; }
+    let problem = pk_load(folder);
+    if problem != "" || PKINDS.length() != 1 { print("kinds test: {problem} {PKINDS.length()}"); return; }
+    let kd = PKINDS.get(0);
+    if kd.name != "door" || kd.category != "level pieces" || kd.fields.length() != 5 || !kd.has_box || kd.colour != 4 { ok = false; }
+    if abs_f(kd.hy - 1.0f) > 0.001f || kd.fields.get(4).endings.length() != 1 || kd.fields.get(3).choices.length() != 1 { ok = false; }
+    let e = pk_entity(0, 2.0f, 3.0f);
+    if e.prefab != "door" || !scene_bool(&e, "locked", false) || abs_f(scene_num(&e, "speed", 0.0f) - 1.5f) > 0.001f || scene_int(&e, "hits", 0) != 3 { ok = false; }
+    // the box sits on the ground and a `half_y` of the entity wins
+    let boxes = pk_boxes(&e, 0);
+    if boxes.length() != 7 || abs_f(boxes.get(1) - 1.0f) > 0.001f || boxes.get(6) as Int != 4 { ok = false; }
+    json_set(&e.data, "half_y", json_num(2.0));
+    if abs_f(pk_boxes(&e, 0).get(1) - 2.0f) > 0.001f { ok = false; }
+    if pk_find("door") != 0 || pk_find("nothing") != -1 || !pk_declares(0, "hits") || pk_declares(0, "x") { ok = false; }
+    // a file that is not there means no kinds, one that is broken is said
+    PKINDS.clear();
+    if pk_load("{base}_nothing") != "" || PKINDS.length() != 0 { ok = false; }
+    fs_write_file("{folder}/assets/kinds.json", "not json");
+    if pk_load(folder) == "" { ok = false; }
+    PKINDS.clear();
+    print("kinds test: fields={kd.fields.length()} box_y={boxes.get(1)} ok={ok}");
 }
