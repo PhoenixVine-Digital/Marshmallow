@@ -14,6 +14,9 @@ struct PkKind {
     name: String,
     category: String,
     has_box: Bool,
+    // the editor draws it with its own code, not the box (kinds of the editor's own: a wall, a trigger), and makes a new one with its own code
+    custom_draw: Bool,
+    custom_create: Bool,
     hx: Float,
     hy: Float,
     hz: Float,
@@ -24,6 +27,8 @@ struct PkKind {
 static PKINDS: Vec<PkKind> = Vec<PkKind> { data: [], len: 0 };
 // what `kinds.json` said when it was last read, to tell when the game has written it again
 static PKINDS_TEXT: String = "";
+// how many of PKINDS are the editor's own (read from its `assets/builtin_kinds.json`, first in the list); the project's follow, and one with the same name wins
+static PK_BUILTIN_COUNT: Int = 0;
 
 fn pk_strings(list: &Json) -> Vec<String> {
     var out = Vec<String> { data: [], len: 0 };
@@ -38,15 +43,12 @@ fn pk_strings(list: &Json) -> Vec<String> {
     return out;
 }
 
-// Reads the kinds of the project at `root`. The empty string when it worked (a project with no `kinds.json` has no kinds of its own), otherwise what was wrong with the file.
-fn pk_load(root: String) -> String {
-    PKINDS.clear();
-    PKINDS_TEXT = "";
-    let path = "{root}/assets/kinds.json";
+// Reads the kinds file at `path` onto the end of the list. The empty string when it worked (no file is no kinds), otherwise what was wrong with it; `keep_text` remembers the text.
+fn pk_parse_file(path: String, keep_text: Bool) -> String {
     if !fs_is_file(path) { return ""; }
     match fs_read_file(path) {
         Ok { value: text } => {
-            PKINDS_TEXT = text;
+            if keep_text { PKINDS_TEXT = text; }
             match json_parse(text) {
                 Ok { value: doc } => {
                     let kinds = json_get_or_null(&doc, "kinds");
@@ -78,6 +80,8 @@ fn pk_load(root: String) -> String {
                                     name: json_as_string(&json_get_or_null(&k, "name"), ""),
                                     category: json_as_string(&json_get_or_null(&k, "category"), ""),
                                     has_box: has_box,
+                                    custom_draw: json_as_string(&json_get_or_null(&k, "draw"), "") == "code",
+                                    custom_create: json_as_string(&json_get_or_null(&k, "create"), "") == "code",
                                     hx: json_as_double(&json_get_or_null(&b, "hx"), 0.5) as Float,
                                     hy: json_as_double(&json_get_or_null(&b, "hy"), 0.5) as Float,
                                     hz: json_as_double(&json_get_or_null(&b, "hz"), 0.5) as Float,
@@ -90,12 +94,28 @@ fn pk_load(root: String) -> String {
                         i = i + 1;
                     }
                 }
-                Err { error: e } => { return "assets/kinds.json: {e}"; }
+                Err { error: e } => { return "{path}: {e}"; }
             }
         }
-        Err { error: e } => { return "cannot read assets/kinds.json: {e}"; }
+        Err { error: e } => { return "cannot read {path}: {e}"; }
     }
     return "";
+}
+
+// Reads the editor's own kinds (`assets/builtin_kinds.json` next to the program) once, at the start.
+fn pk_load_builtin() -> String {
+    PKINDS.clear();
+    PKINDS_TEXT = "";
+    let problem = pk_parse_file("assets/builtin_kinds.json", false);
+    PK_BUILTIN_COUNT = PKINDS.length();
+    return problem;
+}
+
+// Reads the kinds of the project at `root` after the editor's own. The empty string when it worked (a project with no `kinds.json` has no kinds of its own), otherwise what was wrong.
+fn pk_load(root: String) -> String {
+    PKINDS.truncate(PK_BUILTIN_COUNT);
+    PKINDS_TEXT = "";
+    return pk_parse_file("{root}/assets/kinds.json", true);
 }
 
 // Reads the file again when the game has changed it. True when the kinds are different now.
@@ -115,10 +135,11 @@ fn pk_reload_if_changed(root: String) -> Bool {
 
 // The place in `PKINDS` of the kind named `name`, or -1.
 fn pk_find(name: String) -> Int {
-    var i = 0;
-    while i < PKINDS.length() {
+    // (from the end: a kind of the project with the name of one of the editor's own wins)
+    var i = PKINDS.length() - 1;
+    while i >= 0 {
         if PKINDS.get(i).name == name { return i; }
-        i = i + 1;
+        i = i - 1;
     }
     return -1;
 }
@@ -141,7 +162,8 @@ fn pk_entity(kind: Int, x: Float, z: Float) -> SceneEntity {
     json_set(&data, "prefab", json_str(kd.name));
     json_set(&data, "name", json_str(kd.name));
     json_set(&data, "x", json_num(x as Double));
-    json_set(&data, "y", json_num(0.0));
+    // (a thing the editor draws itself gets a height only from its own fields: its code reads a missing one as it always did)
+    if !kd.custom_draw { json_set(&data, "y", json_num(0.0)); }
     json_set(&data, "z", json_num(z as Double));
     var i = 0;
     while i < kd.fields.length() {

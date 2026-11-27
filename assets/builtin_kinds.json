@@ -1,0 +1,61 @@
+{
+  "kinds": [
+    {
+      "name": "wall",
+      "category": "level pieces",
+      "draw": "code",
+      "fields": [
+        { "name": "half_x", "type": "float", "default": 1.0 },
+        { "name": "half_z", "type": "float", "default": 1.0 }
+      ]
+    },
+    {
+      "name": "coin",
+      "category": "level pieces",
+      "draw": "code",
+      "fields": []
+    },
+    {
+      "name": "hazard",
+      "category": "level pieces",
+      "draw": "code",
+      "create": "code",
+      "fields": []
+    },
+    {
+      "name": "trigger",
+      "category": "behaviour",
+      "draw": "code",
+      "fields": [
+        { "name": "y", "type": "float", "default": 1.0 },
+        { "name": "half_x", "type": "float", "default": 1.5 },
+        { "name": "half_y", "type": "float", "default": 1.5 },
+        { "name": "half_z", "type": "float", "default": 1.5 },
+        { "name": "on", "type": "choice", "default": "enter", "choices": ["enter", "leave", "interact", "stay"] },
+        { "name": "once", "type": "bool", "default": true },
+        { "name": "action", "type": "choice", "default": "message", "choices": ["message", "sound", "enable", "disable", "toggle", "play", "level"] },
+        { "name": "text", "type": "string", "default": "Hello" },
+        { "name": "target", "type": "string", "default": "" }
+      ]
+    },
+    {
+      "name": "camera",
+      "category": "behaviour",
+      "draw": "code",
+      "create": "code",
+      "fields": []
+    },
+    {
+      "name": "light",
+      "category": "behaviour",
+      "draw": "code",
+      "fields": [
+        { "name": "y", "type": "float", "default": 2.5 },
+        { "name": "reach", "type": "float", "default": 10.0 },
+        { "name": "r", "type": "float", "default": 1.0 },
+        { "name": "g", "type": "float", "default": 0.8 },
+        { "name": "b", "type": "float", "default": 0.5 }
+      ]
+    }
+  ]
+}

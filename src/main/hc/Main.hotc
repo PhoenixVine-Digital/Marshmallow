@@ -171,7 +171,7 @@ fn footprint(e: &SceneEntity) -> Footprint {
     var hx = 0.45f;
     var hz = 0.45f;
     let declared_kind = pk_find(e.prefab);
-    if declared_kind >= 0 {
+    if declared_kind >= 0 && !PKINDS.get(declared_kind).custom_draw {
         hx = max_f(scene_num(e, "half_x", PKINDS.get(declared_kind).hx), 0.3f);
         hz = max_f(scene_num(e, "half_z", PKINDS.get(declared_kind).hz), 0.3f);
     }
@@ -521,7 +521,7 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
     if e.prefab == "animator" { return out; }
     // a kind the game declared: the box it described
     let declared = pk_find(e.prefab);
-    if declared >= 0 { return pk_boxes(e, declared); }
+    if declared >= 0 && !PKINDS.get(declared).custom_draw { return pk_boxes(e, declared); }
     if e.prefab == "emitter" {
         // a source of particles: a small cube where it is, and a smaller one on the way it throws
         push_box7(&mut out, x, scene_num(e, "y", 1.0f), z, 0.22f, 0.22f, 0.22f, 3);
@@ -1509,7 +1509,7 @@ fn shift_ground(data: &Json, dx: Float, dz: Float) {
 
 fn new_entity(prefab: String, x: Float, z: Float) -> SceneEntity {
     let declared = pk_find(prefab);
-    if declared >= 0 { return pk_entity(declared, x, z); }
+    if declared >= 0 && !PKINDS.get(declared).custom_create { return pk_entity(declared, x, z); }
     var data = json_object();
     json_set(&data, "prefab", json_str(prefab));
     if prefab == "emitter" {
@@ -2321,6 +2321,8 @@ fn whisk_main() {
     if model_test != null { modeler_selftest(model_test); return; }
     var comp_defs = load_components(root);
     var comp_names = json_keys(&comp_defs);
+    let builtin_problem = pk_load_builtin();
+    if builtin_problem != "" { print("builtin kinds: {builtin_problem}"); }
     let kinds_problem = pk_load(root);
     scene_cache(true);
 
@@ -3908,43 +3910,33 @@ Open file: {root}/{current_rel}"; }
         if edit_pick == 2 { do_duplicate = true; }
         if edit_pick == 3 { do_delete = true; }
         if edit_pick == 4 { do_select_all = true; }
-        // (the kinds the game declared come first, then the ones the editor knows)
+        // (the kinds the project declared come first, then the editor's own, as the kinds files list them; "Model..." is a file to pick, so it is last)
         var add_items = Vec<String> { data: [], len: 0 };
-        var add_k = 0;
-        while add_k < PKINDS.length() { add_items.push(PKINDS.get(add_k).name); add_k = add_k + 1; }
-        let declared_count = PKINDS.length();
-        add_items.push("Coin");
-        add_items.push("Wall"); add_items.push("Hazard"); add_items.push("Trigger"); add_items.push("Camera"); add_items.push("Light"); add_items.push("Model...");
-        var add_pick = ui.menu("Add", &add_items);
-        if add_pick >= 0 && add_pick < declared_count {
-            var decl_x = view.cx;
-            var decl_z = view.cz;
-            if view3d { decl_x = cam.tx; decl_z = cam.tz; }
-            entities.push(pk_entity(add_pick, decl_x, decl_z));
-            selected = entities.length() - 1;
-            sel.clear();
-            sel.push(selected);
-            dirty = true; edited_now = true;
-            add_pick = -1;
-        } else if add_pick >= declared_count {
-            add_pick = add_pick - declared_count;
+        var add_ids = Vec<Int> { data: [], len: 0 };
+        var add_pass = 0;
+        while add_pass < 2 {
+            var add_k = 0;
+            while add_k < PKINDS.length() {
+                let is_own = add_k < PK_BUILTIN_COUNT;
+                if (add_pass == 0 && !is_own) || (add_pass == 1 && is_own) {
+                    // (one the project overrides is listed once, in its place)
+                    if pk_find(PKINDS.get(add_k).name) == add_k { add_items.push(PKINDS.get(add_k).name); add_ids.push(add_k); }
+                }
+                add_k = add_k + 1;
+            }
+            add_pass = add_pass + 1;
         }
-        if add_pick == 6 {
+        add_items.push("Model...");
+        let add_pick = ui.menu("Add", &add_items);
+        if add_pick >= 0 && add_pick == add_items.length() - 1 {
             var add_model_exts = vec_of(".glb");
             add_model_exts.push(".gltf"); add_model_exts.push(".obj"); add_model_exts.push(".bbmodel");
             picker_open(&mut picker, root, "Choose a model to put in the level", "assets/models", &add_model_exts, false, "", 5, "");
-        }
-        if add_pick >= 0 && add_pick < 6 {
-            var add_kind = "coin";
-            if add_pick == 1 { add_kind = "wall"; }
-            if add_pick == 2 { add_kind = "hazard"; }
-            if add_pick == 3 { add_kind = "trigger"; }
-            if add_pick == 4 { add_kind = "camera"; }
-            if add_pick == 5 { add_kind = "light"; }
+        } else if add_pick >= 0 {
             var add_x = view.cx;
             var add_z = view.cz;
             if view3d { add_x = cam.tx; add_z = cam.tz; }
-            entities.push(new_entity(add_kind, add_x, add_z));
+            entities.push(new_entity(PKINDS.get(add_ids.get(add_pick)).name, add_x, add_z));
             selected = entities.length() - 1;
             sel.clear();
             sel.push(selected);

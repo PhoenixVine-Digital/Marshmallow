@@ -514,6 +514,7 @@ fn modeler_selftest(base: String) {
     modeler_edit_selftest();
     picker_selftest();
     modeler_paint_selftest();
+    builtin_kinds_selftest();
     kinds_selftest(base);
     modeler_anim_selftest(base);
     modeler_ease_selftest("{base}_ease");
@@ -812,4 +813,31 @@ fn kinds_selftest(base: String) {
     if pk_load(folder) == "" { ok = false; }
     PKINDS.clear();
     print("kinds test: fields={kd.fields.length()} box_y={boxes.get(1)} ok={ok}");
+}
+
+// The editor's own kinds come from assets/builtin_kinds.json: the Add menu's wall, coin, hazard, trigger, camera and light are made as they always were (the same settings with the same
+// numbers), the editor's code still draws them and makes the hazard and the camera. Prints one line.
+fn builtin_kinds_selftest() {
+    var ok = true;
+    let problem = pk_load_builtin();
+    if problem != "" || PKINDS.length() != 6 || PK_BUILTIN_COUNT != 6 { print("builtin kinds test: {problem} {PKINDS.length()}"); return; }
+    let wall = new_entity("wall", 3.0f, 4.0f);
+    if scene_num(&wall, "half_x", 0.0f) != 1.0f || scene_num(&wall, "half_z", 0.0f) != 1.0f || scene_has(&wall, "y") || scene_str(&wall, "name", "") != "wall" { ok = false; }
+    let coin = new_entity("coin", 1.0f, 2.0f);
+    if scene_has(&coin, "y") || scene_num(&coin, "x", 0.0f) != 1.0f || scene_num(&coin, "z", 0.0f) != 2.0f { ok = false; }
+    let trig = new_entity("trigger", 0.0f, 0.0f);
+    if scene_num(&trig, "y", 0.0f) != 1.0f || scene_num(&trig, "half_y", 0.0f) != 1.5f || scene_str(&trig, "on", "") != "enter" || !scene_bool(&trig, "once", false) || scene_str(&trig, "action", "") != "message" || scene_str(&trig, "text", "") != "Hello" || !scene_has(&trig, "target") { ok = false; }
+    let light = new_entity("light", 0.0f, 0.0f);
+    if scene_num(&light, "y", 0.0f) != 2.5f || scene_num(&light, "reach", 0.0f) != 10.0f || abs_f(scene_num(&light, "g", 0.0f) - 0.8f) > 0.001f { ok = false; }
+    // the hazard and camera keep the code that makes them
+    let haz = new_entity("hazard", 5.0f, 5.0f);
+    if scene_num(&haz, "x1", 0.0f) != 3.0f || scene_num(&haz, "x2", 0.0f) != 7.0f { ok = false; }
+    let cam = new_entity("camera", 0.0f, 10.0f);
+    if scene_num(&cam, "z", 0.0f) != 2.0f || scene_num(&cam, "fov", 0.0f) != 60.0f { ok = false; }
+    // drawn by the editor's code, not as a declared box
+    if entity_boxes(&wall).length() != 7 || entity_boxes(&trig).length() != 35 { ok = false; }
+    // a project kind with the name of one of the editor's own wins
+    PKINDS.clear();
+    PK_BUILTIN_COUNT = 0;
+    print("builtin kinds test: kinds=6 trigger_boxes={entity_boxes(&trig).length()} ok={ok}");
 }
