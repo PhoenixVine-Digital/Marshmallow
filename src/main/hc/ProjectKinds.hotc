@@ -12,6 +12,16 @@ struct PkField {
     default_expr: PkExpr,
 }
 
+// One thing drawn on the map for a kind: 0 a rectangle (corners in world units), 1 a mark of a size in pixels (centre in world units), 2 a row of dots between two points.
+// `e` is: for a rectangle x0, z0, x1, z1; for a mark centre x, centre z, width and height in pixels; for dots the two points. Then the corner radius and border in pixels, the fill
+// and line colours of the toolkit (a line of -1 is none).
+struct PkMapItem {
+    kind: Int,
+    repeat: PkExpr,
+    has_repeat: Bool,
+    e: Vec<PkExpr>,
+}
+
 struct PkKind {
     name: String,
     category: String,
@@ -30,6 +40,12 @@ struct PkKind {
     has_default_name: Bool,
     // false: a new one has no `x` and `z` of its own (a hazard is placed by its two ends)
     has_place: Bool,
+    // how it looks from above: `has_map` says the file described it (else the editor's generic box is drawn), the footprint rectangle (x0, z0, x1, z1) when it gave one (else the
+    // place with 0.45 either way), and what to draw
+    has_map: Bool,
+    has_footprint: Bool,
+    footprint: Vec<PkExpr>,
+    map_items: Vec<PkMapItem>,
     // the declared numbers, for settings an expression names that the entity does not have
     dnames: Vec<String>,
     dvals: Vec<Float>,
@@ -119,11 +135,55 @@ fn pk_parse_file_inner(path: String, keep_text: Bool) -> String {
                                             seven.push(pk_compile_json(&json_get_or_null(&pd, "hy"), 0.5f));
                                             seven.push(pk_compile_json(&json_get_or_null(&pd, "hz"), 0.5f));
                                             seven.push(pk_compile_json(&json_get_or_null(&pd, "colour"), 3.0f));
+                                            // (the eighth is how many times it is made: 1 when it says nothing)
+                                            seven.push(pk_compile_json(&json_get_or_null(&pd, "repeat"), 1.0f));
                                             parts.push(seven);
                                         }
                                         None => {}
                                     }
                                     pi = pi + 1;
+                                }
+                                // how it looks from above
+                                let map_doc = json_get_or_null(&k, "map");
+                                var footprint = Vec<PkExpr> { data: [], len: 0 };
+                                let fp_doc = json_get_or_null(&map_doc, "footprint");
+                                var fi = 0;
+                                while fi < json_len(&fp_doc) {
+                                    match json_at(&fp_doc, fi) {
+                                        Some { value: fv } => { footprint.push(pk_compile_json(&fv, 0.0f)); }
+                                        None => {}
+                                    }
+                                    fi = fi + 1;
+                                }
+                                var map_items = Vec<PkMapItem> { data: [], len: 0 };
+                                let draw_doc = json_get_or_null(&map_doc, "draw");
+                                var mi = 0;
+                                while mi < json_len(&draw_doc) {
+                                    match json_at(&draw_doc, mi) {
+                                        Some { value: it } => {
+                                            var kind_code = 0;
+                                            var four = json_get_or_null(&it, "rect");
+                                            if json_has(&it, "mark") { kind_code = 1; four = json_get_or_null(&it, "mark"); }
+                                            if json_has(&it, "dots") { kind_code = 2; four = json_get_or_null(&it, "dots"); }
+                                            var exprs = Vec<PkExpr> { data: [], len: 0 };
+                                            var qi = 0;
+                                            while qi < 4 {
+                                                match json_at(&four, qi) {
+                                                    Some { value: qv } => { exprs.push(pk_compile_json(&qv, 0.0f)); }
+                                                    None => { exprs.push(pk_compile_json(&json_null(), 0.0f)); }
+                                                }
+                                                qi = qi + 1;
+                                            }
+                                            exprs.push(pk_compile_json(&json_get_or_null(&it, "round"), 0.0f));
+                                            exprs.push(pk_compile_json(&json_get_or_null(&it, "border"), 2.0f));
+                                            exprs.push(pk_compile_json(&json_get_or_null(&it, "fill"), 0.0f));
+                                            exprs.push(pk_compile_json(&json_get_or_null(&it, "line"), -1.0f));
+                                            let has_rep = json_has(&it, "repeat");
+                                            map_items.push(PkMapItem { kind: kind_code, repeat: pk_compile_json(&json_get_or_null(&it, "repeat"), 1.0f), has_repeat: has_rep, e: exprs });
+                                        }
+                                        None => {}
+                                    }
+                                    mi = mi + 1;
                                 }
                                 var dnames = Vec<String> { data: [], len: 0 };
                                 var dvals = Vec<Float> { data: [], len: 0 };
@@ -144,6 +204,10 @@ fn pk_parse_file_inner(path: String, keep_text: Bool) -> String {
                                     custom_draw: json_as_string(&json_get_or_null(&k, "draw"), "") == "code",
                                     custom_create: json_as_string(&json_get_or_null(&k, "create"), "") == "code",
                                     parts: parts,
+                                    has_map: json_has(&k, "map"),
+                                    has_footprint: footprint.length() == 4,
+                                    footprint: footprint,
+                                    map_items: map_items,
                                     marker: json_as_bool(&json_get_or_null(&k, "marker"), false),
                                     in_add_menu: json_as_bool(&json_get_or_null(&k, "add"), true),
                                     default_name: json_as_string(&json_get_or_null(&k, "default_name"), ""),
@@ -269,9 +333,17 @@ fn pk_boxes(e: &SceneEntity, kind: Int) -> Vec<Float> {
         var p = 0;
         while p < kd.parts.length() {
             let part = kd.parts.get(p);
-            push_box7(&mut out, pk_eval(&part.get(0), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(1), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(2), e, &kd.dnames, &kd.dvals),
-                pk_eval(&part.get(3), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(4), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(5), e, &kd.dnames, &kd.dvals),
-                (pk_eval(&part.get(6), e, &kd.dnames, &kd.dvals) + 0.5f) as Int);
+            // (a part with a count is made that many times, `_i` saying which one)
+            let times = (pk_eval(&part.get(7), e, &kd.dnames, &kd.dvals) + 0.5f) as Int;
+            var t = 0;
+            while t < times {
+                PK_I = t as Float;
+                PK_N = times as Float;
+                push_box7(&mut out, pk_eval(&part.get(0), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(1), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(2), e, &kd.dnames, &kd.dvals),
+                    pk_eval(&part.get(3), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(4), e, &kd.dnames, &kd.dvals), pk_eval(&part.get(5), e, &kd.dnames, &kd.dvals),
+                    (pk_eval(&part.get(6), e, &kd.dnames, &kd.dvals) + 0.5f) as Int);
+                t = t + 1;
+            }
             p = p + 1;
         }
         return out;
@@ -282,5 +354,68 @@ fn pk_boxes(e: &SceneEntity, kind: Int) -> Vec<Float> {
     // (a thing with no box of its own still has something to pick and see: a small block)
     if !kd.has_box { push_box7(&mut out, scene_num(e, "x", 0.0f), scene_num(e, "y", 0.0f) + 0.25f, scene_num(e, "z", 0.0f), 0.25f, 0.25f, 0.25f, 3); return out; }
     push_box7(&mut out, scene_num(e, "x", 0.0f), scene_num(e, "y", 0.0f) + hy, scene_num(e, "z", 0.0f), hx, hy, hz, kd.colour);
+    return out;
+}
+
+// The footprint of an entity of kind number `kind` on the map, as x0, z0, x1, z1: what the file said, or the place and 0.45 either way. Also leaves it where drawings can read it (`fx0`...).
+fn pk_footprint(e: &SceneEntity, kind: Int) -> Vec<Float> {
+    let kd = PKINDS.get(kind);
+    var out = Vec<Float> { data: [], len: 0 };
+    if kd.has_footprint {
+        var i = 0;
+        while i < 4 { out.push(pk_eval(&kd.footprint.get(i), e, &kd.dnames, &kd.dvals)); i = i + 1; }
+    } else {
+        let x = scene_num(e, "x", 0.0f);
+        let z = scene_num(e, "z", 0.0f);
+        out.push(x - 0.45f); out.push(z - 0.45f); out.push(x + 0.45f); out.push(z + 0.45f);
+    }
+    return out;
+}
+
+// What the kind draws on the map for this entity at this zoom, as 9 numbers a thing: its sort (0 rectangle, 1 mark, 2 a dot of a row), then x, y, width and height in screen pixels
+// from the top left of the view's origin before the view's own place is added (`origin_x`, `origin_y`: the pixel of world (0, 0)), the corner radius, border, fill and line.
+// `zoom` is pixels to a world unit.
+fn pk_map_things(e: &SceneEntity, kind: Int, origin_x: Float, origin_y: Float, zoom: Float) -> Vec<Float> {
+    var out = Vec<Float> { data: [], len: 0 };
+    let kd = PKINDS.get(kind);
+    PK_ZOOM = zoom;
+    PK_FOOT = pk_footprint(e, kind);
+    var m = 0;
+    while m < kd.map_items.length() {
+        let item = kd.map_items.get(m);
+        var times = 1;
+        if item.has_repeat { times = (pk_eval(&item.repeat, e, &kd.dnames, &kd.dvals) + 0.5f) as Int; }
+        var t = 0;
+        while t < times {
+            PK_I = t as Float;
+            PK_N = times as Float;
+            let a = pk_eval(&item.e.get(0), e, &kd.dnames, &kd.dvals);
+            let b = pk_eval(&item.e.get(1), e, &kd.dnames, &kd.dvals);
+            let c = pk_eval(&item.e.get(2), e, &kd.dnames, &kd.dvals);
+            let d = pk_eval(&item.e.get(3), e, &kd.dnames, &kd.dvals);
+            let round = pk_eval(&item.e.get(4), e, &kd.dnames, &kd.dvals);
+            let border = pk_eval(&item.e.get(5), e, &kd.dnames, &kd.dvals);
+            let fill = pk_eval(&item.e.get(6), e, &kd.dnames, &kd.dvals);
+            let line = pk_eval(&item.e.get(7), e, &kd.dnames, &kd.dvals);
+            if item.kind == 0 {
+                out.push(0.0f); out.push(origin_x + a * zoom); out.push(origin_y + b * zoom); out.push((c - a) * zoom); out.push((d - b) * zoom);
+                out.push(round); out.push(border); out.push(fill); out.push(line);
+            } else if item.kind == 1 {
+                out.push(1.0f); out.push(origin_x + a * zoom - c * 0.5f); out.push(origin_y + b * zoom - d * 0.5f); out.push(c); out.push(d);
+                out.push(round); out.push(border); out.push(fill); out.push(line);
+            } else {
+                // eleven dots between the two points, each four pixels across
+                var dot = 1;
+                while dot < 12 {
+                    let f = (dot as Float) / 12.0f;
+                    out.push(2.0f); out.push(origin_x + (a + (c - a) * f) * zoom - 2.0f); out.push(origin_y + (b + (d - b) * f) * zoom - 2.0f); out.push(4.0f); out.push(4.0f);
+                    out.push(2.0f); out.push(0.0f); out.push(fill); out.push(-1.0f);
+                    dot = dot + 1;
+                }
+            }
+            t = t + 1;
+        }
+        m = m + 1;
+    }
     return out;
 }

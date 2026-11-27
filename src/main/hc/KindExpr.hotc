@@ -6,7 +6,9 @@
 //     + - * /  ( )            x - half_x?1
 //     > < ==                  give 1 or 0
 //     functions               sin(d) cos(d) (degrees), abs(v), min(a,b), max(a,b), floor(v), sqrt(v), if(test,then,else), has(setting) (1 when the entity has it),
-//                             dirx(d), dirz(d) (a machine's way: 0 east, 1 south, 2 west, 3 north, as a step along x or z)
+//                             dirx(d), dirz(d) (a machine's way: 0 east, 1 south, 2 west, 3 north, as a step along x or z), ceil(v)
+//     %                       the remainder (a % b)
+//     in a map drawing        zoom (screen pixels to a world unit), fx0 fz0 fx1 fz1 (the kind's footprint), and in a repeated part or item _i (0, 1, 2 ...) and _n (how many)
 //
 // An expression is read once, when the file is read, into steps for a small stack machine (`PkExpr`), so drawing many entities does not read text again.
 
@@ -37,7 +39,32 @@ struct PkParse {
 static PK_EXPR_ERROR: String = "";
 
 // ---- the steps ----
-// 0 number, 1 setting, 2 +, 3 -, 4 *, 5 /, 6 negate, 7 >, 8 <, 9 ==, 10 sin, 11 cos, 12 abs, 13 min, 14 max, 15 if, 16 has, 17 floor, 18 sqrt, 19 dirx, 20 dirz
+// 0 number, 1 setting, 2 +, 3 -, 4 *, 5 /, 6 negate, 7 >, 8 <, 9 ==, 10 sin, 11 cos, 12 abs, 13 min, 14 max, 15 if, 16 has, 17 floor, 18 sqrt, 19 dirx, 20 dirz,
+// 21 a value the program supplies (0 zoom, 1 fx0, 2 fz0, 3 fx1, 4 fz1, 5 _i, 6 _n), 22 %, 23 ceil
+
+// The values a map drawing can use besides the entity's settings: set by the program before it draws (see `PkExpr` steps of kind 21).
+static PK_ZOOM: Float = 1.0f;
+static PK_FOOT: Vec<Float> = Vec<Float> { data: [], len: 0 };
+static PK_I: Float = 0.0f;
+static PK_N: Float = 1.0f;
+
+fn pk_special(name: String) -> Int {
+    if name == "zoom" { return 0; }
+    if name == "fx0" { return 1; }
+    if name == "fz0" { return 2; }
+    if name == "fx1" { return 3; }
+    if name == "fz1" { return 4; }
+    if name == "_i" { return 5; }
+    if name == "_n" { return 6; }
+    return -1;
+}
+
+fn pk_special_value(code: Int) -> Float {
+    if code == 0 { return PK_ZOOM; }
+    if code >= 1 && code <= 4 { if PK_FOOT.length() == 4 { return PK_FOOT.get(code - 1); } return 0.0f; }
+    if code == 5 { return PK_I; }
+    return PK_N;
+}
 
 fn pkp_ch(p: &PkParse) -> String {
     if p.at >= p.text.length() { return ""; }
@@ -106,6 +133,7 @@ fn pkp_function(name: String) -> Int {
     if name == "sqrt" { return 18; }
     if name == "dirx" { return 19; }
     if name == "dirz" { return 20; }
+    if name == "ceil" { return 23; }
     return -1;
 }
 
@@ -169,6 +197,9 @@ fn pkp_primary(p: &mut PkParse) {
             pkp_emit(p, op, 0);
             return;
         }
+        // a value the program supplies
+        let special = pk_special(name);
+        if special >= 0 { pkp_emit(p, 21, special); return; }
         // a setting, with what to use when the entity has none
         var fb = pk_no_fallback();
         if pkp_ch(p) == "?" {
@@ -197,11 +228,11 @@ fn pkp_unary(p: &mut PkParse) {
 fn pkp_term(p: &mut PkParse) {
     pkp_unary(p);
     pkp_skip(p);
-    while pkp_ch(p) == "*" || pkp_ch(p) == "/" {
+    while pkp_ch(p) == "*" || pkp_ch(p) == "/" || pkp_ch(p) == "%" {
         let op = pkp_ch(p);
         p.at = p.at + 1;
         pkp_unary(p);
-        if op == "*" { pkp_emit(p, 4, 0); } else { pkp_emit(p, 5, 0); }
+        if op == "*" { pkp_emit(p, 4, 0); } else if op == "/" { pkp_emit(p, 5, 0); } else { pkp_emit(p, 22, 0); }
         pkp_skip(p);
     }
 }
@@ -277,11 +308,17 @@ fn pk_eval(ex: &PkExpr, e: &SceneEntity, dnames: &Vec<String>, dvals: &Vec<Float
                 while d < dnames.length() { if dnames.get(d) == name { fb = dvals.get(d); } d = d + 1; }
             }
             st.push(scene_num(e, name, fb));
+        } else if op == 21 {
+            st.push(pk_special_value(arg));
         } else if op == 16 {
             if scene_has(e, ex.names.get(arg)) { st.push(1.0f); } else { st.push(0.0f); }
         } else if op == 6 {
             let a = st.pop();
             st.push(0.0f - a);
+        } else if op == 22 {
+            let b = st.pop();
+            let a = st.pop();
+            if b != 0.0f { st.push(a - (MathW::floor((a / b) as Double) as Float) * b); } else { st.push(0.0f); }
         } else if op >= 2 && op <= 9 {
             let b = st.pop();
             let a = st.pop();
@@ -310,6 +347,7 @@ fn pk_eval(ex: &PkExpr, e: &SceneEntity, dnames: &Vec<String>, dvals: &Vec<Float
             if op == 11 { st.push(Math::cos((a * 0.017453292f) as Double) as Float); }
             if op == 12 { st.push(abs_f(a)); }
             if op == 17 { st.push(MathW::floor(a as Double) as Float); }
+            if op == 23 { st.push(MathW::ceil(a as Double) as Float); }
             if op == 18 { st.push(Math::sqrt(a as Double) as Float); }
             if op == 19 || op == 20 {
                 let dn = (((a + 0.5f) as Int) % 4 + 4) % 4;

@@ -25,7 +25,29 @@
           "hz": "half_z?0.5",
           "colour": "if(half_x?0.5*half_z?0.5>100,6,0)"
         }
-      ]
+      ],
+      "map": {
+        "footprint": [
+          "x-max(half_x?0.5,0.3)",
+          "z-max(half_z?0.5,0.3)",
+          "x+max(half_x?0.5,0.3)",
+          "z+max(half_z?0.5,0.3)"
+        ],
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "if((fx1-fx0)*(fz1-fz0)*zoom*zoom>20000,6,3)",
+            "border": 2,
+            "fill": "if((fx1-fx0)*(fz1-fz0)*zoom*zoom>20000,1,2)",
+            "line": "if((fx1-fx0)*(fz1-fz0)*zoom*zoom>20000,8,2)"
+          }
+        ]
+      }
     },
     {
       "name": "coin",
@@ -42,7 +64,23 @@
           "hz": 0.28,
           "colour": 2
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "(fx1-fx0)*zoom*0.5",
+            "border": 2,
+            "fill": 6,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "goal",
@@ -60,7 +98,29 @@
           "hz": "half_z?1.5",
           "colour": 1
         }
-      ]
+      ],
+      "map": {
+        "footprint": [
+          "x-max(half_x?0.5,0.3)",
+          "z-max(half_z?0.5,0.3)",
+          "x+max(half_x?0.5,0.3)",
+          "z+max(half_z?0.5,0.3)"
+        ],
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 6,
+            "border": 2,
+            "fill": 9,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "player",
@@ -78,7 +138,23 @@
           "hz": 0.5,
           "colour": 3
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "(fx1-fx0)*zoom*0.5",
+            "border": 2,
+            "fill": 3,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "hazard",
@@ -149,7 +225,50 @@
           "hz": "abs(if(has(z2),z2,z1?0)-z1?0)*0.5+0.05",
           "colour": 4
         }
-      ]
+      ],
+      "map": {
+        "footprint": [
+          "min(x1?0,if(has(x2),x2,x1?0))-half_x?0.5",
+          "min(z1?0,if(has(z2),z2,z1?0))-half_z?0.5",
+          "max(x1?0,if(has(x2),x2,x1?0))+half_x?0.5",
+          "max(z1?0,if(has(z2),z2,z1?0))+half_z?0.5"
+        ],
+        "draw": [
+          {
+            "dots": [
+              "x1?0",
+              "z1?0",
+              "if(has(x2),x2,x1?0)",
+              "if(has(z2),z2,z1?0)"
+            ],
+            "fill": 5
+          },
+          {
+            "rect": [
+              "x1?0-half_x?0.5",
+              "z1?0-half_z?0.5",
+              "x1?0+half_x?0.5",
+              "z1?0+half_z?0.5"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 5,
+            "line": 2
+          },
+          {
+            "rect": [
+              "if(has(x2),x2,x1?0)-half_x?0.5",
+              "if(has(z2),z2,z1?0)-half_z?0.5",
+              "if(has(x2),x2,x1?0)+half_x?0.5",
+              "if(has(z2),z2,z1?0)+half_z?0.5"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 5,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "zone",
@@ -229,7 +348,166 @@
           "hz": 0.08,
           "colour": 3
         }
-      ]
+      ],
+      "map": {
+        "footprint": [
+          "x-max(half_x?0.5,0.3)",
+          "z-max(half_z?0.5,0.3)",
+          "x+max(half_x?0.5,0.3)",
+          "z+max(half_z?0.5,0.3)"
+        ],
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 6,
+            "border": 2,
+            "fill": 8,
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "crate",
+      "category": "level pieces",
+      "default_name": "",
+      "add": false,
+      "fields": [],
+      "parts": [
+        {
+          "cx": "(x+((_i%max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)",
+          "cy": "y?4",
+          "cz": "(z+(floor(_i/max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)",
+          "hx": 0.5,
+          "hy": 0.5,
+          "hz": 0.5,
+          "colour": 5,
+          "repeat": "count?1"
+        }
+      ],
+      "map": {
+        "footprint": [
+          "x-(((max(1,ceil(sqrt(count?1)))-1)*spread?1.5+1)*0.5)",
+          "z-(((max(1,ceil(sqrt(count?1)))-1)*spread?1.5+1)*0.5)",
+          "x+(((max(1,ceil(sqrt(count?1)))-1)*spread?1.5+1)*0.5)",
+          "z+(((max(1,ceil(sqrt(count?1)))-1)*spread?1.5+1)*0.5)"
+        ],
+        "draw": [
+          {
+            "rect": [
+              "(x+((_i%max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)-0.5",
+              "(z+(floor(_i/max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)-0.5",
+              "(x+((_i%max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)+0.5",
+              "(z+(floor(_i/max(1,ceil(sqrt(count?1))))-(max(1,ceil(sqrt(count?1)))-1)*0.5)*spread?1.5)+0.5"
+            ],
+            "round": 2,
+            "border": 2,
+            "fill": 4,
+            "line": 2,
+            "repeat": "count?1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "orbiter",
+      "category": "level pieces",
+      "default_name": "",
+      "add": false,
+      "fields": [],
+      "parts": [
+        {
+          "cx": "(radius?3+floor(_i/max(if(has(per_ring),per_ring,count?5),1))*ring_gap?0.8)*cos(((_i%max(if(has(per_ring),per_ring,count?5),1))/max(if(has(per_ring),per_ring,count?5),1)*360))",
+          "cy": 0,
+          "cz": "(radius?3+floor(_i/max(if(has(per_ring),per_ring,count?5),1))*ring_gap?0.8)*sin(((_i%max(if(has(per_ring),per_ring,count?5),1))/max(if(has(per_ring),per_ring,count?5),1)*360))",
+          "hx": 0.3,
+          "hy": 0.3,
+          "hz": 0.3,
+          "colour": 3,
+          "repeat": "count?5"
+        }
+      ],
+      "map": {
+        "footprint": [
+          "-radius?3-0.5",
+          "-radius?3-0.5",
+          "radius?3+0.5",
+          "radius?3+0.5"
+        ],
+        "draw": [
+          {
+            "rect": [
+              "-radius?3",
+              "-radius?3",
+              "radius?3",
+              "radius?3"
+            ],
+            "round": "radius?3*zoom",
+            "border": 2,
+            "fill": 7,
+            "line": 3
+          }
+        ]
+      }
+    },
+    {
+      "name": "song",
+      "category": "music",
+      "default_name": "",
+      "add": false,
+      "draw": "code",
+      "fields": [],
+      "map": {
+        "draw": []
+      }
+    },
+    {
+      "name": "emitter",
+      "category": "behaviour",
+      "add": false,
+      "fields": [],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?1",
+          "cz": "z",
+          "hx": 0.22,
+          "hy": 0.22,
+          "hz": 0.22,
+          "colour": 3
+        },
+        {
+          "cx": "x+dir_x?0/if(sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0))<0.0001,1,sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0)))*0.6",
+          "cy": "y?1+dir_y?1/if(sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0))<0.0001,1,sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0)))*0.6",
+          "cz": "z+dir_z?0/if(sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0))<0.0001,1,sqrt((dir_x?0*dir_x?0+dir_y?1*dir_y?1+dir_z?0*dir_z?0)))*0.6",
+          "hx": 0.08,
+          "hy": 0.08,
+          "hz": 0.08,
+          "colour": 2
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 4,
+            "border": 2,
+            "fill": 0,
+            "line": 2
+          }
+        ]
+      },
+      "create": "code"
     },
     {
       "name": "trigger",
@@ -509,7 +787,35 @@
           "hz": 0.1,
           "colour": 5
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 3,
+            "line": 2
+          },
+          {
+            "mark": [
+              "x+dirx(dir?0)*0.27",
+              "z+dirz(dir?0)*0.27",
+              6,
+              6
+            ],
+            "round": 2,
+            "border": 0,
+            "fill": 4,
+            "line": -1
+          }
+        ]
+      }
     },
     {
       "name": "belt",
@@ -552,7 +858,35 @@
           "hz": 0.11,
           "colour": 5
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 2,
+            "line": 2
+          },
+          {
+            "mark": [
+              "x+dirx(dir?0)*0.27",
+              "z+dirz(dir?0)*0.27",
+              6,
+              6
+            ],
+            "round": 2,
+            "border": 0,
+            "fill": 4,
+            "line": -1
+          }
+        ]
+      }
     },
     {
       "name": "pluck",
@@ -581,7 +915,23 @@
           "hz": 0.38,
           "colour": 1
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 9,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "synth",
@@ -643,7 +993,23 @@
           "hz": 0.06,
           "colour": 6
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 3,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "sequencer",
@@ -705,7 +1071,23 @@
           "hz": 0.1,
           "colour": 6
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 3,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "midi",
@@ -758,7 +1140,23 @@
           "hz": 0.28,
           "colour": 2
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 3,
+            "line": 2
+          }
+        ]
+      }
     },
     {
       "name": "bell",
@@ -796,7 +1194,23 @@
           "hz": 0.12,
           "colour": 6
         }
-      ]
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": 3,
+            "border": 2,
+            "fill": 6,
+            "line": 2
+          }
+        ]
+      }
     }
   ]
 }

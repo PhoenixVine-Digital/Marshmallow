@@ -42,6 +42,7 @@ extern class JRuntimeW = "java.lang.Runtime" {
 extern class MathW = "java.lang.Math" {
     static fn sqrt(x: Double) -> Double;
     static fn floor(x: Double) -> Double;
+    static fn ceil(x: Double) -> Double;
     static fn atan2(y: Double, x: Double) -> Double;
     static fn asin(x: Double) -> Double;
 }
@@ -165,13 +166,24 @@ fn abs_f(a: Float) -> Float {
 
 // Where an entity is on the map and how big (at least a small marker, so a coin can be picked).
 fn footprint(e: &SceneEntity) -> Footprint {
+    // a kind the kinds files describe from above says its own footprint
+    let described = pk_find(e.prefab);
+    if described >= 0 && PKINDS.get(described).has_map {
+        let fp = pk_footprint(e, described);
+        return Footprint { x0: fp.get(0), z0: fp.get(1), x1: fp.get(2), z1: fp.get(3) };
+    }
+    return footprint_code(e);
+}
+
+// The footprint of the kinds the editor works out with code of its own.
+fn footprint_code(e: &SceneEntity) -> Footprint {
     let x = scene_num(e, "x", 0.0f);
     let z = scene_num(e, "z", 0.0f);
     if e.prefab == "animator" { return Footprint { x0: 1000000.0f, z0: 1000000.0f, x1: 1000001.0f, z1: 1000001.0f }; }
     var hx = 0.45f;
     var hz = 0.45f;
     let declared_kind = pk_find(e.prefab);
-    if declared_kind >= 0 && !PKINDS.get(declared_kind).custom_draw {
+    if declared_kind >= 0 && !PKINDS.get(declared_kind).custom_draw && PKINDS.get(declared_kind).parts.length() == 0 && !PKINDS.get(declared_kind).has_map {
         hx = max_f(scene_num(e, "half_x", PKINDS.get(declared_kind).hx), 0.3f);
         hz = max_f(scene_num(e, "half_z", PKINDS.get(declared_kind).hz), 0.3f);
     }
@@ -195,37 +207,45 @@ fn footprint(e: &SceneEntity) -> Footprint {
             Err { error: problem } => {}
         }
     }
-    if e.prefab == "wall" || e.prefab == "goal" || e.prefab == "zone" {
-        hx = max_f(scene_num(e, "half_x", 0.5f), 0.3f);
-        hz = max_f(scene_num(e, "half_z", 0.5f), 0.3f);
-    }
-    if e.prefab == "hazard" {
-        let x1 = scene_num(e, "x1", 0.0f);
-        let z1 = scene_num(e, "z1", 0.0f);
-        let x2 = scene_num(e, "x2", x1);
-        let z2 = scene_num(e, "z2", z1);
-        let hhx = scene_num(e, "half_x", 0.5f);
-        let hhz = scene_num(e, "half_z", 0.5f);
-        return Footprint { x0: min_f(x1, x2) - hhx, z0: min_f(z1, z2) - hhz, x1: max_f(x1, x2) + hhx, z1: max_f(z1, z2) + hhz };
-    }
-    if e.prefab == "crate" {
-        let spread = scene_num(e, "spread", 1.5f);
-        var columns = 1;
-        let count = scene_int(e, "count", 1);
-        while columns * columns < count { columns = columns + 1; }
-        hx = (((columns - 1) as Float) * spread + 1.0f) * 0.5f;
-        hz = hx;
-    }
-    if e.prefab == "orbiter" {
-        let r = scene_num(e, "radius", 3.0f);
-        return Footprint { x0: 0.0f - r - 0.5f, z0: 0.0f - r - 0.5f, x1: r + 0.5f, z1: r + 0.5f };
-    }
     return Footprint { x0: x - hx, z0: z - hz, x1: x + hx, z1: z + hz };
 }
 
 // Draws one entity on the map (the palette numbers are the toolkit's: 0 paper, 1 dim paper, 2 ink, 3 purple, 4 lavender, 5 tomato, 6 mustard, 8 faint ink,
 // 9 sage).
 fn draw_entity(ui: &mut Ui, v: &View, e: &SceneEntity, selected: Bool) {
+    // a kind the kinds files describe from above is drawn from its description
+    let described = pk_find(e.prefab);
+    if described >= 0 && PKINDS.get(described).has_map {
+        let f = footprint(e);
+        let sx0 = v.screen_x(f.x0);
+        let sy0 = v.screen_y(f.z0);
+        let sw = (f.x1 - f.x0) * v.zoom;
+        let sh = (f.z1 - f.z0) * v.zoom;
+        let things = pk_map_things(e, described, v.screen_x(0.0f), v.screen_y(0.0f), v.zoom);
+        var th = 0;
+        while th + 8 < things.length() {
+            ui.push_box(things.get(th + 1), things.get(th + 2), things.get(th + 3), things.get(th + 4), things.get(th + 5), things.get(th + 6), pk_colour_int(things.get(th + 7)), pk_colour_int(things.get(th + 8)), 0.0f);
+            th = th + 9;
+        }
+        if selected {
+            ui.push_box(sx0 - 4.0f, sy0 - 4.0f, sw + 8.0f, sh + 8.0f, 8.0f, 3.0f, 7, 3, 0.0f);
+        }
+        if e.name.length() > 0 && sw > 30.0f {
+            ui.push_text(e.name, sx0 + 4.0f, sy0 + 2.0f, 0.8f, 2);
+        }
+        return;
+    }
+    draw_entity_code(ui, v, e, selected);
+}
+
+// A colour number of the toolkit from the number a file gave; a negative one is "none", -1.
+fn pk_colour_int(v: Float) -> Int {
+    if v < -0.5f { return -1; }
+    return (v + 0.5f) as Int;
+}
+
+// The map's pictures of the kinds the editor draws with code of its own.
+fn draw_entity_code(ui: &mut Ui, v: &View, e: &SceneEntity, selected: Bool) {
     if e.prefab == "animator" { return; }
     let f = footprint(e);
     let sx0 = v.screen_x(f.x0);
@@ -249,77 +269,8 @@ fn draw_entity(ui: &mut Ui, v: &View, e: &SceneEntity, selected: Bool) {
         }
         return;
     }
-    if e.prefab == "wall" {
-        if sw * sh > 20000.0f {
-            ui.push_box(sx0, sy0, sw, sh, 6.0f, 2.0f, 1, 8, 0.0f);
-        } else {
-            ui.push_box(sx0, sy0, sw, sh, 3.0f, 2.0f, 2, 2, 0.0f);
-        }
-    } else if e.prefab == "goal" {
-        ui.push_box(sx0, sy0, sw, sh, 6.0f, 2.0f, 9, 2, 0.0f);
-    } else if e.prefab == "coin" {
-        ui.push_box(sx0, sy0, sw, sh, sw * 0.5f, 2.0f, 6, 2, 0.0f);
-    } else if e.prefab == "player" {
-        ui.push_box(sx0, sy0, sw, sh, sw * 0.5f, 2.0f, 3, 2, 0.0f);
-    } else if e.prefab == "hazard" {
-        // both ends of its swing, joined by a row of dots
-        let x1 = scene_num(e, "x1", 0.0f);
-        let z1 = scene_num(e, "z1", 0.0f);
-        let x2 = scene_num(e, "x2", x1);
-        let z2 = scene_num(e, "z2", z1);
-        let hhx = scene_num(e, "half_x", 0.5f) * v.zoom;
-        let hhz = scene_num(e, "half_z", 0.5f) * v.zoom;
-        var d = 1;
-        while d < 12 {
-            let t = (d as Float) / 12.0f;
-            ui.push_box(v.screen_x(x1 + (x2 - x1) * t) - 2.0f, v.screen_y(z1 + (z2 - z1) * t) - 2.0f, 4.0f, 4.0f, 2.0f, 0.0f, 5, -1, 0.0f);
-            d = d + 1;
-        }
-        ui.push_box(v.screen_x(x1) - hhx, v.screen_y(z1) - hhz, hhx * 2.0f, hhz * 2.0f, 3.0f, 2.0f, 5, 2, 0.0f);
-        ui.push_box(v.screen_x(x2) - hhx, v.screen_y(z2) - hhz, hhx * 2.0f, hhz * 2.0f, 3.0f, 2.0f, 5, 2, 0.0f);
-    } else if e.prefab == "crate" {
-        let spread = scene_num(e, "spread", 1.5f);
-        let count = scene_int(e, "count", 1);
-        var columns = 1;
-        while columns * columns < count { columns = columns + 1; }
-        let x = scene_num(e, "x", 0.0f);
-        let z = scene_num(e, "z", 0.0f);
-        var i = 0;
-        while i < count {
-            let cx = x + (((i % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-            let cz = z + (((i / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-            ui.push_box(v.screen_x(cx) - 0.5f * v.zoom, v.screen_y(cz) - 0.5f * v.zoom, v.zoom, v.zoom, 2.0f, 2.0f, 4, 2, 0.0f);
-            i = i + 1;
-        }
-    } else if is_machine(e.prefab) {
-        var fill = 3;
-        if e.prefab == "belt" { fill = 2; }
-        if e.prefab == "pluck" { fill = 9; }
-        if e.prefab == "bell" { fill = 6; }
-        ui.push_box(sx0, sy0, sw, sh, 3.0f, 2.0f, fill, 2, 0.0f);
-        if e.prefab == "belt" || e.prefab == "source" {
-            // a small block at the front shows which way it faces
-            let md = machine_dir(e);
-            var ax = 0.0f;
-            var az = 0.0f;
-            if md == 0 { ax = 1.0f; }
-            if md == 2 { ax = -1.0f; }
-            if md == 1 { az = 1.0f; }
-            if md == 3 { az = -1.0f; }
-            ui.push_box(sx0 + sw * 0.5f + ax * sw * 0.3f - 3.0f, sy0 + sh * 0.5f + az * sh * 0.3f - 3.0f, 6.0f, 6.0f, 2.0f, 0.0f, 4, -1, 0.0f);
-        }
-    } else if e.prefab == "zone" {
-        // an area of sound: a faint patch with a purple outline
-        ui.push_box(sx0, sy0, sw, sh, 6.0f, 2.0f, 8, 3, 0.0f);
-    } else if e.prefab == "song" {
-        // only a number: nothing to draw
-    } else if e.prefab == "orbiter" {
-        // a ring around the origin
-        let r = scene_num(e, "radius", 3.0f) * v.zoom;
-        ui.push_box(v.screen_x(0.0f) - r, v.screen_y(0.0f) - r, r * 2.0f, r * 2.0f, r, 2.0f, 7, 3, 0.0f);
-    } else {
-        ui.push_box(sx0, sy0, sw, sh, 4.0f, 2.0f, 0, 2, 0.0f);
-    }
+    // (a kind with no description: a plain box)
+    ui.push_box(sx0, sy0, sw, sh, 4.0f, 2.0f, 0, 2, 0.0f);
     if selected {
         ui.push_box(sx0 - 4.0f, sy0 - 4.0f, sw + 8.0f, sh + 8.0f, 8.0f, 3.0f, 7, 3, 0.0f);
     }
@@ -533,17 +484,6 @@ fn entity_boxes_code(e: &SceneEntity) -> Vec<Float> {
     // a kind the game declared: the box it described
     let declared = pk_find(e.prefab);
     if declared >= 0 && !PKINDS.get(declared).custom_draw && PKINDS.get(declared).parts.length() == 0 { return pk_boxes(e, declared); }
-    if e.prefab == "emitter" {
-        // a source of particles: a small cube where it is, and a smaller one on the way it throws
-        push_box7(&mut out, x, scene_num(e, "y", 1.0f), z, 0.22f, 0.22f, 0.22f, 3);
-        var tx = scene_num(e, "dir_x", 0.0f);
-        var ty = scene_num(e, "dir_y", 1.0f);
-        var tz = scene_num(e, "dir_z", 0.0f);
-        var tl = MathW::sqrt((tx * tx + ty * ty + tz * tz) as Double) as Float;
-        if tl < 0.0001f { tl = 1.0f; }
-        push_box7(&mut out, x + tx / tl * 0.6f, scene_num(e, "y", 1.0f) + ty / tl * 0.6f, z + tz / tl * 0.6f, 0.08f, 0.08f, 0.08f, 2);
-        return out;
-    }
     if e.prefab == "model" {
         // a model is picked by the box round it (a circle's worth of room for any turn); the model itself is drawn by `draw_model_entity`
         let mh = scene_num(e, "height", 1.5f);
@@ -573,32 +513,8 @@ fn entity_boxes_code(e: &SceneEntity) -> Vec<Float> {
         if out.length() == 0 { push_box7(&mut out, x, y, z, 0.4f, 0.4f, 0.4f, 4); }
         return out;
     }
-    if e.prefab == "crate" {
-        let spread = scene_num(e, "spread", 1.5f);
-        let count = scene_int(e, "count", 1);
-        var columns = 1;
-        while columns * columns < count { columns = columns + 1; }
-        var i = 0;
-        while i < count {
-            let cx = x + (((i % columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-            let cz = z + (((i / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
-            push_box7(&mut out, cx, scene_num(e, "y", 4.0f), cz, 0.5f, 0.5f, 0.5f, 5);
-            i = i + 1;
-        }
-    } else if e.prefab == "terrain" || e.prefab == "song" {
+    if e.prefab == "terrain" || e.prefab == "song" {
         // the terrain is drawn from its seed, and the tempo of a song is only a number: neither is made of boxes
-    } else if e.prefab == "orbiter" {
-        let count = scene_int(e, "count", 5);
-        let per_ring = max_i(scene_int(e, "per_ring", count), 1);
-        let radius = scene_num(e, "radius", 3.0f);
-        var i = 0;
-        while i < count {
-            let ring = i / per_ring;
-            let a = ((i % per_ring) as Float) / (per_ring as Float) * 6.2831853f;
-            let r = radius + (ring as Float) * scene_num(e, "ring_gap", 0.8f);
-            push_box7(&mut out, r * (Math::cos(a as Double) as Float), 0.0f, r * (Math::sin(a as Double) as Float), 0.3f, 0.3f, 0.3f, 3);
-            i = i + 1;
-        }
     } else {
         push_box7(&mut out, x, y, z, 0.4f, 0.4f, 0.4f, 5);
     }
@@ -2190,6 +2106,8 @@ fn whisk_main() {
     input.enable_text(&window);
     var prev_delete = false;
     var ui = Ui::new(14, start_w, start_h);
+    // (`WHISK_MAP_TEST=1` checks the map drawing of the kinds against the editor's code or the golden file, and ends: a test hook; it needs the window for the toolkit)
+    if EnvW::getenv("WHISK_MAP_TEST") != null { map_selftest(&mut ui); return; }
     // the look (light or dark, kept between runs) and the file picker
     var dark = theme_load();
     var soft = soft_load();
