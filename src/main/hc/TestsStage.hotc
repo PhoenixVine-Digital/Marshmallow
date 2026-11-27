@@ -815,3 +815,28 @@ fn tests_components() {
         Err { error: bad } => { check("the component test scene reads ({bad})", false); }
     }
 }
+
+// ---- a model made in Whisk's modeler, in a level ----
+
+fn tests_model_entity_anim() {
+    let m = model_parse("assets/models/whisk_sample.gltf");
+    check("the modeler's sample model loads with its group nodes ({m.nodes.length()})", m.ok && m.nodes.length() == 2 && m.parts.length() == 2);
+    check("and its animation is found by name", m.animation("wave") == 0 && m.animation("nothing") == -1);
+    check("a pose of it at a time has a place for every node", m.pose(0, 0.5f).world.length() == 2);
+    match scene_load_raw("assets/animated_model_demo.json") {
+        Ok { value: scene } => {
+            var animated = 0;
+            var still = 0;
+            var i = 0;
+            while i < scene.entities.length() {
+                let e = scene.entities.get(i);
+                if e.prefab == "model" && scene_str(&e, "anim", "") == "wave" { animated = animated + 1; }
+                if e.prefab == "model" && scene_str(&e, "anim", "") == "" { still = still + 1; }
+                i = i + 1;
+            }
+            check("the demo level has one animated model and two still ({animated}, {still})", animated == 1 && still == 2);
+        }
+        Err { error: bad } => { check("the animated model demo reads ({bad})", false); }
+    }
+}
+

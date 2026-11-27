@@ -2630,7 +2630,32 @@ fn main() {
                 cube_shader.set_mat4("uMVP", &view_proj.multiply(&placed));
                 cube_shader.set_mat4("uModel", &placed);
                 cube_shader.set_vec3("uTint", &Vec3 { x: scene_num(&pe, "r", 1.0f), y: scene_num(&pe, "g", 1.0f), z: scene_num(&pe, "b", 1.0f) });
-                pm.draw();
+                // a model with an `anim` (the name of one of its animations) plays it: `speed` times as fast (1), starting `offset` seconds in (0)
+                var prop_pose = pm.pose(-1, 0.0f);
+                var prop_posed = false;
+                let anim_name = scene_str(&pe, "anim", "");
+                if anim_name != "" {
+                    let anim_no = pm.animation(anim_name);
+                    if anim_no >= 0 {
+                        prop_pose = pm.pose(anim_no, eng.time * scene_num(&pe, "speed", 1.0f) + scene_num(&pe, "offset", 0.0f));
+                        prop_posed = true;
+                    }
+                }
+                // (each part at its own place in the model: where its node rests, or where the pose puts it; a part bent by a skin is drawn as it rests)
+                var part_at = 0;
+                while part_at < pm.parts.length() {
+                    let part = pm.parts.get(part_at);
+                    var part_matrix = placed.multiply(&Mat4::identity());
+                    if part.skin < 0 {
+                        if prop_posed && part.node >= 0 && part.node < prop_pose.world.length() { part_matrix = placed.multiply(&prop_pose.world.get(part.node)); }
+                        else { part_matrix = placed.multiply(&part.local); }
+                    }
+                    cube_shader.set_mat4("uMVP", &view_proj.multiply(&part_matrix));
+                    cube_shader.set_mat4("uModel", &part_matrix);
+                    if part.textured { part.texture.bind(); }
+                    part.mesh.draw();
+                    part_at = part_at + 1;
+                }
                 prop_at = prop_at + 1;
             }
             cube_shader.set_vec3("uTint", &Vec3 { x: 1.0f, y: 1.0f, z: 1.0f });

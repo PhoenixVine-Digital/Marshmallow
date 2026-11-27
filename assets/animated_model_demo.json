@@ -1,0 +1,10 @@
+{
+  "name": "an animated model",
+  "entities": [
+    { "prefab": "wall", "name": "floor", "x": 0.0, "y": -1.0, "z": 0.0, "half_x": 14.0, "half_y": 0.5, "half_z": 14.0 },
+    { "prefab": "player", "x": 0.0, "z": 6.0 },
+    { "prefab": "model", "name": "waver", "model": "assets/models/whisk_sample.gltf", "anim": "wave", "speed": 1.0, "x": -2.0, "y": -0.5, "z": 0.0, "height": 1.8, "yaw": 0.0 },
+    { "prefab": "model", "name": "still", "model": "assets/models/whisk_sample.gltf", "x": 2.0, "y": -0.5, "z": 0.0, "height": 1.8, "yaw": 0.0 },
+    { "prefab": "model", "name": "tree", "model": "assets/models/tree.obj", "x": 0.0, "y": -0.5, "z": -4.0, "height": 3.0, "yaw": 30.0 }
+  ]
+}
