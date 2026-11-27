@@ -2056,6 +2056,9 @@ fn project_folder() -> String {
     if from_env != null { return from_env; }
     let kept = settings_read("project.txt").trim();
     if kept.length() > 0 && fs_is_dir(kept) { return kept; }
+    // (an installed program: the sample next to the source it was built from)
+    let source = update_value("source");
+    if source.length() > 0 && fs_is_dir("{source}/samples/marshmallow-demo") { return "{source}/samples/marshmallow-demo"; }
     return "samples/marshmallow-demo";
 }
 

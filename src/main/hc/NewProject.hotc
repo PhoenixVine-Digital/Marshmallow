@@ -42,6 +42,11 @@ fn np_hc_home() -> String {
     // the one used last (kept in `hotchocolate.txt` beside the editor)
     let kept = settings_read("hotchocolate.txt").trim();
     if kept.length() > 0 && fs_is_dir("{kept}/build/install/hotchocolate") { return picker_slashes(kept); }
+    let source = update_value("source");
+    if source.length() > 0 {
+        let beside_source = picker_slashes(FileP::new("{source}/../HotChocolate").getCanonicalPath());
+        if fs_is_dir("{beside_source}/build/install/hotchocolate") { return beside_source; }
+    }
     let next_to = picker_slashes(FileP::new("../HotChocolate").getCanonicalPath());
     if fs_is_dir("{next_to}/build/install/hotchocolate") { return next_to; }
     return "";
