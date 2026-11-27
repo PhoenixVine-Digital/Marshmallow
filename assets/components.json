@@ -1,0 +1,13 @@
+{
+  "components": {
+    "Health": {
+      "hp": {"type": "float", "default": 10},
+      "max": {"type": "float", "default": 10},
+      "regen": {"type": "bool", "default": false}
+    },
+    "Pickup": {
+      "kind": {"type": "string", "default": "coin"},
+      "value": {"type": "int", "default": 1}
+    }
+  }
+}

@@ -1,0 +1,29 @@
+// Written by Whisk/tools/gen_components.py from components.json. Do not edit; change the definitions and run it again.
+
+struct Health {
+    hp: Float,
+    max: Float,
+    regen: Bool,
+}
+
+fn health_of(e: &SceneEntity) -> Option<Health> {
+    if !scene_has_component(e, "Health") { return None; }
+    return Some { value: Health {
+        hp: scene_comp_num(e, "Health", "hp", 10.0f),
+        max: scene_comp_num(e, "Health", "max", 10.0f),
+        regen: scene_comp_bool(e, "Health", "regen", false),
+    } };
+}
+
+struct Pickup {
+    kind: String,
+    value: Int,
+}
+
+fn pickup_of(e: &SceneEntity) -> Option<Pickup> {
+    if !scene_has_component(e, "Pickup") { return None; }
+    return Some { value: Pickup {
+        kind: scene_comp_str(e, "Pickup", "kind", "coin"),
+        value: scene_comp_int(e, "Pickup", "value", 1),
+    } };
+}

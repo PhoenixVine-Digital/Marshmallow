@@ -777,3 +777,41 @@ fn tests_parents() {
         Err { error: bad } => { check("the parent test scene reads ({bad})", false); }
     }
 }
+
+// ---- components ----
+
+fn tests_components() {
+    let text = "\{\"entities\": [" + "\{\"prefab\": \"wall\", \"name\": \"w\", \"x\": 1, \"components\": \{\"Health\": \{\"hp\": 4\}, \"Pickup\": \{\"kind\": \"gem\"\}\}\}" + ", " + "\{\"prefab\": \"wall\", \"name\": \"plain\"\}" + "]\}";
+    match scene_parse_raw(text) {
+        Ok { value: raw } => {
+            let w = raw.entities.get(0);
+            let plain = raw.entities.get(1);
+            check("an entry knows which components it has", scene_has_component(&w, "Health") && scene_has_component(&w, "Pickup") && !scene_has_component(&plain, "Health") && scene_component_names(&w).length() == 2);
+            match health_of(&w) {
+                Some { value: h } => {
+                    check("a typed struct holds what is written", near(h.hp, 4.0f, 0.001f));
+                    check("a field that is not written takes its default", near(h.max, 10.0f, 0.001f) && !h.regen);
+                }
+                None => { check("health_of finds the component", false); }
+            }
+            match pickup_of(&w) {
+                Some { value: p } => { check("strings and ints read too ({p.kind}, {p.value})", p.kind == "gem" && p.value == 1); }
+                None => { check("pickup_of finds the component", false); }
+            }
+            match health_of(&plain) {
+                Some { value: h } => { check("an entry without the component gives None", false); }
+                None => { check("an entry without the component gives None", true); }
+            }
+            scene_set_component(&plain, "Health", json_object());
+            var added = false;
+            match health_of(&plain) {
+                Some { value: h } => { added = near(h.hp, 10.0f, 0.001f); }
+                None => {}
+            }
+            check("a component can be added", scene_has_component(&plain, "Health") && added);
+            scene_remove_component(&plain, "Health");
+            check("and taken off again, leaving no empty object", !scene_has_component(&plain, "Health") && !scene_has(&plain, "components"));
+        }
+        Err { error: bad } => { check("the component test scene reads ({bad})", false); }
+    }
+}
