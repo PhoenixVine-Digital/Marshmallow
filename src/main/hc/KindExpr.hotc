@@ -1,0 +1,326 @@
+// The little expressions of the kinds files: the numbers of a shape and the starting values of a field can be sums and products of the entity's own settings, so a kind that is
+// made of several boxes (a trigger: a floor patch and four posts) or that starts next to where it was put (a hazard: two ends, two units either side) is said in data.
+//
+//     numbers and settings    0.35   half_x   y        a setting the entity does not have is 0, or what follows a ?: half_x?0.5 (a setting the kind declares
+//                             without a ? is its declared default)
+//     + - * /  ( )            x - half_x?1
+//     > < ==                  give 1 or 0
+//     functions               sin(d) cos(d) (degrees), abs(v), min(a,b), max(a,b), floor(v), sqrt(v), if(test,then,else), has(setting) (1 when the entity has it),
+//                             dirx(d), dirz(d) (a machine's way: 0 east, 1 south, 2 west, 3 north, as a step along x or z)
+//
+// An expression is read once, when the file is read, into steps for a small stack machine (`PkExpr`), so drawing many entities does not read text again.
+
+struct PkExpr {
+    // the steps: `ops` says what, `args` the number or setting it is about
+    ops: Vec<Int>,
+    args: Vec<Int>,
+    nums: Vec<Float>,
+    names: Vec<String>,
+    // for each name: what to use when the entity has no such setting (`PK_NO_FALLBACK` means the declared default of the kind)
+    fallbacks: Vec<Float>,
+}
+
+fn pk_no_fallback() -> Float { return 1000000000.0f; }
+
+fn pk_expr_empty() -> PkExpr {
+    return PkExpr { ops: Vec<Int> { data: [], len: 0 }, args: Vec<Int> { data: [], len: 0 }, nums: Vec<Float> { data: [], len: 0 }, names: Vec<String> { data: [], len: 0 }, fallbacks: Vec<Float> { data: [], len: 0 } };
+}
+
+struct PkParse {
+    text: String,
+    at: Int,
+    ex: PkExpr,
+    error: String,
+}
+
+// what went wrong in the last expression that could not be read (the empty string when all could)
+static PK_EXPR_ERROR: String = "";
+
+// ---- the steps ----
+// 0 number, 1 setting, 2 +, 3 -, 4 *, 5 /, 6 negate, 7 >, 8 <, 9 ==, 10 sin, 11 cos, 12 abs, 13 min, 14 max, 15 if, 16 has, 17 floor, 18 sqrt, 19 dirx, 20 dirz
+
+fn pkp_ch(p: &PkParse) -> String {
+    if p.at >= p.text.length() { return ""; }
+    return p.text.substring(p.at, p.at + 1);
+}
+
+fn pkp_skip(p: &mut PkParse) {
+    while p.at < p.text.length() && p.text.substring(p.at, p.at + 1) == " " { p.at = p.at + 1; }
+}
+
+fn pkp_emit(p: &mut PkParse, op: Int, arg: Int) {
+    p.ex.ops.push(op);
+    p.ex.args.push(arg);
+}
+
+fn pkp_is_digit(c: String) -> Bool {
+    return c.length() == 1 && "0123456789".indexOf(c) >= 0;
+}
+
+fn pkp_is_letter(c: String) -> Bool {
+    return c.length() == 1 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_".indexOf(c) >= 0;
+}
+
+// A number written in digits (with a point), read at the place; the point is where it ends when none follows.
+fn pkp_number(p: &mut PkParse) -> Float {
+    var whole = 0.0f;
+    while pkp_is_digit(pkp_ch(p)) {
+        whole = whole * 10.0f + ("0123456789".indexOf(pkp_ch(p)) as Float);
+        p.at = p.at + 1;
+    }
+    if pkp_ch(p) == "." {
+        p.at = p.at + 1;
+        var scale = 0.1f;
+        while pkp_is_digit(pkp_ch(p)) {
+            whole = whole + scale * ("0123456789".indexOf(pkp_ch(p)) as Float);
+            scale = scale * 0.1f;
+            p.at = p.at + 1;
+        }
+    }
+    return whole;
+}
+
+fn pkp_name_index(p: &mut PkParse, name: String, fallback: Float) -> Int {
+    var i = 0;
+    while i < p.ex.names.length() {
+        if p.ex.names.get(i) == name && p.ex.fallbacks.get(i) == fallback { return i; }
+        i = i + 1;
+    }
+    p.ex.names.push(name);
+    p.ex.fallbacks.push(fallback);
+    return p.ex.names.length() - 1;
+}
+
+fn pkp_fail(p: &mut PkParse, why: String) {
+    if p.error == "" { p.error = "{why} (at place {p.at} of \"{p.text}\")"; }
+}
+
+fn pkp_function(name: String) -> Int {
+    if name == "sin" { return 10; }
+    if name == "cos" { return 11; }
+    if name == "abs" { return 12; }
+    if name == "min" { return 13; }
+    if name == "max" { return 14; }
+    if name == "if" { return 15; }
+    if name == "floor" { return 17; }
+    if name == "sqrt" { return 18; }
+    if name == "dirx" { return 19; }
+    if name == "dirz" { return 20; }
+    return -1;
+}
+
+fn pkp_arity(op: Int) -> Int {
+    if op == 13 || op == 14 { return 2; }
+    if op == 15 { return 3; }
+    return 1;
+}
+
+fn pkp_primary(p: &mut PkParse) {
+    pkp_skip(p);
+    let c = pkp_ch(p);
+    if c == "(" {
+        p.at = p.at + 1;
+        pkp_expr(p);
+        pkp_skip(p);
+        if pkp_ch(p) == ")" { p.at = p.at + 1; } else { pkp_fail(p, "a ) is missing"); }
+        return;
+    }
+    if pkp_is_digit(c) || c == "." {
+        let n = pkp_number(p);
+        p.ex.nums.push(n);
+        pkp_emit(p, 0, p.ex.nums.length() - 1);
+        return;
+    }
+    if pkp_is_letter(c) {
+        let start = p.at;
+        while pkp_is_letter(pkp_ch(p)) || pkp_is_digit(pkp_ch(p)) { p.at = p.at + 1; }
+        let name = p.text.substring(start, p.at);
+        pkp_skip(p);
+        if pkp_ch(p) == "(" {
+            p.at = p.at + 1;
+            if name == "has" {
+                pkp_skip(p);
+                let s2 = p.at;
+                while pkp_is_letter(pkp_ch(p)) || pkp_is_digit(pkp_ch(p)) { p.at = p.at + 1; }
+                let setting = p.text.substring(s2, p.at);
+                pkp_skip(p);
+                if setting.length() == 0 || pkp_ch(p) != ")" { pkp_fail(p, "has( wants a setting name"); return; }
+                p.at = p.at + 1;
+                pkp_emit(p, 16, pkp_name_index(p, setting, 0.0f));
+                return;
+            }
+            let op = pkp_function(name);
+            if op < 0 { pkp_fail(p, "no function called {name}"); return; }
+            var count = 0;
+            pkp_skip(p);
+            if pkp_ch(p) != ")" {
+                pkp_expr(p);
+                count = 1;
+                pkp_skip(p);
+                while pkp_ch(p) == "," {
+                    p.at = p.at + 1;
+                    pkp_expr(p);
+                    count = count + 1;
+                    pkp_skip(p);
+                }
+            }
+            if pkp_ch(p) == ")" { p.at = p.at + 1; } else { pkp_fail(p, "a ) is missing"); return; }
+            if count != pkp_arity(op) { pkp_fail(p, "{name} wants {pkp_arity(op)} numbers"); return; }
+            pkp_emit(p, op, 0);
+            return;
+        }
+        // a setting, with what to use when the entity has none
+        var fb = pk_no_fallback();
+        if pkp_ch(p) == "?" {
+            p.at = p.at + 1;
+            var sign = 1.0f;
+            if pkp_ch(p) == "-" { sign = -1.0f; p.at = p.at + 1; }
+            fb = sign * pkp_number(p);
+        }
+        pkp_emit(p, 1, pkp_name_index(p, name, fb));
+        return;
+    }
+    pkp_fail(p, "a number or a setting was expected");
+}
+
+fn pkp_unary(p: &mut PkParse) {
+    pkp_skip(p);
+    if pkp_ch(p) == "-" {
+        p.at = p.at + 1;
+        pkp_unary(p);
+        pkp_emit(p, 6, 0);
+        return;
+    }
+    pkp_primary(p);
+}
+
+fn pkp_term(p: &mut PkParse) {
+    pkp_unary(p);
+    pkp_skip(p);
+    while pkp_ch(p) == "*" || pkp_ch(p) == "/" {
+        let op = pkp_ch(p);
+        p.at = p.at + 1;
+        pkp_unary(p);
+        if op == "*" { pkp_emit(p, 4, 0); } else { pkp_emit(p, 5, 0); }
+        pkp_skip(p);
+    }
+}
+
+fn pkp_sum(p: &mut PkParse) {
+    pkp_term(p);
+    pkp_skip(p);
+    while pkp_ch(p) == "+" || pkp_ch(p) == "-" {
+        let op = pkp_ch(p);
+        p.at = p.at + 1;
+        pkp_term(p);
+        if op == "+" { pkp_emit(p, 2, 0); } else { pkp_emit(p, 3, 0); }
+        pkp_skip(p);
+    }
+}
+
+fn pkp_expr(p: &mut PkParse) {
+    pkp_sum(p);
+    pkp_skip(p);
+    let c = pkp_ch(p);
+    if c == ">" { p.at = p.at + 1; pkp_sum(p); pkp_emit(p, 7, 0); }
+    else if c == "<" { p.at = p.at + 1; pkp_sum(p); pkp_emit(p, 8, 0); }
+    else if c == "=" && p.at + 1 < p.text.length() && p.text.substring(p.at + 1, p.at + 2) == "=" { p.at = p.at + 2; pkp_sum(p); pkp_emit(p, 9, 0); }
+}
+
+// Reads `text` into steps. A text that cannot be read gives an expression that is 0 and sets `PK_EXPR_ERROR`.
+fn pk_compile(text: String) -> PkExpr {
+    var p = PkParse { text: text, at: 0, ex: pk_expr_empty(), error: "" };
+    pkp_expr(&mut p);
+    pkp_skip(&mut p);
+    if p.error == "" && p.at < p.text.length() { pkp_fail(&mut p, "there is more after the end of the expression"); }
+    if p.error != "" {
+        if PK_EXPR_ERROR == "" { PK_EXPR_ERROR = p.error; }
+        var zero = pk_expr_empty();
+        zero.nums.push(0.0f);
+        zero.ops.push(0);
+        zero.args.push(0);
+        return zero;
+    }
+    return p.ex;
+}
+
+// A number or a text of a kinds file as an expression.
+fn pk_compile_json(v: &Json, fallback: Float) -> PkExpr {
+    let t = json_as_string(v, "\u0001");
+    if t != "\u0001" { return pk_compile(t); }
+    var ex = pk_expr_empty();
+    ex.nums.push(json_as_double(v, fallback as Double) as Float);
+    ex.ops.push(0);
+    ex.args.push(0);
+    return ex;
+}
+
+fn pk_expr_is_empty(ex: &PkExpr) -> Bool {
+    return ex.ops.length() == 0;
+}
+
+// The value of an expression for entity `e`; `defaults` is what the kind declares for settings the entity has none of (setting names to numbers, parallel vectors).
+fn pk_eval(ex: &PkExpr, e: &SceneEntity, dnames: &Vec<String>, dvals: &Vec<Float>) -> Float {
+    var st = Vec<Float> { data: [], len: 0 };
+    var i = 0;
+    while i < ex.ops.length() {
+        let op = ex.ops.get(i);
+        let arg = ex.args.get(i);
+        if op == 0 {
+            st.push(ex.nums.get(arg));
+        } else if op == 1 {
+            let name = ex.names.get(arg);
+            var fb = ex.fallbacks.get(arg);
+            if fb == pk_no_fallback() {
+                fb = 0.0f;
+                var d = 0;
+                while d < dnames.length() { if dnames.get(d) == name { fb = dvals.get(d); } d = d + 1; }
+            }
+            st.push(scene_num(e, name, fb));
+        } else if op == 16 {
+            if scene_has(e, ex.names.get(arg)) { st.push(1.0f); } else { st.push(0.0f); }
+        } else if op == 6 {
+            let a = st.pop();
+            st.push(0.0f - a);
+        } else if op >= 2 && op <= 9 {
+            let b = st.pop();
+            let a = st.pop();
+            var r = 0.0f;
+            if op == 2 { r = a + b; }
+            if op == 3 { r = a - b; }
+            if op == 4 { r = a * b; }
+            if op == 5 { if b != 0.0f { r = a / b; } }
+            if op == 7 { if a > b { r = 1.0f; } }
+            if op == 8 { if a < b { r = 1.0f; } }
+            if op == 9 { if abs_f(a - b) < 0.0001f { r = 1.0f; } }
+            st.push(r);
+        } else if op == 13 || op == 14 {
+            let b = st.pop();
+            let a = st.pop();
+            if op == 13 { if a < b { st.push(a); } else { st.push(b); } }
+            else { if a > b { st.push(a); } else { st.push(b); } }
+        } else if op == 15 {
+            let no = st.pop();
+            let yes = st.pop();
+            let test = st.pop();
+            if test > 0.5f { st.push(yes); } else { st.push(no); }
+        } else {
+            let a = st.pop();
+            if op == 10 { st.push(Math::sin((a * 0.017453292f) as Double) as Float); }
+            if op == 11 { st.push(Math::cos((a * 0.017453292f) as Double) as Float); }
+            if op == 12 { st.push(abs_f(a)); }
+            if op == 17 { st.push(MathW::floor(a as Double) as Float); }
+            if op == 18 { st.push(Math::sqrt(a as Double) as Float); }
+            if op == 19 || op == 20 {
+                let dn = (((a + 0.5f) as Int) % 4 + 4) % 4;
+                var step = 0.0f;
+                if op == 19 { if dn == 0 { step = 1.0f; } if dn == 2 { step = -1.0f; } }
+                if op == 20 { if dn == 1 { step = 1.0f; } if dn == 3 { step = -1.0f; } }
+                st.push(step);
+            }
+        }
+        i = i + 1;
+    }
+    if st.length() == 0 { return 0.0f; }
+    return st.get(st.length() - 1);
+}

@@ -3,58 +3,799 @@
     {
       "name": "wall",
       "category": "level pieces",
-      "draw": "code",
       "fields": [
-        { "name": "half_x", "type": "float", "default": 1.0 },
-        { "name": "half_z", "type": "float", "default": 1.0 }
+        {
+          "name": "half_x",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "half_z",
+          "type": "float",
+          "default": 1.0
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0",
+          "cz": "z",
+          "hx": "half_x?0.5",
+          "hy": "half_y?0.5",
+          "hz": "half_z?0.5",
+          "colour": "if(half_x?0.5*half_z?0.5>100,6,0)"
+        }
       ]
     },
     {
       "name": "coin",
       "category": "level pieces",
-      "draw": "code",
-      "fields": []
+      "default_name": "",
+      "fields": [],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0",
+          "cz": "z",
+          "hx": 0.28,
+          "hy": 0.28,
+          "hz": 0.28,
+          "colour": 2
+        }
+      ]
+    },
+    {
+      "name": "goal",
+      "category": "level pieces",
+      "default_name": "",
+      "add": false,
+      "fields": [],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?-0.5+0.05",
+          "cz": "z",
+          "hx": "half_x?1.5",
+          "hy": 0.07,
+          "hz": "half_z?1.5",
+          "colour": 1
+        }
+      ]
+    },
+    {
+      "name": "player",
+      "category": "level pieces",
+      "default_name": "",
+      "add": false,
+      "fields": [],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0",
+          "cz": "z",
+          "hx": 0.5,
+          "hy": 0.5,
+          "hz": 0.5,
+          "colour": 3
+        }
+      ]
     },
     {
       "name": "hazard",
       "category": "level pieces",
-      "draw": "code",
-      "create": "code",
-      "fields": []
+      "place": false,
+      "fields": [
+        {
+          "name": "x1",
+          "type": "float",
+          "default": "x-2"
+        },
+        {
+          "name": "z1",
+          "type": "float",
+          "default": "z"
+        },
+        {
+          "name": "x2",
+          "type": "float",
+          "default": "x+2"
+        },
+        {
+          "name": "z2",
+          "type": "float",
+          "default": "z"
+        },
+        {
+          "name": "half_x",
+          "type": "float",
+          "default": 0.6
+        },
+        {
+          "name": "half_z",
+          "type": "float",
+          "default": 0.6
+        },
+        {
+          "name": "speed",
+          "type": "float",
+          "default": 1.5
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x1?0",
+          "cy": "y?0",
+          "cz": "z1?0",
+          "hx": "half_x?0.5",
+          "hy": "half_y?0.5",
+          "hz": "half_z?0.5",
+          "colour": 4
+        },
+        {
+          "cx": "if(has(x2),x2,x1?0)",
+          "cy": "y?0",
+          "cz": "if(has(z2),z2,z1?0)",
+          "hx": "half_x?0.5",
+          "hy": "half_y?0.5",
+          "hz": "half_z?0.5",
+          "colour": 4
+        },
+        {
+          "cx": "(x1?0+if(has(x2),x2,x1?0))*0.5",
+          "cy": "y?0-half_y?0.5+0.05",
+          "cz": "(z1?0+if(has(z2),z2,z1?0))*0.5",
+          "hx": "abs(if(has(x2),x2,x1?0)-x1?0)*0.5+0.05",
+          "hy": 0.05,
+          "hz": "abs(if(has(z2),z2,z1?0)-z1?0)*0.5+0.05",
+          "colour": 4
+        }
+      ]
+    },
+    {
+      "name": "zone",
+      "category": "level pieces",
+      "default_name": "area",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "half_x",
+          "type": "float",
+          "default": 3.0
+        },
+        {
+          "name": "half_z",
+          "type": "float",
+          "default": 3.0
+        },
+        {
+          "name": "fade",
+          "type": "float",
+          "default": 6.0
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "if(has(half_y),y?0-half_y?3+0.02,-0.47)",
+          "cz": "z",
+          "hx": "half_x?3",
+          "hy": 0.02,
+          "hz": "half_z?3",
+          "colour": 5
+        },
+        {
+          "cx": "x-half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z-half_z?3",
+          "hx": 0.08,
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": 0.08,
+          "colour": 3
+        },
+        {
+          "cx": "x+half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z-half_z?3",
+          "hx": 0.08,
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": 0.08,
+          "colour": 3
+        },
+        {
+          "cx": "x-half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z+half_z?3",
+          "hx": 0.08,
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": 0.08,
+          "colour": 3
+        },
+        {
+          "cx": "x+half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z+half_z?3",
+          "hx": 0.08,
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": 0.08,
+          "colour": 3
+        }
+      ]
     },
     {
       "name": "trigger",
       "category": "behaviour",
-      "draw": "code",
+      "marker": true,
       "fields": [
-        { "name": "y", "type": "float", "default": 1.0 },
-        { "name": "half_x", "type": "float", "default": 1.5 },
-        { "name": "half_y", "type": "float", "default": 1.5 },
-        { "name": "half_z", "type": "float", "default": 1.5 },
-        { "name": "on", "type": "choice", "default": "enter", "choices": ["enter", "leave", "interact", "stay"] },
-        { "name": "once", "type": "bool", "default": true },
-        { "name": "action", "type": "choice", "default": "message", "choices": ["message", "sound", "enable", "disable", "toggle", "play", "level"] },
-        { "name": "text", "type": "string", "default": "Hello" },
-        { "name": "target", "type": "string", "default": "" }
+        {
+          "name": "y",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "half_x",
+          "type": "float",
+          "default": 1.5
+        },
+        {
+          "name": "half_y",
+          "type": "float",
+          "default": 1.5
+        },
+        {
+          "name": "half_z",
+          "type": "float",
+          "default": 1.5
+        },
+        {
+          "name": "on",
+          "type": "choice",
+          "default": "enter",
+          "choices": [
+            "enter",
+            "leave",
+            "interact",
+            "stay"
+          ]
+        },
+        {
+          "name": "once",
+          "type": "bool",
+          "default": true
+        },
+        {
+          "name": "action",
+          "type": "choice",
+          "default": "message",
+          "choices": [
+            "message",
+            "sound",
+            "enable",
+            "disable",
+            "toggle",
+            "play",
+            "level"
+          ]
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "default": "Hello"
+        },
+        {
+          "name": "target",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?1-half_y?1+0.03",
+          "cz": "z",
+          "hx": "half_x?1",
+          "hy": 0.03,
+          "hz": "half_z?1",
+          "colour": 4
+        },
+        {
+          "cx": "x-half_x?1",
+          "cy": "y?1",
+          "cz": "z-half_z?1",
+          "hx": 0.06,
+          "hy": "half_y?1",
+          "hz": 0.06,
+          "colour": 4
+        },
+        {
+          "cx": "x+half_x?1",
+          "cy": "y?1",
+          "cz": "z-half_z?1",
+          "hx": 0.06,
+          "hy": "half_y?1",
+          "hz": 0.06,
+          "colour": 4
+        },
+        {
+          "cx": "x-half_x?1",
+          "cy": "y?1",
+          "cz": "z+half_z?1",
+          "hx": 0.06,
+          "hy": "half_y?1",
+          "hz": 0.06,
+          "colour": 4
+        },
+        {
+          "cx": "x+half_x?1",
+          "cy": "y?1",
+          "cz": "z+half_z?1",
+          "hx": 0.06,
+          "hy": "half_y?1",
+          "hz": 0.06,
+          "colour": 4
+        }
       ]
     },
     {
       "name": "camera",
       "category": "behaviour",
-      "draw": "code",
-      "create": "code",
-      "fields": []
+      "marker": true,
+      "fields": [
+        {
+          "name": "y",
+          "type": "float",
+          "default": 4.0
+        },
+        {
+          "name": "z",
+          "type": "float",
+          "default": "z-8"
+        },
+        {
+          "name": "yaw",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "pitch",
+          "type": "float",
+          "default": 20.0
+        },
+        {
+          "name": "fov",
+          "type": "float",
+          "default": 60.0
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0",
+          "cz": "z",
+          "hx": 0.25,
+          "hy": 0.18,
+          "hz": 0.25,
+          "colour": 3
+        },
+        {
+          "cx": "x+sin(yaw?0)*cos(pitch?0)*0.35",
+          "cy": "y?0+-sin(pitch?0)*0.35",
+          "cz": "z+cos(yaw?0)*cos(pitch?0)*0.35",
+          "hx": 0.12,
+          "hy": 0.12,
+          "hz": 0.12,
+          "colour": 2
+        },
+        {
+          "cx": "x+sin(yaw?0)*cos(pitch?0)*1.2",
+          "cy": "y?0+-sin(pitch?0)*1.2",
+          "cz": "z+cos(yaw?0)*cos(pitch?0)*1.2",
+          "hx": 0.04,
+          "hy": 0.04,
+          "hz": 0.04,
+          "colour": 2
+        }
+      ]
     },
     {
       "name": "light",
       "category": "behaviour",
-      "draw": "code",
+      "marker": true,
       "fields": [
-        { "name": "y", "type": "float", "default": 2.5 },
-        { "name": "reach", "type": "float", "default": 10.0 },
-        { "name": "r", "type": "float", "default": 1.0 },
-        { "name": "g", "type": "float", "default": 0.8 },
-        { "name": "b", "type": "float", "default": 0.5 }
+        {
+          "name": "y",
+          "type": "float",
+          "default": 2.5
+        },
+        {
+          "name": "reach",
+          "type": "float",
+          "default": 10.0
+        },
+        {
+          "name": "r",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "g",
+          "type": "float",
+          "default": 0.8
+        },
+        {
+          "name": "b",
+          "type": "float",
+          "default": 0.5
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?2",
+          "cz": "z",
+          "hx": 0.18,
+          "hy": 0.18,
+          "hz": 0.18,
+          "colour": 2
+        }
+      ]
+    },
+    {
+      "name": "source",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "note",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "period",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.35",
+          "cz": "z",
+          "hx": 0.4,
+          "hy": 0.35,
+          "hz": 0.4,
+          "colour": 3
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+0.78",
+          "cz": "z",
+          "hx": 0.2,
+          "hy": 0.08,
+          "hz": 0.2,
+          "colour": 2
+        },
+        {
+          "cx": "x+dirx(dir?0)*0.34",
+          "cy": "y?0+0.4",
+          "cz": "z+dirz(dir?0)*0.34",
+          "hx": 0.1,
+          "hy": 0.1,
+          "hz": 0.1,
+          "colour": 5
+        }
+      ]
+    },
+    {
+      "name": "belt",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.04",
+          "cz": "z",
+          "hx": 0.44,
+          "hy": 0.04,
+          "hz": 0.44,
+          "colour": 0
+        },
+        {
+          "cx": "x+dirx(dir?0)*0.28",
+          "cy": "y?0+0.1",
+          "cz": "z+dirz(dir?0)*0.28",
+          "hx": 0.11,
+          "hy": 0.03,
+          "hz": 0.11,
+          "colour": 5
+        }
+      ]
+    },
+    {
+      "name": "pluck",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.5",
+          "cz": "z",
+          "hx": 0.38,
+          "hy": 0.5,
+          "hz": 0.38,
+          "colour": 1
+        }
+      ]
+    },
+    {
+      "name": "synth",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "note",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "period",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.3",
+          "cz": "z",
+          "hx": 0.42,
+          "hy": 0.3,
+          "hz": 0.42,
+          "colour": 3
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+0.66",
+          "cz": "z",
+          "hx": 0.3,
+          "hy": 0.06,
+          "hz": 0.34,
+          "colour": 2
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+0.78",
+          "cz": "z",
+          "hx": 0.06,
+          "hy": 0.06,
+          "hz": 0.06,
+          "colour": 6
+        }
+      ]
+    },
+    {
+      "name": "sequencer",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "note",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "period",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.25",
+          "cz": "z",
+          "hx": 0.44,
+          "hy": 0.25,
+          "hz": 0.44,
+          "colour": 1
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+0.56",
+          "cz": "z",
+          "hx": 0.38,
+          "hy": 0.05,
+          "hz": 0.3,
+          "colour": 2
+        },
+        {
+          "cx": "x+dirx(dir?0)*0.34",
+          "cy": "y?0+0.3",
+          "cz": "z+dirz(dir?0)*0.34",
+          "hx": 0.1,
+          "hy": 0.1,
+          "hz": 0.1,
+          "colour": 6
+        }
+      ]
+    },
+    {
+      "name": "midi",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "note",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "period",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.45",
+          "cz": "z",
+          "hx": 0.4,
+          "hy": 0.45,
+          "hz": 0.4,
+          "colour": 4
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+1.0",
+          "cz": "z",
+          "hx": 0.28,
+          "hy": 0.08,
+          "hz": 0.28,
+          "colour": 2
+        }
+      ]
+    },
+    {
+      "name": "bell",
+      "category": "machines",
+      "default_name": "",
+      "add": false,
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.45",
+          "cz": "z",
+          "hx": 0.34,
+          "hy": 0.45,
+          "hz": 0.34,
+          "colour": 2
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+1.0",
+          "cz": "z",
+          "hx": 0.12,
+          "hy": 0.1,
+          "hz": 0.12,
+          "colour": 6
+        }
       ]
     }
   ]

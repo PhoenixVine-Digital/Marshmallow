@@ -514,6 +514,17 @@ fn draw_model_entity(lit: &Shader, vp: &Mat4, e: &SceneEntity, seconds: Float) -
 // The boxes an entity is made of in the world: centre, half sizes and a colour number (0 ink, 1 sage, 2 mustard, 3 purple, 4 tomato, 5 lavender, 6 paper),
 // seven numbers each. The same boxes are drawn and picked.
 fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
+    // a kind that is described as parts is drawn from them (and hidden while a scene is played when it is a marker)
+    let declared_here = pk_find(e.prefab);
+    if declared_here >= 0 && PKINDS.get(declared_here).parts.length() > 0 {
+        if HIDE_MARKERS && PKINDS.get(declared_here).marker { return Vec<Float> { data: [], len: 0 }; }
+        return pk_boxes(e, declared_here);
+    }
+    return entity_boxes_code(e);
+}
+
+// The boxes of the kinds that the editor draws with code of its own.
+fn entity_boxes_code(e: &SceneEntity) -> Vec<Float> {
     var out = Vec<Float> { data: [], len: 0 };
     let x = scene_num(e, "x", 0.0f);
     let y = scene_num(e, "y", 0.0f);
@@ -521,7 +532,7 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
     if e.prefab == "animator" { return out; }
     // a kind the game declared: the box it described
     let declared = pk_find(e.prefab);
-    if declared >= 0 && !PKINDS.get(declared).custom_draw { return pk_boxes(e, declared); }
+    if declared >= 0 && !PKINDS.get(declared).custom_draw && PKINDS.get(declared).parts.length() == 0 { return pk_boxes(e, declared); }
     if e.prefab == "emitter" {
         // a source of particles: a small cube where it is, and a smaller one on the way it throws
         push_box7(&mut out, x, scene_num(e, "y", 1.0f), z, 0.22f, 0.22f, 0.22f, 3);
@@ -545,37 +556,6 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
         push_box7(&mut out, x, y + mh * 0.5f, z, mr, mh * 0.5f, mr, 5);
         return out;
     }
-    if HIDE_MARKERS && (e.prefab == "trigger" || e.prefab == "light" || e.prefab == "camera") { return out; }
-    if e.prefab == "camera" {
-        // a camera: a box for its body, a small one on the lens, and a bar along the way it looks
-        let cyaw = scene_num(e, "yaw", 0.0f) * 0.017453292f;
-        let cpitch = scene_num(e, "pitch", 0.0f) * 0.017453292f;
-        let cfx = (Math::sin(cyaw as Double) as Float) * (Math::cos(cpitch as Double) as Float);
-        let cfy = 0.0f - (Math::sin(cpitch as Double) as Float);
-        let cfz = (Math::cos(cyaw as Double) as Float) * (Math::cos(cpitch as Double) as Float);
-        push_box7(&mut out, x, y, z, 0.25f, 0.18f, 0.25f, 3);
-        push_box7(&mut out, x + cfx * 0.35f, y + cfy * 0.35f, z + cfz * 0.35f, 0.12f, 0.12f, 0.12f, 2);
-        push_box7(&mut out, x + cfx * 1.2f, y + cfy * 1.2f, z + cfz * 1.2f, 0.04f, 0.04f, 0.04f, 2);
-        return out;
-    }
-    if e.prefab == "trigger" {
-        // a trigger is a box in the world that does something when the player is in it: a patch on its floor and a post at each corner up to its top
-        let tx = scene_num(e, "half_x", 1.0f);
-        let ty = scene_num(e, "half_y", 1.0f);
-        let tz = scene_num(e, "half_z", 1.0f);
-        let ty_mid = scene_num(e, "y", 1.0f);
-        push_box7(&mut out, x, ty_mid - ty + 0.03f, z, tx, 0.03f, tz, 4);
-        push_box7(&mut out, x - tx, ty_mid, z - tz, 0.06f, ty, 0.06f, 4);
-        push_box7(&mut out, x + tx, ty_mid, z - tz, 0.06f, ty, 0.06f, 4);
-        push_box7(&mut out, x - tx, ty_mid, z + tz, 0.06f, ty, 0.06f, 4);
-        push_box7(&mut out, x + tx, ty_mid, z + tz, 0.06f, ty, 0.06f, 4);
-        return out;
-    }
-    if e.prefab == "light" {
-        // a point light: a small bulb where it is
-        push_box7(&mut out, x, scene_num(e, "y", 2.0f), z, 0.18f, 0.18f, 0.18f, 2);
-        return out;
-    }
     if e.prefab == "instance" {
         // a prefab instance is drawn, picked and moved as one thing: its boxes are those of the entries it stands for (a red box where the prefab cannot be read)
         match scene_expand_one(e, PREFAB_ROOT) {
@@ -593,32 +573,7 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
         if out.length() == 0 { push_box7(&mut out, x, y, z, 0.4f, 0.4f, 0.4f, 4); }
         return out;
     }
-    if e.prefab == "wall" {
-        let hx = scene_num(e, "half_x", 0.5f);
-        let hy = scene_num(e, "half_y", 0.5f);
-        let hz = scene_num(e, "half_z", 0.5f);
-        var color = 0;
-        if hx * hz > 100.0f { color = 6; }
-        push_box7(&mut out, x, y, z, hx, hy, hz, color);
-    } else if e.prefab == "goal" {
-        push_box7(&mut out, x, scene_num(e, "y", -0.5f) + 0.05f, z, scene_num(e, "half_x", 1.5f), 0.07f, scene_num(e, "half_z", 1.5f), 1);
-    } else if e.prefab == "coin" {
-        push_box7(&mut out, x, y, z, 0.28f, 0.28f, 0.28f, 2);
-    } else if e.prefab == "player" {
-        push_box7(&mut out, x, y, z, 0.5f, 0.5f, 0.5f, 3);
-    } else if e.prefab == "hazard" {
-        let x1 = scene_num(e, "x1", 0.0f);
-        let z1 = scene_num(e, "z1", 0.0f);
-        let x2 = scene_num(e, "x2", x1);
-        let z2 = scene_num(e, "z2", z1);
-        let hx = scene_num(e, "half_x", 0.5f);
-        let hy = scene_num(e, "half_y", 0.5f);
-        let hz = scene_num(e, "half_z", 0.5f);
-        push_box7(&mut out, x1, y, z1, hx, hy, hz, 4);
-        push_box7(&mut out, x2, y, z2, hx, hy, hz, 4);
-        // a thin bar showing the path between the two ends
-        push_box7(&mut out, (x1 + x2) * 0.5f, y - hy + 0.05f, (z1 + z2) * 0.5f, abs_f(x2 - x1) * 0.5f + 0.05f, 0.05f, abs_f(z2 - z1) * 0.5f + 0.05f, 4);
-    } else if e.prefab == "crate" {
+    if e.prefab == "crate" {
         let spread = scene_num(e, "spread", 1.5f);
         let count = scene_int(e, "count", 1);
         var columns = 1;
@@ -629,58 +584,6 @@ fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
             let cz = z + (((i / columns) as Float) - ((columns - 1) as Float) * 0.5f) * spread;
             push_box7(&mut out, cx, scene_num(e, "y", 4.0f), cz, 0.5f, 0.5f, 0.5f, 5);
             i = i + 1;
-        }
-    } else if e.prefab == "zone" {
-        // an area of sound: a thin lavender patch on the ground with a post at each corner
-        let zx = scene_num(e, "half_x", 3.0f);
-        let zz = scene_num(e, "half_z", 3.0f);
-        if json_has(&e.data, "half_y") {
-            // (an area of the Foundry game has a middle height and a half height: its floor is a patch, with a post at each corner up to its top)
-            let zy = scene_num(e, "half_y", 3.0f);
-            push_box7(&mut out, x, y - zy + 0.02f, z, zx, 0.02f, zz, 5);
-            push_box7(&mut out, x - zx, y, z - zz, 0.08f, zy, 0.08f, 3);
-            push_box7(&mut out, x + zx, y, z - zz, 0.08f, zy, 0.08f, 3);
-            push_box7(&mut out, x - zx, y, z + zz, 0.08f, zy, 0.08f, 3);
-            push_box7(&mut out, x + zx, y, z + zz, 0.08f, zy, 0.08f, 3);
-        } else {
-            push_box7(&mut out, x, -0.47f, z, zx, 0.02f, zz, 5);
-            push_box7(&mut out, x - zx, 0.35f, z - zz, 0.08f, 0.8f, 0.08f, 3);
-            push_box7(&mut out, x + zx, 0.35f, z - zz, 0.08f, 0.8f, 0.08f, 3);
-            push_box7(&mut out, x - zx, 0.35f, z + zz, 0.08f, 0.8f, 0.08f, 3);
-            push_box7(&mut out, x + zx, 0.35f, z + zz, 0.08f, 0.8f, 0.08f, 3);
-        }
-    } else if is_machine(e.prefab) {
-        let d = machine_dir(e);
-        var fx = 0.0f;
-        var fz = 0.0f;
-        if d == 0 { fx = 1.0f; }
-        if d == 2 { fx = -1.0f; }
-        if d == 1 { fz = 1.0f; }
-        if d == 3 { fz = -1.0f; }
-        // (a machine of the Foundry game sits at a height: `y` is the bottom of its cell; in a Taffy factory it is 0)
-        if e.prefab == "source" {
-            push_box7(&mut out, x, y + 0.35f, z, 0.4f, 0.35f, 0.4f, 3);
-            push_box7(&mut out, x, y + 0.78f, z, 0.2f, 0.08f, 0.2f, 2);
-            push_box7(&mut out, x + fx * 0.34f, y + 0.4f, z + fz * 0.34f, 0.1f, 0.1f, 0.1f, 5);
-        } else if e.prefab == "belt" {
-            push_box7(&mut out, x, y + 0.04f, z, 0.44f, 0.04f, 0.44f, 0);
-            push_box7(&mut out, x + fx * 0.28f, y + 0.1f, z + fz * 0.28f, 0.11f, 0.03f, 0.11f, 5);
-        } else if e.prefab == "pluck" {
-            push_box7(&mut out, x, y + 0.5f, z, 0.38f, 0.5f, 0.38f, 1);
-        } else if e.prefab == "synth" {
-            push_box7(&mut out, x, y + 0.3f, z, 0.42f, 0.3f, 0.42f, 3);
-            push_box7(&mut out, x, y + 0.66f, z, 0.3f, 0.06f, 0.34f, 2);
-            push_box7(&mut out, x, y + 0.78f, z, 0.06f, 0.06f, 0.06f, 6);
-        } else if e.prefab == "sequencer" {
-            push_box7(&mut out, x, y + 0.25f, z, 0.44f, 0.25f, 0.44f, 1);
-            push_box7(&mut out, x, y + 0.56f, z, 0.38f, 0.05f, 0.3f, 2);
-            push_box7(&mut out, x + fx * 0.34f, y + 0.3f, z + fz * 0.34f, 0.1f, 0.1f, 0.1f, 6);
-        } else if e.prefab == "midi" {
-            push_box7(&mut out, x, y + 0.45f, z, 0.4f, 0.45f, 0.4f, 4);
-            push_box7(&mut out, x, y + 1.0f, z, 0.28f, 0.08f, 0.28f, 2);
-        } else {
-            push_box7(&mut out, x, y + 0.45f, z, 0.34f, 0.45f, 0.34f, 2);
-            push_box7(&mut out, x, y + 1.0f, z, 0.12f, 0.1f, 0.12f, 6);
         }
     } else if e.prefab == "terrain" || e.prefab == "song" {
         // the terrain is drawn from its seed, and the tempo of a song is only a number: neither is made of boxes
@@ -1508,8 +1411,13 @@ fn shift_ground(data: &Json, dx: Float, dz: Float) {
 }
 
 fn new_entity(prefab: String, x: Float, z: Float) -> SceneEntity {
+    // a kind that is declared (in a kinds file) is made from its declaration; one that says `"create": "code"` by the code below
     let declared = pk_find(prefab);
     if declared >= 0 && !PKINDS.get(declared).custom_create { return pk_entity(declared, x, z); }
+    return new_entity_code(prefab, x, z);
+}
+
+fn new_entity_code(prefab: String, x: Float, z: Float) -> SceneEntity {
     var data = json_object();
     json_set(&data, "prefab", json_str(prefab));
     if prefab == "emitter" {
@@ -1535,77 +1443,10 @@ fn new_entity(prefab: String, x: Float, z: Float) -> SceneEntity {
         json_set(&data, "yaw", json_num(0.0));
         return SceneEntity { prefab: "model", name: "model", data: data };
     }
-    if prefab == "trigger" {
-        json_set(&data, "name", json_str("trigger"));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "y", json_num(1.0));
-        json_set(&data, "z", json_num(z as Double));
-        json_set(&data, "half_x", json_num(1.5));
-        json_set(&data, "half_y", json_num(1.5));
-        json_set(&data, "half_z", json_num(1.5));
-        json_set(&data, "on", json_str("enter"));
-        json_set(&data, "once", json_bool(true));
-        json_set(&data, "action", json_str("message"));
-        json_set(&data, "text", json_str("Hello"));
-        json_set(&data, "target", json_str(""));
-        return SceneEntity { prefab: "trigger", name: "trigger", data: data };
-    }
-    if prefab == "camera" {
-        json_set(&data, "name", json_str("camera"));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "y", json_num(4.0));
-        json_set(&data, "z", json_num((z - 8.0f) as Double));
-        json_set(&data, "yaw", json_num(0.0));
-        json_set(&data, "pitch", json_num(20.0));
-        json_set(&data, "fov", json_num(60.0));
-        return SceneEntity { prefab: "camera", name: "camera", data: data };
-    }
-    if prefab == "light" {
-        json_set(&data, "name", json_str("light"));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "y", json_num(2.5));
-        json_set(&data, "z", json_num(z as Double));
-        json_set(&data, "reach", json_num(10.0));
-        json_set(&data, "r", json_num(1.0));
-        json_set(&data, "g", json_num(0.8));
-        json_set(&data, "b", json_num(0.5));
-        return SceneEntity { prefab: "light", name: "light", data: data };
-    }
-    if prefab == "wall" {
-        json_set(&data, "name", json_str("wall"));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "z", json_num(z as Double));
-        json_set(&data, "half_x", json_num(1.0));
-        json_set(&data, "half_z", json_num(1.0));
-    } else if prefab == "zone" {
-        json_set(&data, "name", json_str("area"));
-        json_set(&data, "x", json_num((MathW::floor((x + 0.5f) as Double) as Int) as Double));
-        json_set(&data, "z", json_num((MathW::floor((z + 0.5f) as Double) as Int) as Double));
-        json_set(&data, "half_x", json_num(3.0));
-        json_set(&data, "half_z", json_num(3.0));
-        json_set(&data, "fade", json_num(6.0));
-    } else if is_machine(prefab) {
-        // a machine goes on the whole-number cell nearest the given point
-        json_set(&data, "x", json_int((MathW::floor((x + 0.5f) as Double) as Int)));
-        json_set(&data, "z", json_int((MathW::floor((z + 0.5f) as Double) as Int)));
-        if prefab == "source" || prefab == "belt" || prefab == "synth" || prefab == "sequencer" || prefab == "midi" { json_set(&data, "dir", json_int(0)); }
-        if prefab == "source" || prefab == "synth" || prefab == "sequencer" || prefab == "midi" {
-            json_set(&data, "note", json_int(0));
-            json_set(&data, "period", json_int(4));
-        }
-    } else if prefab == "terrain" {
+    if prefab == "terrain" {
         json_set(&data, "name", json_str("endless islands"));
         json_set(&data, "seed", json_num(1234.0));
         json_set(&data, "radius", json_num(4.0));
-    } else if prefab == "hazard" {
-        json_set(&data, "name", json_str("hazard"));
-        json_set(&data, "x1", json_num((x - 2.0f) as Double));
-        json_set(&data, "z1", json_num(z as Double));
-        json_set(&data, "x2", json_num((x + 2.0f) as Double));
-        json_set(&data, "z2", json_num(z as Double));
-        json_set(&data, "half_x", json_num(0.6));
-        json_set(&data, "half_z", json_num(0.6));
-        json_set(&data, "speed", json_num(1.5));
     } else {
         json_set(&data, "x", json_num(x as Double));
         json_set(&data, "z", json_num(z as Double));
@@ -3920,7 +3761,7 @@ Open file: {root}/{current_rel}"; }
                 let is_own = add_k < PK_BUILTIN_COUNT;
                 if (add_pass == 0 && !is_own) || (add_pass == 1 && is_own) {
                     // (one the project overrides is listed once, in its place)
-                    if pk_find(PKINDS.get(add_k).name) == add_k { add_items.push(PKINDS.get(add_k).name); add_ids.push(add_k); }
+                    if pk_find(PKINDS.get(add_k).name) == add_k && PKINDS.get(add_k).in_add_menu { add_items.push(PKINDS.get(add_k).name); add_ids.push(add_k); }
                 }
                 add_k = add_k + 1;
             }

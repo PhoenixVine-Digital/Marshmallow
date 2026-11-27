@@ -788,13 +788,26 @@ fn kinds_selftest(base: String) {
     kind_int(&door, "hits", 3);
     kind_choice(&door, "opens", &vec_of("slides"), "slides");
     kind_file(&door, "sound", &vec_of(".wav"), "");
+    // a second kind made of parts: a post one unit up and a flat plate under it
+    let lamp = kind_add(&k, "lamp", "level pieces");
+    kind_part(&lamp, "x", "y?1", "z", "0.1", "half_y?1", "0.1", 2);
+    kind_part(&lamp, "x", "y?0+0.05", "z", "half_x?0.5*2", "0.05", "half_x?0.5*2", 4);
+    kind_marker(&lamp);
+    kind_float(&lamp, "half_y", 1.0f);
     let folder = "{base}_kinds";
     fs_create_dirs("{folder}/assets");
+    fs_delete("{folder}/assets/kinds.json");
     let written = kinds_sync(&k, "{folder}/assets/kinds.json");
     let again = kinds_sync(&k, "{folder}/assets/kinds.json");
     if !written || again { ok = false; }
     let problem = pk_load(folder);
-    if problem != "" || PKINDS.length() != 1 { print("kinds test: {problem} {PKINDS.length()}"); return; }
+    if problem != "" || PKINDS.length() != 2 { print("kinds test: {problem} {PKINDS.length()}"); return; }
+    if PKINDS.length() != 2 { ok = false; }
+    let lamp_kind = PKINDS.get(1);
+    var lamp_entity = pk_entity(1, 4.0f, 5.0f);
+    let lamp_boxes = pk_boxes(&lamp_entity, 1);
+    // two parts: the post (a new one has y 0 written, half height 1 from the declared default) and the plate (half x 0.5 doubled)
+    if !lamp_kind.marker || lamp_kind.parts.length() != 2 || lamp_boxes.length() != 14 || abs_f(lamp_boxes.get(1)) > 0.001f || abs_f(lamp_boxes.get(4) - 1.0f) > 0.001f || abs_f(lamp_boxes.get(10) - 1.0f) > 0.001f || lamp_boxes.get(13) as Int != 4 { ok = false; }
     let kd = PKINDS.get(0);
     if kd.name != "door" || kd.category != "level pieces" || kd.fields.length() != 5 || !kd.has_box || kd.colour != 4 { ok = false; }
     if abs_f(kd.hy - 1.0f) > 0.001f || kd.fields.get(4).endings.length() != 1 || kd.fields.get(3).choices.length() != 1 { ok = false; }
@@ -815,29 +828,118 @@ fn kinds_selftest(base: String) {
     print("kinds test: fields={kd.fields.length()} box_y={boxes.get(1)} ok={ok}");
 }
 
-// The editor's own kinds come from assets/builtin_kinds.json: the Add menu's wall, coin, hazard, trigger, camera and light are made as they always were (the same settings with the same
-// numbers), the editor's code still draws them and makes the hazard and the camera. Prints one line.
+// The editor's own kinds come from assets/builtin_kinds.json. For each kind that is described as parts and starting values, the boxes it gives and the entity it makes are compared with
+// what the editor's own code makes for the same thing, over several entities. Prints one line.
+fn eq_entity(settings: &Vec<String>, values: &Vec<Float>, prefab: String) -> SceneEntity {
+    let data = json_object();
+    json_set(&data, "prefab", json_str(prefab));
+    var i = 0;
+    while i < settings.length() { json_set(&data, settings.get(i), json_num(values.get(i) as Double)); i = i + 1; }
+    return SceneEntity { prefab: prefab, name: "", data: data };
+}
+
+fn eq_boxes_same(a: &Vec<Float>, b: &Vec<Float>) -> Bool {
+    if a.length() != b.length() { return false; }
+    var i = 0;
+    while i < a.length() {
+        if abs_f(a.get(i) - b.get(i)) > 0.0001f { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Whether two new entities say the same: the same settings with the same values (whole numbers and decimals alike).
+fn eq_entities_same(a: &SceneEntity, b: &SceneEntity) -> Bool {
+    let ka = json_keys(&a.data);
+    let kb = json_keys(&b.data);
+    if ka.length() != kb.length() { return false; }
+    var i = 0;
+    while i < ka.length() {
+        if !json_has(&b.data, ka.get(i)) { return false; }
+        let va = json_get_or_null(&a.data, ka.get(i));
+        let vb = json_get_or_null(&b.data, ka.get(i));
+        if json_to_string(&va) != json_to_string(&vb) {
+            let da = json_as_double(&va, 12345.678);
+            let db = json_as_double(&vb, 12345.678);
+            if da == 12345.678 || abs_f((da - db) as Float) > 0.0001f { return false; }
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// `assets/builtin_kinds.golden.json` holds what the editor's own code made for these kinds before they were moved into the kinds file (the boxes for each case, and a new entity of
+// each): the data version has to give the same. (It was written once, from that code, when the kinds were moved; the code is gone.)
 fn builtin_kinds_selftest() {
     var ok = true;
     let problem = pk_load_builtin();
-    if problem != "" || PKINDS.length() != 6 || PK_BUILTIN_COUNT != 6 { print("builtin kinds test: {problem} {PKINDS.length()}"); return; }
-    let wall = new_entity("wall", 3.0f, 4.0f);
-    if scene_num(&wall, "half_x", 0.0f) != 1.0f || scene_num(&wall, "half_z", 0.0f) != 1.0f || scene_has(&wall, "y") || scene_str(&wall, "name", "") != "wall" { ok = false; }
-    let coin = new_entity("coin", 1.0f, 2.0f);
-    if scene_has(&coin, "y") || scene_num(&coin, "x", 0.0f) != 1.0f || scene_num(&coin, "z", 0.0f) != 2.0f { ok = false; }
-    let trig = new_entity("trigger", 0.0f, 0.0f);
-    if scene_num(&trig, "y", 0.0f) != 1.0f || scene_num(&trig, "half_y", 0.0f) != 1.5f || scene_str(&trig, "on", "") != "enter" || !scene_bool(&trig, "once", false) || scene_str(&trig, "action", "") != "message" || scene_str(&trig, "text", "") != "Hello" || !scene_has(&trig, "target") { ok = false; }
-    let light = new_entity("light", 0.0f, 0.0f);
-    if scene_num(&light, "y", 0.0f) != 2.5f || scene_num(&light, "reach", 0.0f) != 10.0f || abs_f(scene_num(&light, "g", 0.0f) - 0.8f) > 0.001f { ok = false; }
-    // the hazard and camera keep the code that makes them
-    let haz = new_entity("hazard", 5.0f, 5.0f);
-    if scene_num(&haz, "x1", 0.0f) != 3.0f || scene_num(&haz, "x2", 0.0f) != 7.0f { ok = false; }
-    let cam = new_entity("camera", 0.0f, 10.0f);
-    if scene_num(&cam, "z", 0.0f) != 2.0f || scene_num(&cam, "fov", 0.0f) != 60.0f { ok = false; }
-    // drawn by the editor's code, not as a declared box
-    if entity_boxes(&wall).length() != 7 || entity_boxes(&trig).length() != 35 { ok = false; }
-    // a project kind with the name of one of the editor's own wins
+    if problem != "" || PKINDS.length() != 16 || PK_BUILTIN_COUNT != 16 { print("builtin kinds test: {problem} {PKINDS.length()}"); return; }
+    var gold = json_object();
+    match fs_read_file("assets/builtin_kinds.golden.json") {
+        Ok { value: text } => {
+            match json_parse(text) {
+                Ok { value: doc } => { gold = doc; }
+                Err { error: e } => { print("builtin kinds test: the golden file: {e}"); return; }
+            }
+        }
+        Err { error: e } => { print("builtin kinds test: no golden file: {e}"); return; }
+    }
+    var names = vec_of("wall");
+    names.push("coin"); names.push("goal"); names.push("player"); names.push("hazard"); names.push("zone"); names.push("trigger"); names.push("camera"); names.push("light");
+    names.push("source"); names.push("belt"); names.push("pluck"); names.push("synth"); names.push("sequencer"); names.push("midi"); names.push("bell");
+    var settings = vec_of("x");
+    settings.push("z"); settings.push("y"); settings.push("half_x"); settings.push("half_y"); settings.push("half_z"); settings.push("x1"); settings.push("z1"); settings.push("x2"); settings.push("z2");
+    settings.push("dir"); settings.push("yaw"); settings.push("pitch");
+    var boxes_compared = 0;
+    var created_compared = 0;
+    var n = 0;
+    while n < names.length() {
+        let name = names.get(n);
+        var cases = Vec<Vec<Float>> { data: [], len: 0 };
+        var only_place = Vec<Float> { data: [], len: 0 };
+        only_place.push(1.5f); only_place.push(-2.5f);
+        cases.push(only_place);
+        var all = vec_of(1.5f);
+        all.push(-2.5f); all.push(0.7f); all.push(0.8f); all.push(1.2f); all.push(2.0f); all.push(-1.0f); all.push(2.0f); all.push(3.0f); all.push(-1.0f); all.push(1.0f); all.push(40.0f); all.push(25.0f);
+        cases.push(all);
+        var big = vec_of(0.0f);
+        big.push(0.0f); big.push(-0.5f); big.push(12.0f); big.push(0.5f); big.push(12.0f); big.push(0.0f); big.push(0.0f); big.push(0.0f); big.push(0.0f); big.push(0.0f); big.push(0.0f); big.push(0.0f);
+        cases.push(big);
+        var d = 0;
+        while d < 4 {
+            var face = em_copy_f(&all);
+            face.set(10, d as Float);
+            cases.push(face);
+            d = d + 1;
+        }
+        var c = 0;
+        while c < cases.length() {
+            var have = Vec<String> { data: [], len: 0 };
+            var vals = Vec<Float> { data: [], len: 0 };
+            var si = 0;
+            while si < cases.get(c).length() { have.push(settings.get(si)); vals.push(cases.get(c).get(si)); si = si + 1; }
+            let e = eq_entity(&have, &vals, name);
+            let boxes_now = pk_boxes(&e, pk_find(name));
+            let key = "{name}:{c}";
+            let expected = json_get_or_null(&gold, key);
+            var want = Vec<Float> { data: [], len: 0 };
+            var wi = 0;
+            while wi < json_len(&expected) { want.push(em_jf(&expected, wi)); wi = wi + 1; }
+            if !eq_boxes_same(&boxes_now, &want) { print("builtin kinds test: boxes of {name} differ in case {c}"); ok = false; }
+            boxes_compared = boxes_compared + 1;
+            c = c + 1;
+        }
+        let made = pk_entity(pk_find(name), 3.3f, -1.2f);
+        let want_data = json_get_or_null(&gold, "new:{name}");
+        let wanted = SceneEntity { prefab: name, name: "", data: want_data };
+        if !eq_entities_same(&made, &wanted) {
+            print("builtin kinds test: a new {name} differs: {json_to_string(&made.data)} against {json_to_string(&want_data)}");
+            ok = false;
+        }
+        created_compared = created_compared + 1;
+        n = n + 1;
+    }
+    print("builtin kinds test: kinds={names.length()} boxes_compared={boxes_compared} created_compared={created_compared} ok={ok}");
     PKINDS.clear();
     PK_BUILTIN_COUNT = 0;
-    print("builtin kinds test: kinds=6 trigger_boxes={entity_boxes(&trig).length()} ok={ok}");
 }
