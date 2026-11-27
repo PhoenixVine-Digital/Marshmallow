@@ -1,0 +1,270 @@
+{
+  "name": "factory",
+  "entities": [
+    {
+      "prefab": "song",
+      "name": "tempo",
+      "bpm": 120
+    },
+    {
+      "prefab": "zone",
+      "name": "area 1",
+      "x": -4.5,
+      "z": -1,
+      "half_x": 5.5,
+      "half_z": 4.5,
+      "fade": 6
+    },
+    {
+      "prefab": "zone",
+      "name": "area 2",
+      "x": 4.5,
+      "z": -4.5,
+      "half_x": 2.5,
+      "half_z": 4.5,
+      "fade": 6
+    },
+    {
+      "prefab": "zone",
+      "name": "area 3",
+      "x": 5.5,
+      "z": 5,
+      "half_x": 3.5,
+      "half_z": 1.5,
+      "fade": 6
+    },
+    {
+      "prefab": "source",
+      "x": 3,
+      "z": -8,
+      "dir": 1,
+      "note": 7,
+      "period": 5
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -7,
+      "dir": 1
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -6,
+      "dir": 1
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -5,
+      "dir": 1
+    },
+    {
+      "prefab": "source",
+      "x": -8,
+      "z": -4,
+      "dir": 0,
+      "note": 0,
+      "period": 4
+    },
+    {
+      "prefab": "belt",
+      "x": -7,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -6,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -5,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -4,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -3,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -2,
+      "z": -4,
+      "dir": 0
+    },
+    {
+      "prefab": "pluck",
+      "x": -1,
+      "z": -4
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -4,
+      "dir": 1
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -3,
+      "dir": 1
+    },
+    {
+      "prefab": "belt",
+      "x": 3,
+      "z": -2,
+      "dir": 1
+    },
+    {
+      "prefab": "source",
+      "x": -8,
+      "z": -1,
+      "dir": 0,
+      "note": 2,
+      "period": 3
+    },
+    {
+      "prefab": "belt",
+      "x": -7,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -6,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -5,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -4,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -3,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -2,
+      "z": -1,
+      "dir": 0
+    },
+    {
+      "prefab": "bell",
+      "x": -1,
+      "z": -1
+    },
+    {
+      "prefab": "bell",
+      "x": 3,
+      "z": -1
+    },
+    {
+      "prefab": "source",
+      "x": -8,
+      "z": 2,
+      "dir": 0,
+      "note": 4,
+      "period": 6
+    },
+    {
+      "prefab": "belt",
+      "x": -7,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -6,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -5,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -4,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -3,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": -2,
+      "z": 2,
+      "dir": 0
+    },
+    {
+      "prefab": "pluck",
+      "x": -1,
+      "z": 2
+    },
+    {
+      "prefab": "source",
+      "x": 3,
+      "z": 5,
+      "dir": 0,
+      "note": 3,
+      "period": 8
+    },
+    {
+      "prefab": "belt",
+      "x": 4,
+      "z": 5,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": 5,
+      "z": 5,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": 6,
+      "z": 5,
+      "dir": 0
+    },
+    {
+      "prefab": "belt",
+      "x": 7,
+      "z": 5,
+      "dir": 0
+    },
+    {
+      "prefab": "bell",
+      "x": 8,
+      "z": 5
+    }
+  ]
+}

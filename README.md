@@ -30,7 +30,7 @@ A game opens the editor from its own menu: the demo game's pause menu has **Open
   the camera to the first island. Change the seed in the Inspector to see another sky at once. the demo game's `assets/islands.json` holds exactly such an
   entity, and the game's islands mode takes its seed and radius from it: open it with **Open as a scene** in the asset browser, edit, Save, and **Play level**
   starts the game on it.
-- **Taffy factories**: a scene with a `song` entity is a [Taffy](../Taffy) factory (`WHISK_PROJECT=../Taffy ./gradlew run`, or **Open editor** in Taffy).
+- **Taffy factories**: a scene with a `song` entity is a [Taffy](samples/taffy) factory (`WHISK_PROJECT=samples/taffy ./gradlew run`, or **Open editor** in Taffy). Taffy, a small factory-music game, is a sample project here, like the demo game.
   Machines (`source`, `belt`, `pluck`, `bell`) are drawn in 3D and on the map, snap to whole cells, and have **+ Source / + Belt / + Pluck / + Bell** buttons in
   the Project panel; their `dir` (0 east, 1 south, 2 west, 3 north), `note` and `period` are fields in the Inspector. Taffy reloads the file when you save.
 - **Areas of sound**: a `zone` entity (`x`, `z`, `half_x`, `half_z`, `fade`) in a Taffy factory is an area whose music is only heard in it and `fade` units around it.
