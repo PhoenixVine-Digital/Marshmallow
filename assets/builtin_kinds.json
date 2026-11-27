@@ -460,11 +460,11 @@
       "category": "music",
       "default_name": "",
       "add": false,
-      "draw": "code",
       "fields": [],
       "map": {
         "draw": []
-      }
+      },
+      "draw": "none"
     },
     {
       "name": "emitter",

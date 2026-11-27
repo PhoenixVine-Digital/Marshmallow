@@ -581,7 +581,80 @@ fn render(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, w: Float, h: F
     }
 }
 
+// What this game says its things are: the machines, the areas of sound and the song, with how each looks in 3D and on the editor's map and the numbers it starts with. The editor
+// reads this through assets/kinds.json, which the game writes each time it starts (and when the editor asks, File, Refresh kinds, with `HC_DESCRIBE_KINDS`): so the editor draws and
+// makes these as this game means them, without knowing about them itself.
+fn declare_kinds() -> Json {
+    let k = kinds_new();
+    let k_zone = kind_add(&k, "zone", "level pieces");
+    kind_default_name(&k_zone, "area");
+    kind_hide_in_add_menu(&k_zone);
+    kind_int_expr(&k_zone, "x", "floor(x+0.5)");
+    kind_int_expr(&k_zone, "z", "floor(z+0.5)");
+    kind_float(&k_zone, "half_x", 3.0f);
+    kind_float(&k_zone, "half_z", 3.0f);
+    kind_float(&k_zone, "fade", 6.0f);
+    kind_part(&k_zone, "x", "if(has(half_y),y?0-half_y?3+0.02,-0.47)", "z", "half_x?3", "0.02", "half_z?3", 5);
+    kind_part(&k_zone, "x-half_x?3", "if(has(half_y),y?0,0.35)", "z-half_z?3", "0.08", "if(has(half_y),half_y?3,0.8)", "0.08", 3);
+    kind_part(&k_zone, "x+half_x?3", "if(has(half_y),y?0,0.35)", "z-half_z?3", "0.08", "if(has(half_y),half_y?3,0.8)", "0.08", 3);
+    kind_part(&k_zone, "x-half_x?3", "if(has(half_y),y?0,0.35)", "z+half_z?3", "0.08", "if(has(half_y),half_y?3,0.8)", "0.08", 3);
+    kind_part(&k_zone, "x+half_x?3", "if(has(half_y),y?0,0.35)", "z+half_z?3", "0.08", "if(has(half_y),half_y?3,0.8)", "0.08", 3);
+    kind_footprint(&k_zone, "x-max(half_x?0.5,0.3)", "z-max(half_z?0.5,0.3)", "x+max(half_x?0.5,0.3)", "z+max(half_z?0.5,0.3)");
+    kind_map_rect(&k_zone, "fx0", "fz0", "fx1", "fz1", "6", "2", "8", "3");
+    let k_song = kind_add(&k, "song", "music");
+    kind_default_name(&k_song, "");
+    kind_hide_in_add_menu(&k_song);
+    kind_invisible(&k_song);
+    kind_map_empty(&k_song);
+    let k_source = kind_add(&k, "source", "machines");
+    kind_default_name(&k_source, "");
+    kind_hide_in_add_menu(&k_source);
+    kind_int_expr(&k_source, "x", "floor(x+0.5)");
+    kind_int_expr(&k_source, "z", "floor(z+0.5)");
+    kind_int(&k_source, "dir", 0);
+    kind_int(&k_source, "note", 0);
+    kind_int(&k_source, "period", 4);
+    kind_part(&k_source, "x", "y?0+0.35", "z", "0.4", "0.35", "0.4", 3);
+    kind_part(&k_source, "x", "y?0+0.78", "z", "0.2", "0.08", "0.2", 2);
+    kind_part(&k_source, "x+dirx(dir?0)*0.34", "y?0+0.4", "z+dirz(dir?0)*0.34", "0.1", "0.1", "0.1", 5);
+    kind_map_rect(&k_source, "fx0", "fz0", "fx1", "fz1", "3", "2", "3", "2");
+    kind_map_mark(&k_source, "x+dirx(dir?0)*0.27", "z+dirz(dir?0)*0.27", "6", "6", "2", "0", "4", "-1");
+    let k_belt = kind_add(&k, "belt", "machines");
+    kind_default_name(&k_belt, "");
+    kind_hide_in_add_menu(&k_belt);
+    kind_int_expr(&k_belt, "x", "floor(x+0.5)");
+    kind_int_expr(&k_belt, "z", "floor(z+0.5)");
+    kind_int(&k_belt, "dir", 0);
+    kind_part(&k_belt, "x", "y?0+0.04", "z", "0.44", "0.04", "0.44", 0);
+    kind_part(&k_belt, "x+dirx(dir?0)*0.28", "y?0+0.1", "z+dirz(dir?0)*0.28", "0.11", "0.03", "0.11", 5);
+    kind_map_rect(&k_belt, "fx0", "fz0", "fx1", "fz1", "3", "2", "2", "2");
+    kind_map_mark(&k_belt, "x+dirx(dir?0)*0.27", "z+dirz(dir?0)*0.27", "6", "6", "2", "0", "4", "-1");
+    let k_pluck = kind_add(&k, "pluck", "machines");
+    kind_default_name(&k_pluck, "");
+    kind_hide_in_add_menu(&k_pluck);
+    kind_int_expr(&k_pluck, "x", "floor(x+0.5)");
+    kind_int_expr(&k_pluck, "z", "floor(z+0.5)");
+    kind_part(&k_pluck, "x", "y?0+0.5", "z", "0.38", "0.5", "0.38", 1);
+    kind_map_rect(&k_pluck, "fx0", "fz0", "fx1", "fz1", "3", "2", "9", "2");
+    let k_bell = kind_add(&k, "bell", "machines");
+    kind_default_name(&k_bell, "");
+    kind_hide_in_add_menu(&k_bell);
+    kind_int_expr(&k_bell, "x", "floor(x+0.5)");
+    kind_int_expr(&k_bell, "z", "floor(z+0.5)");
+    kind_part(&k_bell, "x", "y?0+0.45", "z", "0.34", "0.45", "0.34", 2);
+    kind_part(&k_bell, "x", "y?0+1.0", "z", "0.12", "0.1", "0.12", 6);
+    kind_map_rect(&k_bell, "fx0", "fz0", "fx1", "fz1", "3", "2", "6", "2");
+
+    return k;
+}
+
 fn main() {
+    // (started by the editor only to learn the kinds: write them and end, before a window opens)
+    if kinds_describe_requested() {
+        kinds_sync(&declare_kinds(), "assets/kinds.json");
+        return;
+    }
+    kinds_sync(&declare_kinds(), "assets/kinds.json");
     if !GLFW::glfwInit() {
         print("could not start GLFW");
         return;

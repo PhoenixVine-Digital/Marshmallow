@@ -1,0 +1,377 @@
+{
+  "kinds": [
+    {
+      "name": "zone",
+      "category": "level pieces",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "half_x",
+          "type": "float",
+          "default": 3
+        },
+        {
+          "name": "half_z",
+          "type": "float",
+          "default": 3
+        },
+        {
+          "name": "fade",
+          "type": "float",
+          "default": 6
+        }
+      ],
+      "default_name": "area",
+      "add": false,
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "if(has(half_y),y?0-half_y?3+0.02,-0.47)",
+          "cz": "z",
+          "hx": "half_x?3",
+          "hy": "0.02",
+          "hz": "half_z?3",
+          "colour": 5
+        },
+        {
+          "cx": "x-half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z-half_z?3",
+          "hx": "0.08",
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": "0.08",
+          "colour": 3
+        },
+        {
+          "cx": "x+half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z-half_z?3",
+          "hx": "0.08",
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": "0.08",
+          "colour": 3
+        },
+        {
+          "cx": "x-half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z+half_z?3",
+          "hx": "0.08",
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": "0.08",
+          "colour": 3
+        },
+        {
+          "cx": "x+half_x?3",
+          "cy": "if(has(half_y),y?0,0.35)",
+          "cz": "z+half_z?3",
+          "hx": "0.08",
+          "hy": "if(has(half_y),half_y?3,0.8)",
+          "hz": "0.08",
+          "colour": 3
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "6",
+            "border": "2",
+            "fill": "8",
+            "line": "3"
+          }
+        ],
+        "footprint": [
+          "x-max(half_x?0.5,0.3)",
+          "z-max(half_z?0.5,0.3)",
+          "x+max(half_x?0.5,0.3)",
+          "z+max(half_z?0.5,0.3)"
+        ]
+      }
+    },
+    {
+      "name": "song",
+      "category": "music",
+      "fields": [],
+      "default_name": "",
+      "add": false,
+      "draw": "none",
+      "map": {
+        "draw": []
+      }
+    },
+    {
+      "name": "source",
+      "category": "machines",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "note",
+          "type": "int",
+          "default": 0
+        },
+        {
+          "name": "period",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "default_name": "",
+      "add": false,
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.35",
+          "cz": "z",
+          "hx": "0.4",
+          "hy": "0.35",
+          "hz": "0.4",
+          "colour": 3
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+0.78",
+          "cz": "z",
+          "hx": "0.2",
+          "hy": "0.08",
+          "hz": "0.2",
+          "colour": 2
+        },
+        {
+          "cx": "x+dirx(dir?0)*0.34",
+          "cy": "y?0+0.4",
+          "cz": "z+dirz(dir?0)*0.34",
+          "hx": "0.1",
+          "hy": "0.1",
+          "hz": "0.1",
+          "colour": 5
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "3",
+            "border": "2",
+            "fill": "3",
+            "line": "2"
+          },
+          {
+            "mark": [
+              "x+dirx(dir?0)*0.27",
+              "z+dirz(dir?0)*0.27",
+              "6",
+              "6"
+            ],
+            "round": "2",
+            "border": "0",
+            "fill": "4",
+            "line": "-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "belt",
+      "category": "machines",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        },
+        {
+          "name": "dir",
+          "type": "int",
+          "default": 0
+        }
+      ],
+      "default_name": "",
+      "add": false,
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.04",
+          "cz": "z",
+          "hx": "0.44",
+          "hy": "0.04",
+          "hz": "0.44",
+          "colour": 0
+        },
+        {
+          "cx": "x+dirx(dir?0)*0.28",
+          "cy": "y?0+0.1",
+          "cz": "z+dirz(dir?0)*0.28",
+          "hx": "0.11",
+          "hy": "0.03",
+          "hz": "0.11",
+          "colour": 5
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "3",
+            "border": "2",
+            "fill": "2",
+            "line": "2"
+          },
+          {
+            "mark": [
+              "x+dirx(dir?0)*0.27",
+              "z+dirz(dir?0)*0.27",
+              "6",
+              "6"
+            ],
+            "round": "2",
+            "border": "0",
+            "fill": "4",
+            "line": "-1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pluck",
+      "category": "machines",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        }
+      ],
+      "default_name": "",
+      "add": false,
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.5",
+          "cz": "z",
+          "hx": "0.38",
+          "hy": "0.5",
+          "hz": "0.38",
+          "colour": 1
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "3",
+            "border": "2",
+            "fill": "9",
+            "line": "2"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bell",
+      "category": "machines",
+      "fields": [
+        {
+          "name": "x",
+          "type": "int",
+          "default": "floor(x+0.5)"
+        },
+        {
+          "name": "z",
+          "type": "int",
+          "default": "floor(z+0.5)"
+        }
+      ],
+      "default_name": "",
+      "add": false,
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?0+0.45",
+          "cz": "z",
+          "hx": "0.34",
+          "hy": "0.45",
+          "hz": "0.34",
+          "colour": 2
+        },
+        {
+          "cx": "x",
+          "cy": "y?0+1.0",
+          "cz": "z",
+          "hx": "0.12",
+          "hy": "0.1",
+          "hz": "0.12",
+          "colour": 6
+        }
+      ],
+      "map": {
+        "draw": [
+          {
+            "rect": [
+              "fx0",
+              "fz0",
+              "fx1",
+              "fz1"
+            ],
+            "round": "3",
+            "border": "2",
+            "fill": "6",
+            "line": "2"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -29,6 +29,8 @@ struct PkKind {
     // the editor draws it with its own code, not the box (kinds of the editor's own: a wall, a trigger), and makes a new one with its own code
     custom_draw: Bool,
     custom_create: Bool,
+    // not drawn in 3D at all ("draw": "none")
+    invisible: Bool,
     // the shape as parts, each seven expressions: centre x, y, z, half sizes x, y, z and the colour (empty for none)
     parts: Vec<Vec<PkExpr>>,
     // a marker is not drawn while a scene is played (a trigger's frame, a light's bulb)
@@ -203,6 +205,7 @@ fn pk_parse_file_inner(path: String, keep_text: Bool) -> String {
                                     has_box: has_box,
                                     custom_draw: json_as_string(&json_get_or_null(&k, "draw"), "") == "code",
                                     custom_create: json_as_string(&json_get_or_null(&k, "create"), "") == "code",
+                                    invisible: json_as_string(&json_get_or_null(&k, "draw"), "") == "none",
                                     parts: parts,
                                     has_map: json_has(&k, "map"),
                                     has_footprint: footprint.length() == 4,

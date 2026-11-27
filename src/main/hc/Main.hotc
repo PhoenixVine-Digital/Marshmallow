@@ -467,6 +467,7 @@ fn draw_model_entity(lit: &Shader, vp: &Mat4, e: &SceneEntity, seconds: Float) -
 fn entity_boxes(e: &SceneEntity) -> Vec<Float> {
     // a kind that is described as parts is drawn from them (and hidden while a scene is played when it is a marker)
     let declared_here = pk_find(e.prefab);
+    if declared_here >= 0 && PKINDS.get(declared_here).invisible { return Vec<Float> { data: [], len: 0 }; }
     if declared_here >= 0 && PKINDS.get(declared_here).parts.length() > 0 {
         if HIDE_MARKERS && PKINDS.get(declared_here).marker { return Vec<Float> { data: [], len: 0 }; }
         return pk_boxes(e, declared_here);
