@@ -8,7 +8,7 @@ repositories {
 }
 
 hotChocolate {
-    compilerHome = file("{{HC_HOME}}/build/install/hotchocolate")
+    compilerHome = file("{{HC_COMPILER}}")
     sourceDir("src/main/hc")
 }
 

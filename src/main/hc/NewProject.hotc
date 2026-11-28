@@ -38,17 +38,20 @@ fn settings_read(name: String) -> String {
 // holds one with its compiler installed, written with forward slashes; the empty string when none is there.
 fn np_hc_home() -> String {
     let from_env = EnvW::getenv("HOTCHOCOLATE_HOME");
-    if from_env != null && fs_is_dir("{from_env}/build/install/hotchocolate") { return picker_slashes(FileP::new(from_env).getCanonicalPath()); }
+    if from_env != null && np_is_hc_home(from_env) { return picker_slashes(FileP::new(from_env).getCanonicalPath()); }
     // the one used last (kept in `hotchocolate.txt` beside the editor)
     let kept = settings_read("hotchocolate.txt").trim();
-    if kept.length() > 0 && fs_is_dir("{kept}/build/install/hotchocolate") { return picker_slashes(kept); }
+    if kept.length() > 0 && np_is_hc_home(kept) { return picker_slashes(kept); }
     let source = update_value("source");
     if source.length() > 0 {
         let beside_source = picker_slashes(FileP::new("{source}/../HotChocolate").getCanonicalPath());
-        if fs_is_dir("{beside_source}/build/install/hotchocolate") { return beside_source; }
+        if np_is_hc_home(beside_source) { return beside_source; }
     }
     let next_to = picker_slashes(FileP::new("../HotChocolate").getCanonicalPath());
-    if fs_is_dir("{next_to}/build/install/hotchocolate") { return next_to; }
+    if np_is_hc_home(next_to) { return next_to; }
+    // (the one the installer put on the machine)
+    let local = EnvW::getenv("LOCALAPPDATA");
+    if local != null && np_is_installed("{picker_slashes(local)}/HotChocolate/app") { return "{picker_slashes(local)}/HotChocolate/app"; }
     return "";
 }
 
@@ -66,14 +69,39 @@ fn np_name_problem(name: String) -> String {
     return "";
 }
 
+// Whether `dir` is a HotChocolate that games build against: a checkout with its compiler installed (build/install/hotchocolate), or the one the installer puts on the machine (its
+// compiler jars in `lib` and the Gradle plugin in `repo`).
+fn np_is_checkout(dir: String) -> Bool { return fs_is_dir("{dir}/build/install/hotchocolate"); }
+fn np_is_installed(dir: String) -> Bool { return fs_is_file("{dir}/lib/hotchocolate.jar") && fs_is_dir("{dir}/repo"); }
+fn np_is_hc_home(dir: String) -> Bool { return np_is_checkout(dir) || np_is_installed(dir); }
+
+// The version of the Gradle plugin in an installed HotChocolate (`plugin=` in its version.txt).
+fn np_plugin_version(dir: String) -> String {
+    match fs_read_lines("{dir}/version.txt") {
+        Some { value: lines } => {
+            var i = 0;
+            while i < lines.length() {
+                if lines.get(i).indexOf("plugin=") == 0 { return lines.get(i).substring(7, lines.get(i).length()).trim(); }
+                i = i + 1;
+            }
+        }
+        None => {}
+    }
+    return "0.1.0";
+}
+
 // Copies the template folder `src` to `dst`: text files with the name and the HotChocolate place filled in, the Gradle wrapper's .jar as it is. The empty string, or what went wrong.
 fn np_copy_tree(src: String, dst: String, name: String, hc_home: String) -> String {
     if !fs_create_dirs(dst) && !fs_is_dir(dst) { return "cannot make the folder {dst}"; }
     let entries = fs_list_dir(src);
+    let installed = !np_is_checkout(hc_home) && np_is_installed(hc_home);
     var i = 0;
     while i < entries.length() {
         let entry = entries.get(i);
-        let from = "{src}/{entry}";
+        // (the settings file for an installed HotChocolate is a file of its own in the template, and is the one written when that is what is there)
+        if entry == "settings.installed.gradle.kts" { i = i + 1; continue; }
+        var from = "{src}/{entry}";
+        if installed && entry == "settings.gradle.kts" { from = "{src}/settings.installed.gradle.kts"; }
         let to = "{dst}/{entry}";
         if fs_is_dir(from) {
             let problem = np_copy_tree(from, to, name, hc_home);
@@ -91,7 +119,9 @@ fn np_copy_tree(src: String, dst: String, name: String, hc_home: String) -> Stri
         } else {
             match fs_read_file(from) {
                 Ok { value: text } => {
-                    let filled = np_replace(np_replace(text, "\{\{NAME\}\}", name), "\{\{HC_HOME\}\}", hc_home);
+                    var compiler = "{hc_home}/build/install/hotchocolate";
+                    if installed { compiler = hc_home; }
+                    let filled = np_replace(np_replace(np_replace(np_replace(text, "\{\{NAME\}\}", name), "\{\{HC_COMPILER\}\}", compiler), "\{\{HC_PLUGIN_VERSION\}\}", np_plugin_version(hc_home)), "\{\{HC_HOME\}\}", hc_home);
                     match fs_write_file(to, filled) {
                         Ok { value: done } => {}
                         Err { error: e } => { return "cannot write {to}: {e}"; }
@@ -109,7 +139,7 @@ fn np_copy_tree(src: String, dst: String, name: String, hc_home: String) -> Stri
 fn project_create(parent: String, name: String, hc_home: String) -> String {
     let bad_name = np_name_problem(name);
     if bad_name != "" { return bad_name; }
-    if hc_home.length() == 0 { return "the HotChocolate folder was not found: set HOTCHOCOLATE_HOME to it (the folder with build/install/hotchocolate in it)"; }
+    if hc_home.length() == 0 { return "the HotChocolate folder was not found: install HotChocolate, or set HOTCHOCOLATE_HOME to a checkout of it (the folder with build/install/hotchocolate in it)"; }
     if !fs_is_dir("assets/template") { return "the template (assets/template next to the editor) is missing"; }
     if !fs_is_dir(parent) { return "the folder {parent} does not exist"; }
     let dst = "{picker_slashes(parent)}/{name}";
