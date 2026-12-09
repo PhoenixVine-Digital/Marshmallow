@@ -1,0 +1,260 @@
+// {{NAME}}: a game made with Marshmallow: a flat, top-down 2D view of the level in assets/level1.json (made in the editor). Esc quits. Put the rules of the game here and in files beside this one; the pictures, models, sounds and numbers it uses go in assets/.
+use engine;
+use scene;
+use model;
+use json;
+use fs;
+use crash;
+use tilemap;
+use nav;
+use camera;
+use inventory;
+use timer;
+use locale;
+use vec;
+
+// What this game says its entities are. The editor reads this (through assets/kinds.json, which the game writes each time it starts, and which the editor's File, Refresh kinds
+// asks for without playing): the kinds are in its Add menu, new ones start with these numbers, and the Inspector shows these fields. Add a kind here when the game gets a new thing.
+// `wall` and `player` are known to the editor already.
+fn declare_kinds() -> Json {
+    let k = kinds_new();
+    let pickup = kind_add(&k, "pickup", "things to collect");
+    kind_box(&pickup, 0.3f, 0.3f, 0.3f, 2);
+    kind_int(&pickup, "value", 1);
+    kind_text(&pickup, "label", "");
+    kind_int(&pickup, "item", 1);                  // which item it puts in the bag
+    kind_float(&pickup, "respawn", 8.0f);          // seconds until it grows back (0 never)
+    // a sign: walk close and its text shows; `text` is a key in assets/text.json
+    let sign = kind_add(&k, "sign", "things to read");
+    kind_box(&sign, 0.4f, 0.4f, 0.4f, 3);
+    kind_text(&sign, "text", "sign.hello");
+    // a ground made of tiles: the picture is a text file, one character a tile (`#` a wall, `1` to `9` those tiles, anything else empty); `width` and `height` only say how
+    // big the map is for the editor's drawing of it (the game reads the real size from the file)
+    let ground = kind_add(&k, "tilemap", "level pieces");
+    kind_invisible(&ground);
+    kind_file(&ground, "map", &vec_of(".txt"), "assets/map1.txt");
+    kind_float(&ground, "tile", 1.0f);
+    kind_int(&ground, "width", 12);
+    kind_int(&ground, "height", 8);
+    kind_map_rect(&ground, "x", "z", "x+width?12*tile?1", "z+height?8*tile?1", "2", "2", "9", "2");
+    kind_footprint(&ground, "x", "z", "x+width?12*tile?1", "z+height?8*tile?1");
+    return k;
+}
+
+// The entities of the level (a wall, a model, ... as the editor wrote them), or none when the file cannot be read.
+fn load_level() -> Vec<SceneEntity> {
+    match scene_load("assets/level1.json") {
+        Ok { value: level } => { return level.entities; }
+        Err { error: problem } => {
+            print("assets/level1.json: {problem}");
+            return Vec<SceneEntity> { data: [], len: 0 };
+        }
+    }
+}
+
+// The colour of a tile number (1 wall, 2 water, 3 grass, 4 sand, 5 path); 0 is left as the empty ground.
+fn tile_colour(tile: Int) -> Vec<Float> {
+    var c = vec_of(0.0f);
+    c.clear();
+    if tile == 1 { c.push(0.5f); c.push(0.42f); c.push(0.7f); return c; }
+    if tile == 2 { c.push(0.45f); c.push(0.62f); c.push(0.9f); return c; }
+    if tile == 3 { c.push(0.62f); c.push(0.82f); c.push(0.55f); return c; }
+    if tile == 4 { c.push(0.93f); c.push(0.86f); c.push(0.62f); return c; }
+    if tile == 5 { c.push(0.82f); c.push(0.75f); c.push(0.68f); return c; }
+    c.push(0.8f); c.push(0.78f); c.push(0.86f);
+    return c;
+}
+
+// Every `tilemap` entity of the level as a `Tilemap` (its map file read; walls and water stop the player).
+fn load_maps(level: &Vec<SceneEntity>) -> Vec<Tilemap> {
+    var maps = Vec<Tilemap> { data: [], len: 0 };
+    var i = 0;
+    while i < level.length() {
+        let ent = level.get(i);
+        if ent.prefab == "tilemap" {
+            let path = scene_str(&ent, "map", "assets/map1.txt");
+            match fs_read_lines(path) {
+                Some { value: rows } => {
+                    var map = tilemap_from_rows(scene_num(&ent, "x", 0.0f), scene_num(&ent, "z", 0.0f), scene_num(&ent, "tile", 1.0f), &rows);
+                    map.set_solid(1, true);
+                    map.set_solid(2, true);
+                    maps.push(map);
+                }
+                None => { print("{path}: cannot be read"); }
+            }
+        }
+        i = i + 1;
+    }
+    return maps;
+}
+
+// The texts the game shows live in assets/text.json (a table of keys to words), so they can be changed or translated without touching this file.
+fn load_text() -> Locale {
+    var text = Locale::new();
+    match fs_read_file("assets/text.json") {
+        Ok { value: raw } => {
+            match json_parse(raw) {
+                Ok { value: table } => { text.load(&table); }
+                Err { error: problem } => { print("assets/text.json: {problem}"); }
+            }
+        }
+        Err { error: problem } => { print("assets/text.json: {problem}"); }
+    }
+    return text;
+}
+
+fn game_main() {
+    kinds_sync(&declare_kinds(), "assets/kinds.json");
+    var eng = Engine::start("{{NAME}}", 1280, 720);
+    let level = load_level();
+    let text = load_text();
+    // the view: a plain top-down map of the level (an entity's x across, its z down). Arrow keys / WASD walk, Esc quits.
+    // The player slides along the solid tiles (walls and water) of every `tilemap` in the level.
+    let maps = load_maps(&level);
+    var px = 0.0f;
+    var pz = 0.0f;
+    var zoom = 48.0f;
+    var e0 = 0;
+    while e0 < level.length() {
+        if level.get(e0).prefab == "player" { px = scene_num(&level.get(e0), "x", 0.0f); pz = scene_num(&level.get(e0), "z", 0.0f); }
+        e0 = e0 + 1;
+    }
+    // the camera (the `camera` module): it eases after the player instead of being stuck to them, stays inside the first map, and shakes a little when something is picked up
+    var follow = Follow::new(px, 0.0f, pz);
+    follow.set_stiffness(6.0f);
+    var shake = Shake::new();
+    shake.set_max_offset(0.25f);
+    // what has been picked up goes in the bag (the `inventory` module); a picked-up thing comes back after its `respawn` seconds (the `timer` module; 0 means never)
+    var bag = Container::new(8, 99);
+    var timers = Timers::new();
+    var gone = Vec<Int> { data: [], len: 0 };       // per entity: 1 while it is picked up
+    var back_timer = Vec<Int> { data: [], len: 0 }; // per entity: the timer that brings it back
+    var n0 = 0;
+    while n0 < level.length() {
+        gone.push(0);
+        back_timer.push(-1);
+        n0 = n0 + 1;
+    }
+    while eng.begin_frame() {
+        if eng.key_down(256) { eng.quit(); }
+        let speed = 6.0f * eng.dt;
+        var step_x = 0.0f;
+        var step_z = 0.0f;
+        if eng.key_down(263) || eng.key_down(65) { step_x = step_x - speed; }
+        if eng.key_down(262) || eng.key_down(68) { step_x = step_x + speed; }
+        if eng.key_down(265) || eng.key_down(87) { step_z = step_z - speed; }
+        if eng.key_down(264) || eng.key_down(83) { step_z = step_z + speed; }
+        var m = 0;
+        while m < maps.length() {
+            let moved = maps.get(m).slide(px, pz, 0.4f, 0.4f, step_x, step_z);
+            px = moved.x;
+            pz = moved.z;
+            step_x = 0.0f;
+            step_z = 0.0f;
+            m = m + 1;
+        }
+        if maps.length() == 0 { px = px + step_x; pz = pz + step_z; }
+        // pickups: touch one to put it in the bag
+        timers.step(eng.dt);
+        var q = 0;
+        while q < level.length() {
+            let it = level.get(q);
+            if it.prefab == "pickup" {
+                if gone.get(q) == 1 {
+                    if back_timer.get(q) >= 0 && timers.fired(back_timer.get(q)) { gone.set(q, 0); }
+                } else {
+                    let dx = scene_num(&it, "x", 0.0f) - px;
+                    let dz = scene_num(&it, "z", 0.0f) - pz;
+                    if dx * dx + dz * dz < 0.5f {
+                        bag.add(scene_int(&it, "item", 1), scene_int(&it, "value", 1));
+                        shake.kick(0.35f);
+                        gone.set(q, 1);
+                        let again = scene_num(&it, "respawn", 8.0f);
+                        if again > 0.0f { back_timer.set(q, timers.after(again)); } else { back_timer.set(q, -1); }
+                    }
+                }
+            }
+            q = q + 1;
+        }
+        shake.step(eng.dt);
+        follow.step(px, 0.0f, pz, eng.dt);
+        var cam_x = follow.x;
+        var cam_y = follow.z;
+        if maps.length() > 0 {
+            let first = maps.get(0);
+            cam_x = camera_clamp_axis(cam_x, (eng.width as Float) / zoom, first.origin_x, first.origin_x + (first.cols as Float) * first.tile);
+            cam_y = camera_clamp_axis(cam_y, (eng.height as Float) / zoom, first.origin_z, first.origin_z + (first.rows as Float) * first.tile);
+        }
+        eng.begin_2d_camera(cam_x + shake.x(), cam_y + shake.y(), zoom);
+        // the ground first: every tile of every map
+        var g = 0;
+        while g < maps.length() {
+            let map = maps.get(g);
+            var row = 0;
+            while row < map.rows {
+                var col = 0;
+                while col < map.cols {
+                    let tile = map.get(col, row);
+                    if tile != 0 {
+                        let c = tile_colour(tile);
+                        eng.batch.rect(map.origin_x + (col as Float) * map.tile, map.origin_z + (row as Float) * map.tile, map.tile, map.tile, c.get(0), c.get(1), c.get(2), 1.0f);
+                    }
+                    col = col + 1;
+                }
+                row = row + 1;
+            }
+            g = g + 1;
+        }
+        var near_sign = "";
+        var e = 0;
+        while e < level.length() {
+            let ent = level.get(e);
+            let x = scene_num(&ent, "x", 0.0f);
+            let z = scene_num(&ent, "z", 0.0f);
+            if ent.prefab == "wall" {
+                let hx = scene_num(&ent, "half_x", 0.5f);
+                let hz = scene_num(&ent, "half_z", 0.5f);
+                eng.batch.rect(x - hx, z - hz, hx * 2.0f, hz * 2.0f, 0.5f, 0.42f, 0.7f, 1.0f);
+            }
+            if ent.prefab == "pickup" && gone.get(e) == 0 {
+                eng.batch.rect(x - 0.3f, z - 0.3f, 0.6f, 0.6f, 0.96f, 0.75f, 0.23f, 1.0f);
+            }
+            if ent.prefab == "sign" {
+                eng.batch.rect(x - 0.4f, z - 0.4f, 0.8f, 0.8f, 0.62f, 0.45f, 0.3f, 1.0f);
+                if (x - px) * (x - px) + (z - pz) * (z - pz) < 2.25f { near_sign = scene_str(&ent, "text", ""); }
+            }
+            e = e + 1;
+        }
+        eng.batch.rect(px - 0.4f, pz - 0.4f, 0.8f, 0.8f, 0.2f, 0.7f, 0.5f, 1.0f);
+        eng.end_2d();
+        let have = bag.count_of(1);
+        eng.text("{{NAME}}   arrows walk, Esc quits", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("collected: {have}", 20.0f, 44.0f, 0.15f, 0.11f, 0.2f);
+        if near_sign != "" { eng.text(text.format1(near_sign, "seconds", "8"), 20.0f, 680.0f, 0.15f, 0.11f, 0.2f); }
+        eng.end_frame();
+    }
+    eng.stop();
+}
+
+// What the player runs: the game, and if it stops with an error a `crash.log` beside it says why. (Started by the Windows program made with `packageExe`, it starts the game
+// again in its own folder first.)
+fn main() {
+    // (started by the editor only to learn the kinds: write them and end, before a window opens)
+    if kinds_describe_requested() {
+        kinds_sync(&declare_kinds(), "assets/kinds.json");
+        return;
+    }
+    if relaunch_requested() {
+        let code = relaunch_in_app_dir("hc", "-XX:-DontCompileHugeMethods");
+        if code != 0 { crash_dialog("{{NAME}}", "{{NAME}} stopped with an error. There is a file called crash.log in its folder."); }
+        crash_exit(code);
+    }
+    let info = build_info();
+    try {
+        game_main();
+    } catch (e: CrashError) {
+        crash_report("{{NAME}}", &info, e, "crash.log");
+        crash_exit(1);
+    }
+    crash_exit(0);
+}

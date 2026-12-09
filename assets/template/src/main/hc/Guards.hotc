@@ -1,0 +1,95 @@
+// The guards of the level (the `patroller` kind): what each one decides to do, as a behaviour tree, and how it walks. Nothing here opens a window, so it can be tried on its own.
+//
+// A guard's tree, read every frame from the top:
+//
+//     1. close to the player, and not just after a catch: ATTACK (the player is caught)
+//     2. the player in sight (near enough, with nothing in the way): CHASE (walk the shortest way to the player)
+//     3. otherwise: PATROL (walk between the two ends)
+//
+// The facts it is told are "sees the player" and "is next to the player"; the actions it asks for are chase, attack and patrol. Change the tree in `guard_new`, the speeds and
+// distances in `guard_update`.
+use nav;
+use behavior;
+use vec;
+
+extern class __GuardMath = "java.lang.Math" {
+    static fn sqrt(x: Double) -> Double;
+}
+
+// The numbers the tree uses: two facts, three actions.
+fn fact_sees() -> Int { return 0; }
+fn fact_near() -> Int { return 1; }
+fn act_patrol() -> Int { return 0; }
+fn act_chase() -> Int { return 1; }
+fn act_attack() -> Int { return 2; }
+
+pub struct Guard {
+    entity: Int,          // which entity of the level this is
+    x: Float,
+    z: Float,
+    speed: Float,
+    sight: Float,         // how far it can see the player
+    to_b: Bool,           // patrolling toward the far end?
+    tree: Behavior,
+    field_a: Vec<Int>,    // the way to the start, from every cell
+    field_b: Vec<Int>,    // the way to the far end
+}
+
+// A guard standing at (x, z), patrolling to (x2, z2) and back (walking round walls on `nav`).
+pub fn guard_new(entity: Int, x: Float, z: Float, x2: Float, z2: Float, speed: Float, sight: Float, nav: &NavGrid) -> Guard {
+    var tree = Behavior::new();
+    // attack the player when next to them, then not again for a moment (so one catch is one catch)
+    let attack = tree.cooldown(1.5f, tree.sequence2(tree.condition(fact_near()), tree.action(act_attack())));
+    let chase = tree.sequence2(tree.condition(fact_sees()), tree.action(act_chase()));
+    let patrol = tree.action(act_patrol());
+    tree.set_root(tree.selector3(attack, chase, patrol));
+    return Guard {
+        entity: entity, x: x, z: z, speed: speed, sight: sight, to_b: true, tree: tree,
+        field_a: nav.flow_field(nav.col_of(x), nav.row_of(z)),
+        field_b: nav.flow_field(nav.col_of(x2), nav.row_of(z2)),
+    };
+}
+
+// One step toward the middle of cell `next` at `speed` (nothing when `next` is -1: there is nowhere to go).
+fn guard_walk(g: &mut Guard, nav: &NavGrid, next: Int, speed: Float, dt: Float) {
+    if next < 0 { return; }
+    let dx = nav.center_x(next) - g.x;
+    let dz = nav.center_z(next) - g.z;
+    let dist = __GuardMath::sqrt((dx * dx + dz * dz) as Double) as Float;
+    let step = speed * dt;
+    if dist <= step {
+        g.x = nav.center_x(next);
+        g.z = nav.center_z(next);
+    } else {
+        g.x = g.x + dx / dist * step;
+        g.z = g.z + dz / dist * step;
+    }
+}
+
+// Moves the guard on by `dt` seconds. `to_player` is the flow field to the player's cell (from `nav.flow_field`), (px, pz) where the player is. True when the guard has
+// just caught the player.
+pub fn guard_update(g: &mut Guard, nav: &NavGrid, to_player: &Vec<Int>, px: Float, pz: Float, dt: Float) -> Bool {
+    let dx = px - g.x;
+    let dz = pz - g.z;
+    let dist = __GuardMath::sqrt((dx * dx + dz * dz) as Double) as Float;
+    let c = nav.col_of(g.x);
+    let r = nav.row_of(g.z);
+    g.tree.set_fact(fact_sees(), dist < g.sight && nav.line_of_sight(c, r, nav.col_of(px), nav.row_of(pz)));
+    g.tree.set_fact(fact_near(), dist < 0.9f);
+    g.tree.tick(dt);
+    let doing = g.tree.active_action();
+    if doing == act_attack() {
+        g.tree.finish_action(act_attack(), true);
+        return true;
+    }
+    if doing == act_chase() {
+        guard_walk(g, nav, nav.flow_next(to_player, c, r), g.speed * 1.4f, dt);
+        return false;
+    }
+    if doing == act_patrol() {
+        var next = -1;
+        if g.to_b { next = nav.flow_next(&g.field_b, c, r); } else { next = nav.flow_next(&g.field_a, c, r); }
+        if next < 0 { g.to_b = !g.to_b; } else { guard_walk(g, nav, next, g.speed, dt); }
+    }
+    return false;
+}

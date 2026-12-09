@@ -56,4 +56,6 @@ application {
 // `./gradlew packageExe` makes build/package/exe/Marshmallow/Marshmallow.exe (Windows, with its own Java); see ../HotChocolate/gradle/package.gradle.kts.
 extra["gameTitle"] = "Marshmallow"
 extra["gameVersion"] = (findProperty("gameVersion") as String?) ?: "0.1.0"
+// The installed editor carries HotChocolate (compiler, standard library, Gradle plugin) in its `hc` folder, so a project it makes builds with nothing else installed.
+extra["bundleHotChocolate"] = true
 apply(from = "../HotChocolate/gradle/package.gradle.kts")

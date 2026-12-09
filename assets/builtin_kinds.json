@@ -368,7 +368,138 @@
       "name": "emitter",
       "category": "behaviour",
       "add": false,
-      "fields": [],
+      "fields": [
+        {
+          "name": "y",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "rate",
+          "type": "float",
+          "default": 30.0
+        },
+        {
+          "name": "burst",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "burst_every",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "dir_x",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "dir_y",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "dir_z",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "spread",
+          "type": "float",
+          "default": 0.4
+        },
+        {
+          "name": "speed_min",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "speed_max",
+          "type": "float",
+          "default": 2.5
+        },
+        {
+          "name": "life_min",
+          "type": "float",
+          "default": 0.8
+        },
+        {
+          "name": "life_max",
+          "type": "float",
+          "default": 1.6
+        },
+        {
+          "name": "size0",
+          "type": "float",
+          "default": 0.25
+        },
+        {
+          "name": "size1",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "r0",
+          "type": "float",
+          "default": 0.96
+        },
+        {
+          "name": "g0",
+          "type": "float",
+          "default": 0.75
+        },
+        {
+          "name": "b0",
+          "type": "float",
+          "default": 0.23
+        },
+        {
+          "name": "a0",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "r1",
+          "type": "float",
+          "default": 0.49
+        },
+        {
+          "name": "g1",
+          "type": "float",
+          "default": 0.34
+        },
+        {
+          "name": "b1",
+          "type": "float",
+          "default": 0.75
+        },
+        {
+          "name": "a1",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "gravity",
+          "type": "float",
+          "default": -1.5
+        },
+        {
+          "name": "drag",
+          "type": "float",
+          "default": 0.3
+        },
+        {
+          "name": "radius",
+          "type": "float",
+          "default": 0.1
+        },
+        {
+          "name": "additive",
+          "type": "float",
+          "default": 0.0
+        }
+      ],
       "parts": [
         {
           "cx": "x",
@@ -404,8 +535,7 @@
             "line": 2
           }
         ]
-      },
-      "create": "code"
+      }
     },
     {
       "name": "trigger",
@@ -624,6 +754,63 @@
           "colour": 2
         }
       ]
+    },
+    {
+      "name": "model",
+      "category": "things",
+      "add": false,
+      "model": "model",
+      "fields": [
+        {
+          "name": "model",
+          "type": "file",
+          "default": "",
+          "endings": [
+            ".glb",
+            ".gltf",
+            ".obj",
+            ".bbmodel"
+          ]
+        },
+        {
+          "name": "y",
+          "type": "float",
+          "default": 0.0
+        },
+        {
+          "name": "height",
+          "type": "float",
+          "default": 1.5
+        },
+        {
+          "name": "yaw",
+          "type": "float",
+          "default": 0.0
+        }
+      ]
+    },
+    {
+      "name": "terrain",
+      "category": "world",
+      "default_name": "endless islands",
+      "add": false,
+      "place": false,
+      "draw": "none",
+      "fields": [
+        {
+          "name": "seed",
+          "type": "int",
+          "default": 1234
+        },
+        {
+          "name": "radius",
+          "type": "int",
+          "default": 4
+        }
+      ],
+      "map": {
+        "draw": []
+      }
     }
   ]
 }

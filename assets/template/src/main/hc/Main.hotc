@@ -6,6 +6,9 @@ use model;
 use json;
 use fs;
 use crash;
+use nav;
+use camera;
+use vec;
 
 // What this game says its entities are. The editor reads this (through assets/kinds.json, which the game writes each time it starts, and which the editor's File, Refresh kinds
 // asks for without playing): the kinds are in its Add menu, new ones start with these numbers, and the Inspector shows these fields. Add a kind here when the game gets a new thing.
@@ -16,6 +19,14 @@ fn declare_kinds() -> Json {
     kind_box(&pickup, 0.3f, 0.3f, 0.3f, 2);
     kind_int(&pickup, "value", 1);
     kind_text(&pickup, "label", "");
+    // a guard: it walks between where it stands and (x2, z2), round any wall in the way; if it sees the player (within `sight`, nothing in between) it chases and catches
+    // them. What it decides is a behaviour tree (see Guards.hotc), the way round walls is found with the `nav` module.
+    let patroller = kind_add(&k, "patroller", "things that move");
+    kind_box(&patroller, 0.35f, 0.35f, 0.35f, 4);
+    kind_float_expr(&patroller, "x2", "x+4");
+    kind_float_expr(&patroller, "z2", "z");
+    kind_float(&patroller, "speed", 2.0f);
+    kind_float(&patroller, "sight", 5.0f);
     return k;
 }
 
@@ -30,6 +41,12 @@ fn load_level() -> Vec<SceneEntity> {
     }
 }
 
+// Can the player (a box 0.5 wide) stand here: none of its corners on a cell a wall blocks?
+fn can_stand(nav: &NavGrid, x: Float, z: Float) -> Bool {
+    return !nav.is_blocked(nav.col_of(x - 0.25f), nav.row_of(z - 0.25f)) && !nav.is_blocked(nav.col_of(x + 0.25f), nav.row_of(z - 0.25f))
+        && !nav.is_blocked(nav.col_of(x - 0.25f), nav.row_of(z + 0.25f)) && !nav.is_blocked(nav.col_of(x + 0.25f), nav.row_of(z + 0.25f));
+}
+
 fn game_main() {
     kinds_sync(&declare_kinds(), "assets/kinds.json");
     var eng = Engine::start("{{NAME}}", 1280, 720);
@@ -41,11 +58,104 @@ fn game_main() {
         if level.get(i).prefab == "model" { models.push(model_load(scene_str(&level.get(i), "model", ""))); } else { models.push(model_empty()); }
         i = i + 1;
     }
-    var turn = 0.7f;
+    // the walkers' map: every wall that stands in their way blocks the cells it covers (the floor, which only lies under them, does not)
+    var nav = NavGrid::new(-16.0f, -16.0f, 0.5f, 64, 64);
+    var w = 0;
+    while w < level.length() {
+        let wall = level.get(w);
+        if wall.prefab == "wall" {
+            let wy = scene_num(&wall, "y", 0.0f);
+            let wh = scene_num(&wall, "half_y", 0.5f);
+            if wy + wh > 0.2f && wy - wh < 0.8f {
+                let wx = scene_num(&wall, "x", 0.0f);
+                let wz = scene_num(&wall, "z", 0.0f);
+                let whx = scene_num(&wall, "half_x", 0.5f);
+                let whz = scene_num(&wall, "half_z", 0.5f);
+                nav.block_rect(wx - whx + 0.01f, wz - whz + 0.01f, wx + whx - 0.01f, wz + whz - 0.01f);
+            }
+        }
+        w = w + 1;
+    }
+    // the player: where the level puts it, walking with the arrow keys / WASD (walls stop it); a guard that catches it sends it back to the start
+    var player_x = 0.0f;
+    var player_z = 0.0f;
+    var pl = 0;
+    while pl < level.length() {
+        if level.get(pl).prefab == "player" {
+            player_x = scene_num(&level.get(pl), "x", 0.0f);
+            player_z = scene_num(&level.get(pl), "z", 0.0f);
+        }
+        pl = pl + 1;
+    }
+    let start_x = player_x;
+    let start_z = player_z;
+    // the guards (Guards.hotc): each has its own behaviour tree
+    var guards = Vec<Guard> { data: [], len: 0 };
+    var gi = 0;
+    while gi < level.length() {
+        let ge = level.get(gi);
+        if ge.prefab == "patroller" {
+            let gx = scene_num(&ge, "x", 0.0f);
+            let gz = scene_num(&ge, "z", 0.0f);
+            guards.push(guard_new(gi, gx, gz, scene_num(&ge, "x2", gx + 4.0f), scene_num(&ge, "z2", gz), scene_num(&ge, "speed", 2.0f), scene_num(&ge, "sight", 5.0f), &nav));
+        }
+        gi = gi + 1;
+    }
+    // the way to the player from every cell, worked out again when the player steps into another cell
+    var field_col = nav.col_of(player_x);
+    var field_row = nav.row_of(player_z);
+    var to_player = nav.flow_field(field_col, field_row);
+    var caught_for = 0.0f;
+    // the camera (the `camera` module): it circles a point that eases after the player, hold the right mouse button and drag to turn it, the wheel zooms, and being caught shakes it
+    var follow = Follow::new(player_x, 0.5f, player_z);
+    follow.set_stiffness(5.0f);
+    var orbit = Orbit::new(12.0f);
+    orbit.yaw = 0.7f;
+    orbit.set_distance_range(5.0f, 30.0f);
+    var shake = Shake::new();
+    var last_mx = 0.0f;
+    var last_my = 0.0f;
     while eng.begin_frame() {
         if eng.key_down(256) { eng.quit(); }
-        turn = turn + eng.dt * 0.15f;
-        let cam = Camera3::orbit(0.0f, 1.0f, 0.0f, turn, 0.5f, 12.0f);
+        if eng.input.mouse_button_down(&eng.window, 1) { orbit.drag(eng.mouse_x - last_mx, eng.mouse_y - last_my); }
+        last_mx = eng.mouse_x;
+        last_my = eng.mouse_y;
+        orbit.zoom(eng.scroll);
+        // the player walks (a step on each axis that is not into a wall)
+        let walk = 4.0f * eng.dt;
+        var try_x = player_x;
+        var try_z = player_z;
+        if eng.key_down(263) || eng.key_down(65) { try_x = try_x - walk; }
+        if eng.key_down(262) || eng.key_down(68) { try_x = try_x + walk; }
+        if eng.key_down(265) || eng.key_down(87) { try_z = try_z - walk; }
+        if eng.key_down(264) || eng.key_down(83) { try_z = try_z + walk; }
+        if can_stand(&nav, try_x, player_z) { player_x = try_x; }
+        if can_stand(&nav, player_x, try_z) { player_z = try_z; }
+        if nav.col_of(player_x) != field_col || nav.row_of(player_z) != field_row {
+            field_col = nav.col_of(player_x);
+            field_row = nav.row_of(player_z);
+            to_player = nav.flow_field(field_col, field_row);
+        }
+        // the guards decide and walk
+        var g = 0;
+        while g < guards.length() {
+            var guard = guards.get(g);
+            if guard_update(&mut guard, &nav, &to_player, player_x, player_z, eng.dt) {
+                caught_for = 1.5f;
+                shake.kick(0.8f);
+                follow.snap(start_x, 0.5f, start_z);
+                player_x = start_x;
+                player_z = start_z;
+            }
+            g = g + 1;
+        }
+        if caught_for > 0.0f { caught_for = caught_for - eng.dt; }
+        shake.step(eng.dt);
+        follow.step(player_x, 0.5f, player_z, eng.dt);
+        let tx = follow.x + shake.x();
+        let ty = follow.y + shake.y();
+        let tz = follow.z + shake.z();
+        let cam = Camera3::look(orbit.eye_x(tx), orbit.eye_y(ty), orbit.eye_z(tz), tx, ty, tz);
         eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
         var e = 0;
         while e < level.length() {
@@ -63,8 +173,17 @@ fn game_main() {
             }
             e = e + 1;
         }
+        // the guards and the player (they move, so they are drawn from where they are now)
+        var d = 0;
+        while d < guards.length() {
+            let gd = guards.get(d);
+            eng.draw_box(gd.x, scene_num(&level.get(gd.entity), "y", 0.0f) + 0.35f, gd.z, 0.35f, 0.35f, 0.35f, 0.86f, 0.3f, 0.3f);
+            d = d + 1;
+        }
+        eng.draw_box(player_x, 0.4f, player_z, 0.3f, 0.4f, 0.3f, 0.2f, 0.7f, 0.5f);
         eng.end_3d();
-        eng.text("{{NAME}}   Esc quits", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{{NAME}}   arrows / WASD walk, right-drag turns the view, Esc quits", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        if caught_for > 0.0f { eng.text("caught!", 20.0f, 44.0f, 0.86f, 0.3f, 0.3f); }
         eng.end_frame();
     }
     eng.stop();

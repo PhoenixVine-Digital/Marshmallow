@@ -4,6 +4,8 @@
     { "prefab": "wall", "name": "floor", "x": 0.0, "y": -0.5, "z": 0.0, "half_x": 8.0, "half_y": 0.5, "half_z": 8.0 },
     { "prefab": "wall", "name": "block", "x": 2.0, "y": 0.5, "z": 1.0, "half_x": 0.5, "half_y": 0.5, "half_z": 0.5 },
     { "prefab": "player", "name": "player", "x": 0.0, "z": 0.0 },
+    { "prefab": "wall", "name": "divider", "x": 0.0, "y": 0.5, "z": -3.0, "half_x": 0.3, "half_y": 0.5, "half_z": 2.0 },
+    { "prefab": "patroller", "name": "guard", "x": -4.0, "y": 0.0, "z": -3.0, "x2": 4.0, "z2": -3.0, "speed": 2.0 },
     { "prefab": "pickup", "name": "first pickup", "x": -2.0, "y": 0.0, "z": 1.5, "value": 5, "label": "a start" }
   ]
 }

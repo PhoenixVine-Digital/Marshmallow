@@ -1,0 +1,26 @@
+{
+  "kinds": [
+    {
+      "name": "pickup",
+      "category": "things to collect",
+      "fields": [
+        {
+          "name": "value",
+          "type": "int",
+          "default": 1
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "box": {
+        "hx": 0.3,
+        "hy": 0.3,
+        "hz": 0.3,
+        "colour": 2
+      }
+    }
+  ]
+}

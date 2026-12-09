@@ -151,7 +151,7 @@ pub fn run_music_demo() {
         if song_on {
             var p = 0;
             while p < players.length() {
-                let player = players.get(p);
+                var player = players.get(p);
                 let scheduled = player.schedule(&mut eng.mixer, &mut bank, 0.3f);
                 p = p + 1;
             }

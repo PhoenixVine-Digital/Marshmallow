@@ -671,7 +671,7 @@ fn tests_audio_ahead() {
 
 // What the thread of `tests_mixer_threads` does: mixes 400 short blocks of the mixer it finds in `AUDIO_PUMPED`.
 fn mixer_thread_body() {
-    let m = AUDIO_PUMPED.get() as Mixer;
+    var m = AUDIO_PUMPED.get() as Mixer;
     var b = 0;
     while b < 3000 {
         m.mix_block(16);

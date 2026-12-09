@@ -1,0 +1,47 @@
+{
+  "name": "level 1",
+  "entities": [
+    {
+      "prefab": "tilemap",
+      "name": "ground",
+      "x": -6.0,
+      "z": -4.0,
+      "map": "assets/map1.txt",
+      "tile": 1.0,
+      "width": 12,
+      "height": 8
+    },
+    {
+      "prefab": "wall",
+      "name": "block",
+      "x": 2.0,
+      "y": 0.5,
+      "z": 1.0,
+      "half_x": 0.5,
+      "half_y": 0.5,
+      "half_z": 0.5
+    },
+    {
+      "prefab": "player",
+      "name": "player",
+      "x": 0.0,
+      "z": 0.0
+    },
+    {
+      "prefab": "pickup",
+      "name": "first pickup",
+      "x": -2.0,
+      "y": 0.0,
+      "z": 1.5,
+      "value": 5,
+      "label": "a start"
+    },
+    {
+      "prefab": "sign",
+      "name": "welcome sign",
+      "x": -4.0,
+      "z": -2.0,
+      "text": "sign.hello"
+    }
+  ]
+}

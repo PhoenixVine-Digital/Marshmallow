@@ -31,6 +31,9 @@ struct PkKind {
     custom_create: Bool,
     // not drawn in 3D at all ("draw": "none")
     invisible: Bool,
+    // `"model": "<field>"`: a thing of this kind stands for the model file named in that field of its own: it is drawn from the file (on its `y`, `height` tall, turned by `yaw`, tinted by
+    // `r`, `g`, `b`, playing its `anim`), picked by the box round it and can play one of the model's animations from the Inspector. The empty string for a kind that is not a model.
+    model_field: String,
     // the shape as parts, each seven expressions: centre x, y, z, half sizes x, y, z and the colour (empty for none)
     parts: Vec<Vec<PkExpr>>,
     // a marker is not drawn while a scene is played (a trigger's frame, a light's bulb)
@@ -206,6 +209,7 @@ fn pk_parse_file_inner(path: String, keep_text: Bool) -> String {
                                     custom_draw: json_as_string(&json_get_or_null(&k, "draw"), "") == "code",
                                     custom_create: json_as_string(&json_get_or_null(&k, "create"), "") == "code",
                                     invisible: json_as_string(&json_get_or_null(&k, "draw"), "") == "none",
+                                    model_field: json_as_string(&json_get_or_null(&k, "model"), ""),
                                     parts: parts,
                                     has_map: json_has(&k, "map"),
                                     has_footprint: footprint.length() == 4,
@@ -270,6 +274,13 @@ fn pk_reload_if_changed(root: String) -> Bool {
 }
 
 // The place in `PKINDS` of the kind named `name`, or -1.
+// The field that names the model file of things of kind `prefab` (see `PkKind.model_field`), or the empty string when they are not models.
+fn pk_model_field(prefab: String) -> String {
+    let at = pk_find(prefab);
+    if at < 0 { return ""; }
+    return PKINDS.get(at).model_field;
+}
+
 fn pk_find(name: String) -> Int {
     // (from the end: a kind of the project with the name of one of the editor's own wins)
     var i = PKINDS.length() - 1;

@@ -428,8 +428,9 @@ fn whisk_model_index(path: String) -> Int {
 
 // Draws a `model` entity (the model stood on its `y`, `height` tall, turned by `yaw` degrees, tinted by r, g, b); false when it has no model to draw (then its box shows).
 fn draw_model_entity(lit: &Shader, vp: &Mat4, e: &SceneEntity, seconds: Float) -> Bool {
-    if e.prefab != "model" { return false; }
-    let mi = whisk_model_index(scene_str(e, "model", ""));
+    let mf = pk_model_field(e.prefab);
+    if mf == "" { return false; }
+    let mi = whisk_model_index(scene_str(e, mf, ""));
     if mi < 0 { return false; }
     let m = MODEL_LIST.get(mi);
     let pl = m.placement(scene_num(e, "x", 0.0f), scene_num(e, "y", 0.0f), scene_num(e, "z", 0.0f), scene_num(e, "height", 1.5f), scene_num(e, "yaw", 0.0f) * 0.017453292f);
@@ -484,12 +485,13 @@ fn entity_boxes_code(e: &SceneEntity) -> Vec<Float> {
     if e.prefab == "animator" { return out; }
     // a kind the game declared: the box it described
     let declared = pk_find(e.prefab);
-    if declared >= 0 && !PKINDS.get(declared).custom_draw && PKINDS.get(declared).parts.length() == 0 { return pk_boxes(e, declared); }
-    if e.prefab == "model" {
+    let model_kind_field = pk_model_field(e.prefab);
+    if declared >= 0 && model_kind_field == "" && !PKINDS.get(declared).custom_draw && PKINDS.get(declared).parts.length() == 0 { return pk_boxes(e, declared); }
+    if model_kind_field != "" {
         // a model is picked by the box round it (a circle's worth of room for any turn); the model itself is drawn by `draw_model_entity`
         let mh = scene_num(e, "height", 1.5f);
         var mr = 0.5f;
-        let mi = whisk_model_index(scene_str(e, "model", ""));
+        let mi = whisk_model_index(scene_str(e, model_kind_field, ""));
         if mi >= 0 {
             let mm = MODEL_LIST.get(mi);
             mr = max_f(mm.size_x, mm.size_z) * mm.scale_for(mh) * 0.5f;
@@ -658,8 +660,8 @@ fn render_3d(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, v: &View, e
     var g = -40;
     if world_on { g = 100; }
     while g <= 40 {
-        var tint = grid;
-        if g == 0 { tint = axis; }
+        var tint = Vec3 { x: grid.x, y: grid.y, z: grid.z };
+        if g == 0 { tint = Vec3 { x: axis.x, y: axis.y, z: axis.z }; }
         draw_box(lit, cube, &vp, g as Float, -0.52f, 0.0f, 0.03f, 0.01f, 40.0f, &tint);
         draw_box(lit, cube, &vp, 0.0f, -0.52f, g as Float, 40.0f, 0.01f, 0.03f, &tint);
         g = g + 2;
@@ -1068,7 +1070,7 @@ fn gizmo_handles_sel(entities: &Vec<SceneEntity>, sel: &Vec<Int>, selected: Int,
     }
     if tool == 2 {
         // the turn: a ring round the entity with a knob at the way it faces (handle 6 is the knob, 7 the middle of the ring)
-        if sel.length() == 1 && selected >= 0 && selected < entities.length() && entities.get(selected).prefab == "model" {
+        if sel.length() == 1 && selected >= 0 && selected < entities.length() && pk_model_field(entities.get(selected).prefab) != "" {
             let re = entities.get(selected);
             let rb = entity_bounds(&re);
             let yaw = scene_num(&re, "yaw", 0.0f) * 0.017453292f;
@@ -1337,37 +1339,8 @@ fn new_entity(prefab: String, x: Float, z: Float) -> SceneEntity {
 fn new_entity_code(prefab: String, x: Float, z: Float) -> SceneEntity {
     var data = json_object();
     json_set(&data, "prefab", json_str(prefab));
-    if prefab == "emitter" {
-        json_set(&data, "name", json_str("emitter"));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "y", json_num(1.0));
-        json_set(&data, "z", json_num(z as Double));
-        let setting_names = emitter_keys();
-        var setting = 0;
-        while setting < setting_names.length() {
-            json_set(&data, setting_names.get(setting), json_num(emitter_default(setting_names.get(setting)) as Double));
-            setting = setting + 1;
-        }
-        return SceneEntity { prefab: "emitter", name: "emitter", data: data };
-    }
-    if prefab == "model" {
-        json_set(&data, "name", json_str("model"));
-        json_set(&data, "model", json_str(""));
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "y", json_num(0.0));
-        json_set(&data, "z", json_num(z as Double));
-        json_set(&data, "height", json_num(1.5));
-        json_set(&data, "yaw", json_num(0.0));
-        return SceneEntity { prefab: "model", name: "model", data: data };
-    }
-    if prefab == "terrain" {
-        json_set(&data, "name", json_str("endless islands"));
-        json_set(&data, "seed", json_num(1234.0));
-        json_set(&data, "radius", json_num(4.0));
-    } else {
-        json_set(&data, "x", json_num(x as Double));
-        json_set(&data, "z", json_num(z as Double));
-    }
+    json_set(&data, "x", json_num(x as Double));
+    json_set(&data, "z", json_num(z as Double));
     let name = json_as_string(&json_get_or_null(&data, "name"), "");
     return SceneEntity { prefab: prefab, name: name, data: data };
 }
@@ -1927,12 +1900,19 @@ fn track_remove(keys: &mut TrackKeys, at: Int) {
     keys.es.remove(at);
 }
 
-fn next_ease(name: String) -> String {
-    if name == "linear" { return "in"; }
-    if name == "in" { return "out"; }
-    if name == "out" { return "smooth"; }
-    if name == "smooth" { return "step"; }
-    return "linear";
+// The curves a key can ease by: the five the scene module always had, then every curve of the `ease` module by its name ("out_back", "in_out_cubic", ...).
+fn ease_choices() -> Vec<String> {
+    var names = vec_of("linear");
+    names.push("in"); names.push("out"); names.push("smooth"); names.push("step");
+    let families = ["quad", "cubic", "quart", "sine", "expo", "circ", "back", "elastic", "bounce"];
+    var f = 0;
+    while f < 9 {
+        names.push("in_" + families[f]);
+        names.push("out_" + families[f]);
+        names.push("in_out_" + families[f]);
+        f = f + 1;
+    }
+    return names;
 }
 
 // Makes a track for `prop` of the animator's target, holding what the target has now at the start and at the end. Returns what went wrong ("" when it worked).
@@ -2066,11 +2046,19 @@ fn whisk_main() {
     var root = project_folder();
     var levels = read_levels(root);
     PREFAB_ROOT = root;
-    // (`WHISK_NEWPROJECT=<folder>|<name>` makes a project there and says what happened, then ends: a test hook)
+    // (`WHISK_NEWPROJECT=<folder>|<name>[|<template>]` makes a project there and says what happened, then ends: a test hook)
     let new_project_test = EnvW::getenv("WHISK_NEWPROJECT");
     if new_project_test != null {
+        // `<folder>|<name>` or `<folder>|<name>|<template 0, 1 or 2>` (3D scene, 2D scene, empty)
         let bar = new_project_test.indexOf("|");
-        let problem = project_create(new_project_test.substring(0, bar), new_project_test.substring(bar + 1, new_project_test.length()), np_hc_home());
+        var np_name = new_project_test.substring(bar + 1, new_project_test.length());
+        var np_template = 0;
+        let bar2 = np_name.indexOf("|");
+        if bar2 >= 0 {
+            np_template = JIntegerW::parseInt(np_name.substring(bar2 + 1, np_name.length()));
+            np_name = np_name.substring(0, bar2);
+        }
+        let problem = project_create(new_project_test.substring(0, bar), np_name, np_hc_home(), np_template);
         if problem == "" { print("new project: made"); } else { print("new project: {problem}"); }
         return;
     }
@@ -3172,8 +3160,11 @@ fn whisk_main() {
                             track_write(&track, &keys);
                             dirty = true; edited_now = true;
                         }
-                        if ui.button("ease: {key_e}") {
-                            keys.es.set(anim_key, next_ease(key_e));
+                        let ease_names = ease_choices();
+                        let ease_now = ease_names.index_of(key_e);
+                        let ease_pick = ui.dropdown("ease", &ease_names, max_int(ease_now, 0));
+                        if ease_pick != max_int(ease_now, 0) {
+                            keys.es.set(anim_key, ease_names.get(ease_pick));
                             track_write(&track, &keys);
                             dirty = true; edited_now = true;
                         }
@@ -3332,7 +3323,7 @@ fn whisk_main() {
                 }
             }
             // a colour (r, g, b) can be set from a few ready-made ones; the three numbers below stay for anything between
-            if (scene_has(&sel1, "r") && scene_has(&sel1, "g") && scene_has(&sel1, "b")) || sel1.prefab == "model" {
+            if (scene_has(&sel1, "r") && scene_has(&sel1, "g") && scene_has(&sel1, "b")) || pk_model_field(sel1.prefab) != "" {
                 let swatch_names = colour_names();
                 var swatch = 0;
                 while swatch < swatch_names.length() {
@@ -3348,9 +3339,9 @@ fn whisk_main() {
                 }
                 ui.label_colored("colour {ui_num(scene_num(&sel1, "r", 1.0f))}, {ui_num(scene_num(&sel1, "g", 1.0f))}, {ui_num(scene_num(&sel1, "b", 1.0f))}", 3);
             }
-            if sel1.prefab == "model" {
+            if pk_model_field(sel1.prefab) != "" {
                 // the animation a model plays in the game and here: one of its own (the file's animations, which a model made in the modeler has too)
-                let anim_model = whisk_model_index(scene_str(&sel1, "model", ""));
+                let anim_model = whisk_model_index(scene_str(&sel1, pk_model_field(sel1.prefab), ""));
                 if anim_model >= 0 && MODEL_LIST.get(anim_model).anims.length() > 0 {
                     let anim_list = MODEL_LIST.get(anim_model);
                     var anim_options = vec_of("(still)");
@@ -3423,7 +3414,7 @@ fn whisk_main() {
             var ki = 0;
             while ki < keys.length() {
                 let key = keys.get(ki);
-                if key != "prefab" && key != "name" && key != "overrides" && key != "parent" && key != "components" && !(sel1.prefab == "model" && key == "anim") && !pk_declares(pk_here, key) {
+                if key != "prefab" && key != "name" && key != "overrides" && key != "parent" && key != "components" && !(pk_model_field(sel1.prefab) != "" && key == "anim") && !pk_declares(pk_here, key) {
                     match json_get(&sel1.data, key) {
                         Some { value: field } => {
                             let as_text = json_as_string(&field, "\u0001");
@@ -4167,6 +4158,8 @@ Open file: {root}/{current_rel}"; }
                 dirty = true;
             }
             if frame_no == 12 { do_save = true; }
+            // (a fourth part, `<i>:<number>:<change>:<key>`, also selects that key of the track at frame 20, to see its settings)
+            if frame_no == 20 && anim_parts.length() > 3 { anim_key = JIntegerW::parseInt(anim_parts.get(3)); }
         }
         // (WHISK_PREFAB_TEST=make:<name>:<i>,<i>... makes a prefab of those entities (counted from 0) at frame 10, or WHISK_PREFAB_TEST=unpack:<i> unpacks that instance, and both save at
         // frame 12: a test hook)

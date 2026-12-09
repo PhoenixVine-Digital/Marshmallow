@@ -27,7 +27,7 @@ fn s3_int(name: String, default_value: Int) -> Int {
 }
 
 // The scene: a floor and `n` things in a square, a little apart, bobbing with the time. Drawn the same way in the shadow pass and the main one.
-fn s3_draw(eng: &Engine, tree: &Model, trees: &ModelInstances, puppet: &Model, walk: Int, puppet_count: Int, boxes: Int, count_trees: Int, single: Bool, t: Float) {
+fn s3_draw(eng: &mut Engine, tree: &Model, trees: &ModelInstances, puppet: &Model, walk: Int, puppet_count: Int, boxes: Int, count_trees: Int, single: Bool, t: Float) {
     eng.draw_box(0.0f, -0.6f, 0.0f, 400.0f, 0.5f, 400.0f, 0.55f, 0.6f, 0.5f);
     var side = 1;
     while side * side < boxes + count_trees { side = side + 1; }
@@ -110,7 +110,7 @@ pub fn run_stress3d() {
         if shadows {
             eng.stats.begin("shadow");
             if eng.begin_shadow(0.0f, 0.0f, 0.0f) {
-                s3_draw(&eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
+                s3_draw(&mut eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
                 eng.end_shadow();
             }
             eng.stats.end("shadow");
@@ -118,7 +118,7 @@ pub fn run_stress3d() {
         let cam = Camera3::orbit(0.0f, 1.0f, 0.0f, t * 0.15f, 0.55f, reach * 0.9f + 6.0f);
         eng.begin_3d(&cam, 0.84f, 0.81f, 0.89f);
         eng.stats.begin("main");
-        s3_draw(&eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
+        s3_draw(&mut eng, &tree, &trees, &puppet, walk, puppet_count, box_count, tree_count, single, t);
         eng.stats.end("main");
         eng.stats.begin("post");
         eng.end_3d();

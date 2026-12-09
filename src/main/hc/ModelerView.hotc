@@ -724,8 +724,8 @@ fn modeler_draw(ms: &mut ModelerState, v: &View, fb_w: Int, fb_h: Int, lit: &Sha
     let axis = Vec3 { x: 0.49f, y: 0.34f, z: 0.75f };
     var gi = -4;
     while gi <= 4 {
-        var tint = grid;
-        if gi == 0 { tint = axis; }
+        var tint = Vec3 { x: grid.x, y: grid.y, z: grid.z };
+        if gi == 0 { tint = Vec3 { x: axis.x, y: axis.y, z: axis.z }; }
         draw_box(lit, cube, &vp, gi as Float, -0.01f, 0.0f, 0.01f, 0.005f, 4.0f, &tint);
         draw_box(lit, cube, &vp, 0.0f, -0.01f, gi as Float, 4.0f, 0.005f, 0.01f, &tint);
         gi = gi + 1;

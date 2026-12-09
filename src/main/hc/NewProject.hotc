@@ -39,6 +39,8 @@ fn settings_read(name: String) -> String {
 fn np_hc_home() -> String {
     let from_env = EnvW::getenv("HOTCHOCOLATE_HOME");
     if from_env != null && np_is_hc_home(from_env) { return picker_slashes(FileP::new(from_env).getCanonicalPath()); }
+    // the one that came with the editor (the `hc` folder of the installed program, which is the folder the program runs in)
+    if np_is_installed("hc") { return picker_slashes(FileP::new("hc").getCanonicalPath()); }
     // the one used last (kept in `hotchocolate.txt` beside the editor)
     let kept = settings_read("hotchocolate.txt").trim();
     if kept.length() > 0 && np_is_hc_home(kept) { return picker_slashes(kept); }
@@ -136,15 +138,29 @@ fn np_copy_tree(src: String, dst: String, name: String, hc_home: String) -> Stri
 }
 
 // Makes the project `name` in folder `parent` (as `<parent>/<name>`). The empty string when it is made, otherwise what is wrong; an existing folder is never written into.
-fn project_create(parent: String, name: String, hc_home: String) -> String {
+// The template folders, in the order the dialog lists them: `assets/template` (a 3D scene), `assets/template_2d` (a flat top-down view) and `assets/template_empty` (an empty window and level).
+fn np_template_names() -> Vec<String> {
+    var names = vec_of("3D scene");
+    names.push("2D scene (top-down)");
+    names.push("Empty");
+    return names;
+}
+fn np_template_dir(index: Int) -> String {
+    if index == 1 { return "assets/template_2d"; }
+    if index == 2 { return "assets/template_empty"; }
+    return "assets/template";
+}
+
+fn project_create(parent: String, name: String, hc_home: String, template: Int) -> String {
     let bad_name = np_name_problem(name);
     if bad_name != "" { return bad_name; }
     if hc_home.length() == 0 { return "the HotChocolate folder was not found: install HotChocolate, or set HOTCHOCOLATE_HOME to a checkout of it (the folder with build/install/hotchocolate in it)"; }
-    if !fs_is_dir("assets/template") { return "the template (assets/template next to the editor) is missing"; }
+    let template_dir = np_template_dir(template);
+    if !fs_is_dir(template_dir) { return "the template ({template_dir} next to the editor) is missing"; }
     if !fs_is_dir(parent) { return "the folder {parent} does not exist"; }
     let dst = "{picker_slashes(parent)}/{name}";
     if fs_exists(dst) { return "{dst} already exists"; }
-    return np_copy_tree("assets/template", dst, name, hc_home);
+    return np_copy_tree(template_dir, dst, name, hc_home);
 }
 
 // ---- the dialog ----
@@ -156,6 +172,8 @@ struct Wizard {
     parent: String,
     hc_home: String,
     message: String,
+    // which template the project starts from (index into `np_template_names`)
+    template: Int,
 }
 
 // The folder new projects go in to begin with: `WHISK_PROJECTS_DIR`, else the person's Documents folder, else their home folder.
@@ -170,7 +188,7 @@ fn wizard_default_parent() -> String {
 }
 
 fn wizard_new() -> Wizard {
-    return Wizard { open: false, name: "My Game", parent: wizard_default_parent(), hc_home: "", message: "" };
+    return Wizard { open: false, name: "My Game", parent: wizard_default_parent(), hc_home: "", message: "", template: 0 };
 }
 
 fn wizard_open(wz: &mut Wizard) {
@@ -196,6 +214,7 @@ fn wizard_draw(ui: &mut Ui, wz: &mut Wizard, picker: &mut Picker, lay_w: Float, 
     wz.name = ui.text_field("name", wz.name);
     wz.parent = ui.text_field("in folder", wz.parent);
     if ui.button("Choose the folder...") { picker_open_folder(picker, "Choose the folder for the new project", wz.parent, 7); }
+    wz.template = ui.dropdown("template", &np_template_names(), wz.template);
     wz.hc_home = ui.text_field("HotChocolate", wz.hc_home);
     ui.label_colored("the language and engine the game is built with", 3);
     ui.separator();
@@ -206,7 +225,7 @@ fn wizard_draw(ui: &mut Ui, wz: &mut Wizard, picker: &mut Picker, lay_w: Float, 
     var made = "";
     ui.row(2);
     if ui.button_primary("Create") {
-        let problem = project_create(wz.parent, wz.name, wz.hc_home);
+        let problem = project_create(wz.parent, wz.name, wz.hc_home, wz.template);
         if problem == "" {
             made = "{wz.parent}/{wz.name}";
             wz.open = false;
