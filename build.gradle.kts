@@ -58,4 +58,10 @@ extra["gameTitle"] = "Marshmallow"
 extra["gameVersion"] = (findProperty("gameVersion") as String?) ?: "0.1.0"
 // The installed editor carries HotChocolate (compiler, standard library, Gradle plugin) in its `hc` folder, so a project it makes builds with nothing else installed.
 extra["bundleHotChocolate"] = true
+// the picture on Marshmallow.exe and its shortcuts (the running window sets its own from `assets/icon_window.png`)
+extra["gameIcon"] = "assets/icon.ico"
+extra["gameVendor"] = "PhoenixVine Digital"
+extra["gameCopyright"] = "Copyright (c) 2026 Connor Smith"
+extra["gameDescription"] = "Marshmallow: the editor for games written in Hot Chocolate"
+extra["gameAboutUrl"] = "https://github.com/PhoenixVine-Digital/Marshmallow"
 apply(from = "../HotChocolate/gradle/package.gradle.kts")

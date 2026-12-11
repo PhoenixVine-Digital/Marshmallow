@@ -1,0 +1,108 @@
+// File, Steam...: gives the open project a Steam app ID. The ID goes in `steam_appid.txt` beside the project's build file, where Steam looks for it when the game is run from there,
+// and the build file gets the library that `use steam;` needs.
+
+use fs;
+use strings;
+use ui;
+
+fn steam_library() -> String { return "com.code-disaster.steamworks4j:steamworks4j:1.9.0"; }
+
+// what is in the project now, or "" when it has no app ID
+fn steam_app_id(project: String) -> String {
+    match fs_read_file("{project}/steam_appid.txt") {
+        Ok { value: text } => { return text.trim(); }
+        Err { error: e } => { return ""; }
+    }
+}
+
+fn steam_is_app_id(text: String) -> Bool {
+    if text.length() == 0 || text.length() > 9 { return false; }
+    var i = 0;
+    while i < text.length() {
+        let c = text.codePointAt(i);
+        if c < 48 || c > 57 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Adds the library to the project's build file, once. The empty string, or what went wrong. Nothing else in the file is changed.
+fn steam_add_library(project: String) -> String {
+    let path = "{project}/build.gradle.kts";
+    match fs_read_file(path) {
+        Ok { value: text } => {
+            if text.indexOf("steamworks4j") >= 0 { return ""; }
+            let added = "{text}
+// Steam (added by Marshmallow): the library that `use steam;` needs
+dependencies \{
+    implementation(\"{steam_library()}\")
+}
+";
+            match fs_write_file(path, added) {
+                Ok { value: done } => { return ""; }
+                Err { error: e } => { return "cannot write {path}: {e}"; }
+            }
+        }
+        Err { error: e } => { return "cannot read {path}: {e}"; }
+    }
+}
+
+// Gives the project in `project` the app ID `app_id`. The empty string when it is done, otherwise what is wrong (and then nothing was written).
+fn steam_set(project: String, app_id: String) -> String {
+    let id = app_id.trim();
+    if !steam_is_app_id(id) { return "an app ID is a number, like 480 (Valve's test app)"; }
+    if !fs_is_file("{project}/build.gradle.kts") { return "this project has no build.gradle.kts"; }
+    let problem = steam_add_library(project);
+    if problem != "" { return problem; }
+    match fs_write_file("{project}/steam_appid.txt", id) {
+        Ok { value: done } => { return ""; }
+        Err { error: e } => { return "cannot write {project}/steam_appid.txt: {e}"; }
+    }
+}
+
+struct SteamDialog {
+    open: Bool,
+    app_id: String,
+    message: String,
+}
+
+fn steam_dialog_new() -> SteamDialog {
+    return SteamDialog { open: false, app_id: "", message: "" };
+}
+
+fn steam_dialog_open(d: &mut SteamDialog, project: String) {
+    d.open = true;
+    d.message = "";
+    d.app_id = steam_app_id(project);
+}
+
+// Draws the dialog while it is open. Returns what to say in the status line when the ID was saved (the empty string otherwise).
+fn steam_dialog_draw(ui: &mut Ui, d: &mut SteamDialog, project: String, lay_w: Float, lay_h: Float) -> String {
+    if !d.open { return ""; }
+    let w = 600.0f;
+    let h = 340.0f;
+    ui.modal_panel = ui.panel_count;
+    ui.begin_popup("Steam", (lay_w - w) * 0.5f, (lay_h - h) * 0.5f, w, h);
+    ui.label_colored("With an app ID the game can use Steam: put `use steam;` in its", 3);
+    ui.label_colored("code and call Steam::start(). 480 is Valve's app for testing.", 3);
+    ui.separator();
+    d.app_id = ui.text_field("app ID", d.app_id);
+    ui.separator();
+    ui.label_colored("Saved as steam_appid.txt in the project, with the Steam", 3);
+    ui.label_colored("library added to build.gradle.kts.", 3);
+    if d.message != "" { ui.label_colored(d.message, 5); }
+    var said = "";
+    ui.row(2);
+    if ui.button_primary("Save") {
+        let problem = steam_set(project, d.app_id);
+        if problem == "" {
+            d.open = false;
+            said = "Steam app {d.app_id.trim()} set: `use steam;` works in this project";
+        } else {
+            d.message = problem;
+        }
+    }
+    if ui.button("Cancel") { d.open = false; }
+    ui.end_panel();
+    return said;
+}

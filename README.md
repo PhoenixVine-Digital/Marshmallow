@@ -20,6 +20,8 @@ A game opens the editor from its own menu: the demo game's pause menu has **Open
 
 ## What it does
 
+- **Steam** (File, Steam...): gives the project a Steam app ID (480 is Valve's test app). It writes `steam_appid.txt` and adds the steamworks4j library to the project's build file, so the game can `use steam;` for achievements, stats, leaderboards, the Workshop, controllers, the overlay and cloud saves. The game still runs when Steam does not. To publish you need your own app ID from Steamworks, and `steam_appid.txt` should not be shipped with the game.
+- **itch.io** (File, itch.io...): packages the game and uploads it to your page with itch's tool [butler](https://itch.io/docs/butler/), in a window of its own. Make the page on itch.io first, then press Sign in once (it opens your browser). The page, channel and version are kept in the project's `itch.txt`.
 - **3D view** (the middle, the default): the level in 3D, drawn with the engine's own renderer and the same boxes the game builds from the scene file (a
   ground grid, walls, hazards with their path, coins, crates, orbiter rings, the goal, the player). Click to select (a purple frame goes round it), drag to
   move it across the ground plane at the height you grabbed it, right drag to orbit, middle drag to slide the view, arrow keys to move the point it orbits
@@ -212,3 +214,9 @@ Checked by pictures from scripted runs (select, extrude, drag an arrow, undo, mi
 `./gradlew packageMsi` (needs the WiX Toolset 3: `winget install WiXToolset.WiXToolset`, once, as administrator) makes `build/package/msi/Marshmallow-<version>.msi`. Double-click it: it installs for the current user only (no administrator) into `%LOCALAPPDATA%\Marshmallow`, with a Start menu group, a desktop shortcut and an entry in Windows' Apps list. Each run raises the build number (`msi-build-number.txt`, not in git), so a newer installer replaces the installed one.
 
 The installed program remembers the folder it was built from (`source=` in its `version.txt`). **File, Update Marshmallow...** closes the editor and opens a window that runs `assets/update.ps1`: it builds a new installer from that folder, installs it over the old one and starts the new program (if the build fails it says so and starts the old one). Settings (the project opened last, where HotChocolate is) are kept in `%APPDATA%\Marshmallow`, so an update keeps them; on the first run it opens `samples/marshmallow-demo` of the source folder. Checked: an installed 0.1.1 was updated to 0.1.2 and then 0.1.3 by running the update script. The button itself, with the editor open, is the part not clicked through by me. It refuses with unsaved changes, and a program run with `gradlew run` says it cannot update itself.
+
+## License
+
+[GPL-3.0](LICENSE) with a [runtime exception](LICENSE-EXCEPTION.md): games made with Marshmallow, including their
+templates and sample code, are yours. A changed version of the editor that you hand out has to stay open source and
+needs its own [name and logo](TRADEMARKS.md). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).

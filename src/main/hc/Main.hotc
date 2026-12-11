@@ -2087,6 +2087,7 @@ fn whisk_main() {
     // (no frame of the system's: Marshmallow draws its own title bar; WHISK_FRAME=1 keeps the system's, a test hook and a way out)
     if EnvW::getenv("WHISK_FRAME") == null { GLFWW::glfwWindowHint(glfw_decorated(), 0); }
     let window = Window::new(start_w, start_h, "Marshmallow");
+    app_icon_set(window.glfw_handle, "assets/icon_window.png");
     var title_state = title_bar_new();
     let own_bar = EnvW::getenv("WHISK_FRAME") == null;
     var input = Input::new();
@@ -2103,6 +2104,8 @@ fn whisk_main() {
     apply_theme(&mut ui, dark);
     var picker = picker_new();
     var wizard = wizard_new();
+    var steam_dialog = steam_dialog_new();
+    var itch_dialog = itch_dialog_new();
     // a project to switch to at the start of the next frame (made or chosen in File)
     var want_project = "";
 
@@ -3630,7 +3633,7 @@ fn whisk_main() {
 
         // the drop-down menus, over everything else; what a line picks is done as the old buttons' own work was
         var file_items = vec_of("New project...");
-        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Refresh kinds from the game"); file_items.push("Update Marshmallow..."); file_items.push("Show file path");
+        file_items.push("Open project..."); file_items.push("Save (Ctrl+S)"); file_items.push("Reload"); file_items.push("Refresh kinds from the game"); file_items.push("Update Marshmallow..."); file_items.push("Show file path"); file_items.push("Steam..."); file_items.push("itch.io...");
         let file_pick = ui.menu("File", &file_items);
         if file_pick == 0 || file_pick == 1 {
             if dirty {
@@ -3653,6 +3656,8 @@ fn whisk_main() {
             if dirty { status = "save or reload this scene before updating"; } else { ui.open_popup("Update Marshmallow"); }
         }
         if file_pick == 6 { ui.open_popup("File path"); }
+        if file_pick == 7 { steam_dialog_open(&mut steam_dialog, root); }
+        if file_pick == 8 { itch_dialog_open(&mut itch_dialog, root); }
         var update_buttons = vec_of("Update");
         update_buttons.push("Cancel");
         let update_ans = ui.dialog("Update Marshmallow", update_text(), &update_buttons);
@@ -3728,6 +3733,14 @@ Open file: {root}/{current_rel}"; }
         let help_done = ui.dialog("Keyboard shortcuts", help_scene_text(), &vec_of("Close"));
         let made_project = wizard_draw(&mut ui, &mut wizard, &mut picker, lay_w, lay_h);
         if made_project.length() > 0 { want_project = made_project; }
+        let steam_said = steam_dialog_draw(&mut ui, &mut steam_dialog, root, lay_w, lay_h);
+        if steam_said != "" { status = steam_said; }
+        let itch_script = itch_dialog_draw(&mut ui, &mut itch_dialog, root, lay_w, lay_h);
+        if itch_script != "" {
+            let itch_here = FileP::new(root).getCanonicalPath();
+            launch("cd /d \"{itch_here}\" && start \"itch.io\" cmd /k {itch_script}");
+            status = "itch.io: see the window that opened";
+        }
         let pick_res = picker_draw(&mut ui, &mut picker, root, lay_w, lay_h);
         if pick_res == 1 && picker.target == 7 { wizard.parent = picker.result; wizard.message = ""; }
         if pick_res == 1 && picker.target == 8 {

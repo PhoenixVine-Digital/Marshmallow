@@ -1,0 +1,183 @@
+// File, itch.io...: packages the open project and uploads it to an itch.io page with itch's own tool, butler (https://itch.io/docs/butler/). The work runs in a console
+// window of its own, from a small .bat written into the project's build folder, so that everything butler says can be read there. Marshmallow never sees the sign-in.
+
+use fs;
+use strings;
+use vec;
+use ui;
+
+extern class ItchEnv = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+}
+
+struct ItchDialog {
+    open: Bool,
+    target: String,                 // the page, as "user/game"
+    channel: String,
+    version: String,
+    butler: String,                 // where butler.exe is, "" to look for it
+    message: String,
+}
+
+fn itch_dialog_new() -> ItchDialog {
+    return ItchDialog { open: false, target: "", channel: "windows", version: "0.1.0", butler: "", message: "" };
+}
+
+// the settings are kept in the project, as lines of `name=value`
+fn itch_dialog_open(d: &mut ItchDialog, project: String) {
+    d.open = true;
+    d.message = "";
+    d.target = "";
+    d.channel = "windows";
+    d.version = "0.1.0";
+    d.butler = "";
+    match fs_read_file("{project}/itch.txt") {
+        Ok { value: text } => {
+            for line in str_split(str_replace(text, "\r\n", "\n"), "\n") {
+                if str_starts_with(line, "page=") { d.target = line.substring(5, line.length()); }
+                if str_starts_with(line, "channel=") { d.channel = line.substring(8, line.length()); }
+                if str_starts_with(line, "version=") { d.version = line.substring(8, line.length()); }
+                if str_starts_with(line, "butler=") { d.butler = line.substring(7, line.length()); }
+            }
+        }
+        Err { error: e } => {}
+    }
+}
+
+// only letters, digits and `extra`: what is typed goes onto a command line
+fn itch_is_plain(text: String, extra: String) -> Bool {
+    if text.length() == 0 || text.length() > 80 { return false; }
+    var i = 0;
+    while i < text.length() {
+        let c = text.codePointAt(i);
+        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+        if !letter && extra.indexOf(text.substring(i, i + 1)) < 0 { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// "" when the settings can be used, otherwise what is wrong with them
+fn itch_problem(d: &ItchDialog) -> String {
+    let parts = str_split(d.target.trim(), "/");
+    if parts.length() != 2 || !itch_is_plain(parts.get(0), "-_") || !itch_is_plain(parts.get(1), "-_") { return "the page is user/game, as in its address: user.itch.io/game"; }
+    if !itch_is_plain(d.channel.trim(), "-_.") { return "the channel is a word such as windows"; }
+    if !itch_is_plain(d.version.trim(), "-_.") { return "the version is something like 0.1.0"; }
+    let tool_problem = itch_tool_problem(d);
+    if tool_problem != "" { return tool_problem; }
+    if d.butler.trim() != "" && !fs_is_file(d.butler.trim()) { return "there is no file at that path to butler.exe"; }
+    return "";
+}
+
+// the path to butler goes onto a command line, so it may not hold what a command line treats specially
+fn itch_tool_problem(d: &ItchDialog) -> String {
+    var marks = vec_of("\"");
+    marks.push("&");
+    marks.push("|");
+    marks.push("<");
+    marks.push(">");
+    marks.push("^");
+    marks.push("%");
+    for bad in marks {
+        if d.butler.indexOf(bad) >= 0 { return "the path to butler.exe cannot hold {bad}"; }
+    }
+    return "";
+}
+
+// the path given, else the copy the itch app keeps, else `butler` as found on PATH
+fn itch_butler(d: &ItchDialog) -> String {
+    if d.butler.trim() != "" { return d.butler.trim(); }
+    let versions = "{ItchEnv::getenv("APPDATA")}/itch/broth/butler/versions";
+    if fs_is_dir(versions) {
+        for entry in fs_list_dir(versions) {
+            let tool = "{versions}/{entry}/butler.exe";
+            if fs_is_file(tool) { return tool; }
+        }
+    }
+    return "butler";
+}
+
+fn itch_write(project: String, name: String, lines: String) -> String {
+    fs_create_dirs("{project}/build");
+    match fs_write_file("{project}/build/{name}", str_replace(lines, "\n", "\r\n")) {
+        Ok { value: done } => { return ""; }
+        Err { error: e } => { return "cannot write {project}/build/{name}: {e}"; }
+    }
+}
+
+// Saves the settings and writes the upload script. "" when it is ready to run.
+fn itch_prepare(d: &ItchDialog, project: String) -> String {
+    if !fs_is_file("{project}/gradlew.bat") { return "this project has no gradlew.bat to package it with"; }
+    let problem = itch_problem(d);
+    if problem != "" { return problem; }
+    let page = d.target.trim();
+    let channel = d.channel.trim();
+    let version = d.version.trim();
+    match fs_write_file("{project}/itch.txt", "page={page}\nchannel={channel}\nversion={version}\nbutler={d.butler.trim()}\n") {
+        Ok { value: done } => {}
+        Err { error: e } => { return "cannot write {project}/itch.txt: {e}"; }
+    }
+    let tool = itch_butler(d);
+    return itch_write(project, "itch-upload.bat", "@echo off
+cd /d \"%~dp0..\"
+echo Packaging the game...
+call .\\gradlew.bat packageGame -PgameVersion={version}
+if errorlevel 1 goto failed
+set \"FOLDER=\"
+for /d %%d in (\"build\\package\\*-{version}\") do set \"FOLDER=%%d\"
+if not defined FOLDER goto failed
+echo Uploading %FOLDER% to itch.io, {page}, channel {channel} ...
+\"{tool}\" push \"%FOLDER%\" {page}:{channel} --userversion {version}
+if errorlevel 1 goto failed
+echo.
+echo Done. The page's \"Edit game\" screen shows the upload; players see it if the page is public.
+goto end
+:failed
+echo.
+echo It did not work: the reason is above. If butler is not found, install it or give its path. If it asked for a sign-in, use \"Sign in\" first.
+:end
+");
+}
+
+fn itch_prepare_sign_in(d: &ItchDialog, project: String) -> String {
+    let problem = itch_tool_problem(d);
+    if problem != "" { return problem; }
+    return itch_write(project, "itch-login.bat", "@echo off
+\"{itch_butler(d)}\" login
+");
+}
+
+// Draws the dialog while it is open. Returns the script to run in a window ("" for none).
+fn itch_dialog_draw(ui: &mut Ui, d: &mut ItchDialog, project: String, lay_w: Float, lay_h: Float) -> String {
+    if !d.open { return ""; }
+    let w = 640.0f;
+    let h = 380.0f;
+    ui.modal_panel = ui.panel_count;
+    ui.begin_popup("itch.io", (lay_w - w) * 0.5f, (lay_h - h) * 0.5f, w, h);
+    ui.label_colored("Packages the game and uploads it with itch's tool, butler.", 3);
+    ui.label_colored("Make the game's page on itch.io first.", 3);
+    ui.separator();
+    d.target = ui.text_field("page (user/game)", d.target);
+    d.channel = ui.text_field("channel", d.channel);
+    d.version = ui.text_field("version", d.version);
+    d.butler = ui.text_field("butler.exe (if not found)", d.butler);
+    ui.separator();
+    ui.label_colored("Sign in once; it opens your browser.", 3);
+    if d.message != "" { ui.label_colored(d.message, 5); }
+    var script = "";
+    ui.row(3);
+    if ui.button_primary("Upload") {
+        d.message = itch_prepare(d, project);
+        if d.message == "" {
+            d.open = false;
+            script = "build\\itch-upload.bat";
+        }
+    }
+    if ui.button("Sign in") {
+        d.message = itch_prepare_sign_in(d, project);
+        if d.message == "" { script = "build\\itch-login.bat"; }
+    }
+    if ui.button("Cancel") { d.open = false; }
+    ui.end_panel();
+    return script;
+}

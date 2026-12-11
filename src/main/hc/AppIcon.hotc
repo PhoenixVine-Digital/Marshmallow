@@ -1,0 +1,59 @@
+// The window's own picture, the one Windows shows on the taskbar and in Alt+Tab. (The picture on the .exe and the shortcuts is `assets/icon.ico`, put there by
+// `packageExe`; see `gameIcon` in build.gradle.kts.)
+
+use graphics;
+
+extern class AppIconFile = "java.io.File" {
+    fn new(path: String) -> Self;
+    fn isFile(&self) -> Bool;
+}
+extern class AppIconBytes = "java.nio.ByteBuffer" {
+    fn asIntBuffer(&self) -> AppIconInts;
+}
+extern class AppIconInts = "java.nio.IntBuffer" {
+    fn put(&self, index: Int, value: Int) -> AppIconInts;
+}
+extern class AppIconMem = "org.lwjgl.system.MemoryUtil" {
+    static fn memAlloc(size: Int) -> AppIconBytes;
+    static fn memFree(buffer: AppIconBytes) -> Unit;
+}
+extern class AppIconImages = "org.lwjgl.glfw.GLFWImage$Buffer" {
+    fn width(&self, value: Int) -> AppIconImages;
+    fn height(&self, value: Int) -> AppIconImages;
+    fn pixels(&self, value: AppIconBytes) -> AppIconImages;
+    fn free(&self);
+}
+extern class AppIconImage = "org.lwjgl.glfw.GLFWImage" {
+    static fn malloc(count: Int) -> AppIconImages;
+}
+extern class AppIconGlfw = "org.lwjgl.glfw.GLFW" {
+    static fn glfwSetWindowIcon(window: Long, images: AppIconImages) -> Unit;
+}
+
+// gives the window the picture in the png at `path`; a missing file leaves the picture Java gives it
+fn app_icon_set(window: Long, path: String) {
+    if !AppIconFile::new(path).isFile() { return; }
+    let picture = image_pixels_file(path);
+    let count = picture.width * picture.height;
+    let bytes = AppIconMem::memAlloc(count * 4);
+    let ints = bytes.asIntBuffer();
+    var i = 0;
+    while i < count {
+        // the file gives 0xAARRGGBB; GLFW wants the bytes red, green, blue, alpha, which as a number is 0xAABBGGRR
+        let c = picture.pixels[i];
+        let a = (c >> 24) & 255;
+        let r = (c >> 16) & 255;
+        let g = (c >> 8) & 255;
+        let b = c & 255;
+        ints.put(i, (a << 24) | (b << 16) | (g << 8) | r);
+        i = i + 1;
+    }
+    var images = AppIconImage::malloc(1);
+    images.width(picture.width);
+    images.height(picture.height);
+    images.pixels(bytes);
+    AppIconGlfw::glfwSetWindowIcon(window, images);
+    // GLFW keeps its own copy
+    images.free();
+    AppIconMem::memFree(bytes);
+}
