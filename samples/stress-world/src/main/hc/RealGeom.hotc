@@ -1,0 +1,212 @@
+// Real mode: the shapes, made by code at start-up, so there is no model file to find. Every vertex says what it is made of (u: 0 bark, 1 leaves, 2 grass, 3 rock)
+// and how far up the thing it is (v: 0 at the root, 1 at the tip); the shaders colour and sway by those two numbers. A tree is one unit tall: an instance
+// matrix scales it.
+use engine;
+use noise;
+
+struct MeshBuilder {
+    v: Vec<Float>,
+    idx: Vec<Int>,
+}
+
+fn mb_new() -> MeshBuilder {
+    return MeshBuilder { v: Vec<Float> { data: [], len: 0 }, idx: Vec<Int> { data: [], len: 0 } };
+}
+
+fn floats_of(v: &Vec<Float>) -> [Float] {
+    var a = [0.0f; v.length()];
+    var i = 0;
+    while i < v.length() {
+        a[i] = v.get(i);
+        i = i + 1;
+    }
+    return a;
+}
+
+fn ints_of(v: &Vec<Int>) -> [Int] {
+    var a = [0; v.length()];
+    var i = 0;
+    while i < v.length() {
+        a[i] = v.get(i);
+        i = i + 1;
+    }
+    return a;
+}
+
+fn norm3(x: Float, y: Float, z: Float) -> Vec3 {
+    var len = Math::sqrt((x * x + y * y + z * z) as Double) as Float;
+    if len < 0.00001f { len = 1.0f; }
+    return Vec3 { x: x / len, y: y / len, z: z / len };
+}
+
+impl MeshBuilder {
+    fn vert(&mut self, x: Float, y: Float, z: Float, nx: Float, ny: Float, nz: Float, kind: Float, h: Float) -> Int {
+        let at = self.v.length() / 8;
+        self.v.push(x); self.v.push(y); self.v.push(z);
+        self.v.push(nx); self.v.push(ny); self.v.push(nz);
+        self.v.push(kind); self.v.push(h);
+        return at;
+    }
+
+    fn tri(&mut self, a: Int, b: Int, c: Int) {
+        self.idx.push(a); self.idx.push(b); self.idx.push(c);
+    }
+
+    fn quad(&mut self, a: Int, b: Int, c: Int, d: Int) {
+        self.tri(a, b, c);
+        self.tri(a, c, d);
+    }
+
+    fn finish(&self) -> Mesh {
+        return Mesh::from_indexed_lit(floats_of(&self.v), ints_of(&self.idx));
+    }
+
+    // A cone or a tapering tube standing on (x, y, z). `ragged` roughens the rim so no two layers of leaves look alike.
+    fn frustum(&mut self, x: Float, y: Float, z: Float, r0: Float, r1: Float, h: Float, seg: Int, kind: Float, v0: Float, v1: Float, ragged: Float, seed: Int) {
+        let first = self.v.length() / 8;
+        var s = 0;
+        while s <= seg {
+            let a = 6.2831853f * (s as Float) / (seg as Float);
+            let jitter = 1.0f + ragged * (scatter(seed, s % seg, 7) - 0.5f) * 2.0f;
+            let n = norm3(cx(a) * h, r0 - r1, sx(a) * h);
+            self.vert(x + cx(a) * r0 * jitter, y, z + sx(a) * r0 * jitter, n.x, n.y, n.z, kind, v0);
+            self.vert(x + cx(a) * r1 * jitter, y + h, z + sx(a) * r1 * jitter, n.x, n.y, n.z, kind, v1);
+            s = s + 1;
+        }
+        var q = 0;
+        while q < seg {
+            let a = first + q * 2;
+            self.quad(a, a + 1, a + 3, a + 2);
+            q = q + 1;
+        }
+        // the underside, which leaves show when seen from below
+        if r0 > 0.001f {
+            let centre = self.vert(x, y, z, 0.0f, -1.0f, 0.0f, kind, v0);
+            var c = 0;
+            while c < seg {
+                let a = first + c * 2;
+                self.tri(centre, a, a + 2);
+                c = c + 1;
+            }
+        }
+    }
+
+    // A rounded lump, pushed in and out by noise: a clump of leaves, or a rock.
+    fn blob(&mut self, x: Float, y: Float, z: Float, rx: Float, ry: Float, rz: Float, lat: Int, lon: Int, seed: Int, kind: Float, v_base: Float, v_span: Float, disp: Float) {
+        let first = self.v.length() / 8;
+        var i = 0;
+        while i <= lat {
+            let phi = 3.1415927f * (i as Float) / (lat as Float);
+            var j = 0;
+            while j <= lon {
+                let th = 6.2831853f * ((j % lon) as Float) / (lon as Float);
+                let dx = sx(phi) * cx(th);
+                let dy = cx(phi);
+                let dz = sx(phi) * sx(th);
+                let d = 1.0f + disp * (noise2(dx * 2.6f + dy * 1.7f + (seed as Float) * 3.1f, dz * 2.6f - dy * 1.3f + 9.0f, seed) - 0.5f) * 2.0f;
+                let n = norm3(dx / rx, dy / ry, dz / rz);
+                self.vert(x + dx * rx * d, y + dy * ry * d, z + dz * rz * d, n.x, n.y, n.z, kind, v_base + v_span * (dy * 0.5f + 0.5f));
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        var a = 0;
+        while a < lat {
+            var b = 0;
+            while b < lon {
+                let p = first + a * (lon + 1) + b;
+                self.quad(p, p + 1, p + lon + 2, p + lon + 1);
+                b = b + 1;
+            }
+            a = a + 1;
+        }
+    }
+
+    // A blade of grass: a strip that narrows to a tip and leans over.
+    fn blade(&mut self, facing: Float, lean: Float, height: Float, width: Float) {
+        let first = self.v.length() / 8;
+        let wx = cx(facing);
+        let wz = sx(facing);
+        // across the blade is (wx, wz); the blade bends along (-wz, wx)
+        var k = 0;
+        while k <= 3 {
+            let t = (k as Float) / 3.0f;
+            let w = width * (1.0f - t * 0.92f);
+            let bend = t * t * lean;
+            let n = norm3(0.0f - wz * (1.0f + lean * t), lean * t * 0.6f, wx * (1.0f + lean * t));
+            self.vert(0.0f - wz * bend - wx * w, t * height, wx * bend - wz * w, n.x, n.y, n.z, 2.0f, t);
+            self.vert(0.0f - wz * bend + wx * w, t * height, wx * bend + wz * w, n.x, n.y, n.z, 2.0f, t);
+            k = k + 1;
+        }
+        var q = 0;
+        while q < 3 {
+            let a = first + q * 2;
+            self.quad(a, a + 1, a + 3, a + 2);
+            q = q + 1;
+        }
+    }
+}
+
+// A pine: a slim trunk and layers of drooping branches, widest at the bottom.
+pub fn mesh_pine() -> Mesh {
+    var b = mb_new();
+    b.frustum(0.0f, 0.0f, 0.0f, 0.045f, 0.018f, 0.95f, 8, 0.0f, 0.0f, 0.9f, 0.06f, 3);
+    var i = 0;
+    while i < 8 {
+        let t = (i as Float) / 8.0f;
+        let y0 = 0.13f + t * 0.8f * 0.95f;
+        let r = 0.30f * Math::pow((1.0f - t) as Double, 0.8) as Float + 0.035f;
+        b.frustum(0.0f, y0, 0.0f, r, 0.012f, 0.24f, 14, 1.0f, y0, y0 + 0.24f, 0.2f, 20 + i);
+        i = i + 1;
+    }
+    return b.finish();
+}
+
+// A broadleaf tree: a stout trunk with branches and a canopy of several clumps.
+pub fn mesh_broadleaf() -> Mesh {
+    var b = mb_new();
+    b.frustum(0.0f, 0.0f, 0.0f, 0.065f, 0.035f, 0.55f, 9, 0.0f, 0.0f, 0.6f, 0.05f, 40);
+    b.frustum(0.0f, 0.34f, 0.0f, 0.03f, 0.012f, 0.3f, 6, 0.0f, 0.4f, 0.7f, 0.0f, 41);
+    b.blob(0.0f, 0.72f, 0.0f, 0.34f, 0.28f, 0.34f, 8, 12, 50, 1.0f, 0.45f, 0.5f, 0.3f);
+    b.blob(0.21f, 0.64f, 0.06f, 0.24f, 0.2f, 0.24f, 7, 10, 51, 1.0f, 0.4f, 0.5f, 0.3f);
+    b.blob(-0.19f, 0.66f, -0.09f, 0.25f, 0.21f, 0.25f, 7, 10, 52, 1.0f, 0.4f, 0.5f, 0.3f);
+    b.blob(0.05f, 0.86f, 0.14f, 0.22f, 0.18f, 0.22f, 7, 10, 53, 1.0f, 0.6f, 0.4f, 0.3f);
+    b.blob(-0.03f, 0.62f, -0.21f, 0.22f, 0.19f, 0.22f, 7, 10, 54, 1.0f, 0.4f, 0.5f, 0.3f);
+    return b.finish();
+}
+
+// A boulder, one unit across.
+pub fn mesh_rock() -> Mesh {
+    var b = mb_new();
+    b.blob(0.0f, 0.28f, 0.0f, 0.5f, 0.34f, 0.44f, 9, 13, 60, 3.0f, 0.0f, 1.0f, 0.32f);
+    return b.finish();
+}
+
+// A tuft of grass: five blades turned different ways.
+pub fn mesh_grass() -> Mesh {
+    var b = mb_new();
+    var k = 0;
+    while k < 5 {
+        b.blade((k as Float) * 1.2566f + 0.3f, 0.12f + 0.12f * scatter(k, 1, 70), 0.42f + 0.3f * scatter(k, 2, 71), 0.032f);
+        k = k + 1;
+    }
+    return b.finish();
+}
+
+// A wildflower: a thin bent stem and a flat head of petals (kind 4, whose colour the shader picks by patch).
+pub fn mesh_flower() -> Mesh {
+    var b = mb_new();
+    b.blade(0.4f, 0.04f, 0.36f, 0.011f);
+    b.blob(0.0f, 0.37f, 0.0f, 0.065f, 0.024f, 0.065f, 4, 9, 80, 4.0f, 0.9f, 0.1f, 0.12f);
+    return b.finish();
+}
+
+// A bush: a few rounded clumps of leaves low to the ground.
+pub fn mesh_bush() -> Mesh {
+    var b = mb_new();
+    b.blob(0.0f, 0.32f, 0.0f, 0.55f, 0.4f, 0.5f, 7, 11, 70, 1.0f, 0.0f, 0.6f, 0.3f);
+    b.blob(0.34f, 0.26f, 0.12f, 0.38f, 0.3f, 0.36f, 6, 9, 71, 1.0f, 0.0f, 0.55f, 0.3f);
+    b.blob(-0.3f, 0.27f, -0.14f, 0.4f, 0.3f, 0.36f, 6, 9, 72, 1.0f, 0.0f, 0.55f, 0.3f);
+    b.blob(0.02f, 0.5f, -0.18f, 0.3f, 0.24f, 0.3f, 6, 9, 73, 1.0f, 0.2f, 0.6f, 0.3f);
+    return b.finish();
+}

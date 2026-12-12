@@ -1,0 +1,320 @@
+// Real mode: the ground. A smooth height field made by code: wide coasts and lakes, rolling hills, ridged mountains with snow on top. Because the height
+// at any point is a function (not stored), the player, the trees and the puppets can all ask "how high is the ground here?" for nothing, and the world
+// has no edge. It is cut into square chunks that stream in round the player; each chunk is one mesh for the land and one for the water that lies on it.
+use engine;
+
+pub fn sea_level() -> Float { return 0.0f; }
+
+// value noise from whole-number hashing (no sines: fast, and the same everywhere)
+fn vh(ix: Int, iz: Int, seed: Int) -> Float {
+    var h = ix * 374761393 + iz * 668265263 + seed * 1274126177;
+    h = (h ^ (h >> 13)) * 1274126177;
+    h = h ^ (h >> 16);
+    return ((h & 65535) as Float) / 65535.0f;
+}
+
+fn vnoise2(x: Float, z: Float, seed: Int) -> Float {
+    let fx = Math::floor(x as Double) as Float;
+    let fz = Math::floor(z as Double) as Float;
+    let ix = fx as Int;
+    let iz = fz as Int;
+    var tx = x - fx;
+    var tz = z - fz;
+    tx = tx * tx * (3.0f - 2.0f * tx);
+    tz = tz * tz * (3.0f - 2.0f * tz);
+    let a = vh(ix, iz, seed);
+    let b = vh(ix + 1, iz, seed);
+    let c = vh(ix, iz + 1, seed);
+    let d = vh(ix + 1, iz + 1, seed);
+    return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
+}
+
+fn fbm_n(x: Float, z: Float, seed: Int, octaves: Int) -> Float {
+    var total = 0.0f;
+    var amp = 0.5f;
+    var norm = 0.0f;
+    var fx = x;
+    var fz = z;
+    var i = 0;
+    while i < octaves {
+        total = total + amp * vnoise2(fx, fz, seed + i * 17);
+        norm = norm + amp;
+        amp = amp * 0.5f;
+        // each octave is turned a little so the grid never lines up
+        let nx = fx * 1.94f + fz * 0.35f + 11.3f;
+        fz = fz * 1.94f - fx * 0.35f - 4.7f;
+        fx = nx;
+        i = i + 1;
+    }
+    return total / norm;
+}
+
+// how high the ground is at (x, z); the sea is at 0
+pub fn height_at(x: Float, z: Float) -> Float {
+    let c = fbm_n(x * 0.0031f + 3.1f, z * 0.0031f + 7.7f, 1, 4);
+    let mountains = fbm_n(x * 0.0017f + 40.0f, z * 0.0017f - 20.0f, 2, 3);
+    var mask = (mountains - 0.42f) / 0.22f;
+    if mask < 0.0f { mask = 0.0f; }
+    if mask > 1.0f { mask = 1.0f; }
+    mask = mask * mask * (3.0f - 2.0f * mask);
+    let r0 = fbm_n(x * 0.0075f, z * 0.0075f, 3, 5);
+    var ridge = 1.0f - Math::abs(((r0 * 2.0f) - 1.0f) as Double) as Float;
+    ridge = ridge * ridge;
+    var h = (c - 0.47f) * 80.0f;
+    h = h + mask * (ridge * 90.0f + 10.0f);
+    h = h + (fbm_n(x * 0.021f, z * 0.021f, 4, 4) - 0.5f) * 9.0f;
+    h = h + (fbm_n(x * 0.13f, z * 0.13f, 5, 3) - 0.5f) * 1.1f * (0.4f + mask);
+    return h;
+}
+
+pub fn slope_at(x: Float, z: Float) -> Float {
+    let h0 = height_at(x, z);
+    let dx = height_at(x + 1.5f, z) - h0;
+    let dz = height_at(x, z + 1.5f) - h0;
+    return Math::sqrt((dx * dx + dz * dz) as Double) as Float / 1.5f;
+}
+
+pub struct Chunk {
+    ci: Int,
+    ck: Int,
+    ready: Bool,
+    land: Mesh,
+    water: Mesh,
+    has_water: Bool,
+    low: Float,
+    high: Float,
+}
+
+pub struct RealWorld {
+    // `step`: the ground is cut into squares this many units wide (1 close up, 4 far away); `inner`: chunks this close to you are left to the finer world;
+    // `drop`: how far the coarse ground is let down, so it never shows through the seam with the finer one
+    step: Int,
+    inner: Int,
+    drop: Float,
+    radius: Int,
+    w: Int,
+    chunks: Vec<Chunk>,
+    triangles: Int,
+}
+
+fn chunk_size() -> Int { return 32; }
+
+fn empty_mesh() -> Mesh {
+    return Mesh { vao: 0, vertex_count: 0, index_count: 0, vbo: 0, ebo: 0 };
+}
+
+pub fn real_world_new(radius: Int, step: Int, inner: Int, drop: Float) -> RealWorld {
+    let w = 2 * radius + 3;
+    var chunks = Vec<Chunk> { data: [], len: 0 };
+    var n = 0;
+    while n < w * w {
+        chunks.push(Chunk { ci: 0, ck: 0, ready: false, land: empty_mesh(), water: empty_mesh(), has_water: false, low: 0.0f, high: 0.0f });
+        n = n + 1;
+    }
+    return RealWorld { step: step, inner: inner, drop: drop, radius: radius, w: w, chunks: chunks, triangles: 0 };
+}
+
+fn wrap(v: Int, w: Int) -> Int {
+    var r = v % w;
+    if r < 0 { r = r + w; }
+    return r;
+}
+
+impl RealWorld {
+    fn slot(&self, ci: Int, ck: Int) -> Int {
+        return wrap(ci, self.w) * self.w + wrap(ck, self.w);
+    }
+
+    fn has(&self, ci: Int, ck: Int) -> Bool {
+        let c = self.chunks.get(self.slot(ci, ck));
+        return c.ready && c.ci == ci && c.ck == ck;
+    }
+
+    // Builds the land and water meshes of one chunk: a grid of one-unit squares, with the normals taken from the heights round each corner.
+    fn build(&mut self, ci: Int, ck: Int) {
+        let n = chunk_size();
+        let st = self.step;
+        let qn = n / st;
+        let side = qn + 3;
+        var hs = [0.0f; side * side];
+        var gz = 0;
+        while gz < side {
+            var gx = 0;
+            while gx < side {
+                hs[gz * side + gx] = height_at(((ci * n + (gx - 1) * st) as Float), ((ck * n + (gz - 1) * st) as Float));
+                gx = gx + 1;
+            }
+            gz = gz + 1;
+        }
+        let v = qn + 1;
+        var verts = [0.0f; v * v * 8];
+        var low = 1000.0f;
+        var high = -1000.0f;
+        var j = 0;
+        while j < v {
+            var i = 0;
+            while i < v {
+                let at = (j + 1) * side + (i + 1);
+                let h = hs[at];
+                let nx = hs[at - 1] - hs[at + 1];
+                let nz = hs[at - side] - hs[at + side];
+                let two = 2.0f * (st as Float);
+                let len = Math::sqrt((nx * nx + two * two + nz * nz) as Double) as Float;
+                let o = (j * v + i) * 8;
+                verts[o] = (ci * n + i * st) as Float;
+                verts[o + 1] = h - self.drop;
+                verts[o + 2] = (ck * n + j * st) as Float;
+                verts[o + 3] = nx / len;
+                verts[o + 4] = two / len;
+                verts[o + 5] = nz / len;
+                verts[o + 6] = 0.0f;
+                verts[o + 7] = 0.0f;
+                if h < low { low = h; }
+                if h > high { high = h; }
+                i = i + 1;
+            }
+            j = j + 1;
+        }
+        var idx = [0; qn * qn * 6];
+        var q = 0;
+        j = 0;
+        while j < qn {
+            var i = 0;
+            while i < qn {
+                let a = j * v + i;
+                idx[q] = a; idx[q + 1] = a + v; idx[q + 2] = a + 1;
+                idx[q + 3] = a + 1; idx[q + 4] = a + v; idx[q + 5] = a + v + 1;
+                q = q + 6;
+                i = i + 1;
+            }
+            j = j + 1;
+        }
+        let s = self.slot(ci, ck);
+        var old = self.chunks.get(s);
+        if old.ready {
+            old.land.delete();
+            if old.has_water { old.water.delete(); }
+            self.triangles = self.triangles - qn * qn * 2;
+        }
+        // the water: only squares with some corner under the sea; each corner says how deep the water is there
+        var has_water = false;
+        var wv = Vec<Float> { data: [], len: 0 };
+        var wi = Vec<Int> { data: [], len: 0 };
+        let sea = sea_level();
+        if low + self.drop < sea + 0.4f {
+            j = 0;
+            while j < v {
+                var i = 0;
+                while i < v {
+                    let h = verts[(j * v + i) * 8 + 1];
+                    wv.push(verts[(j * v + i) * 8]); wv.push(sea); wv.push(verts[(j * v + i) * 8 + 2]);
+                    wv.push(0.0f); wv.push(1.0f); wv.push(0.0f);
+                    wv.push(sea - h - self.drop); wv.push(0.0f);
+                    i = i + 1;
+                }
+                j = j + 1;
+            }
+            j = 0;
+            while j < qn {
+                var i = 0;
+                while i < qn {
+                    let a = j * v + i;
+                    let lim = sea + 0.4f - self.drop;
+                    let under = verts[a * 8 + 1] < lim || verts[(a + 1) * 8 + 1] < lim || verts[(a + v) * 8 + 1] < lim || verts[(a + v + 1) * 8 + 1] < lim;
+                    if under {
+                        wi.push(a); wi.push(a + v); wi.push(a + 1);
+                        wi.push(a + 1); wi.push(a + v); wi.push(a + v + 1);
+                        has_water = true;
+                    }
+                    i = i + 1;
+                }
+                j = j + 1;
+            }
+        }
+        var water = empty_mesh();
+        if has_water { water = Mesh::from_indexed_lit(floats_of(&wv), ints_of(&wi)); }
+        var land = Mesh::from_indexed_lit(verts, idx);
+        self.chunks.set(s, Chunk { ci: ci, ck: ck, ready: true, land: land, water: water, has_water: has_water, low: low, high: high });
+        self.triangles = self.triangles + qn * qn * 2;
+    }
+
+    // Loads the chunks nearest the player first, a few per call; returns how many it built.
+    fn update(&mut self, px: Float, pz: Float, max_new: Int) -> Int {
+        let n = chunk_size();
+        let ci0 = Math::floor((px / (n as Float)) as Double) as Int;
+        let ck0 = Math::floor((pz / (n as Float)) as Double) as Int;
+        var made = 0;
+        var ring = 0;
+        while ring <= self.radius && made < max_new {
+            var dz = 0 - ring;
+            while dz <= ring && made < max_new {
+                var dx = 0 - ring;
+                while dx <= ring && made < max_new {
+                    let edge = Math::abs(dx as Double) as Int == ring || Math::abs(dz as Double) as Int == ring;
+                    let far_enough = dx * dx + dz * dz > self.inner * self.inner + self.inner || self.inner == 0;
+                    if edge && far_enough && dx * dx + dz * dz <= self.radius * self.radius + self.radius {
+                        if !self.has(ci0 + dx, ck0 + dz) {
+                            self.build(ci0 + dx, ck0 + dz);
+                            made = made + 1;
+                        }
+                    }
+                    dx = dx + 1;
+                }
+                dz = dz + 1;
+            }
+            ring = ring + 1;
+        }
+        return made;
+    }
+
+    // Is this view (the camera's, or a light's) looking at the chunk's box?
+    fn box_seen(&self, vp: &Mat4, x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float) -> Bool {
+        var left = 0; var right = 0; var below = 0; var above = 0; var behind = 0; var beyond = 0;
+        var k = 0;
+        while k < 8 {
+            var x = x0;
+            if (k & 1) == 1 { x = x1; }
+            var y = y0;
+            if ((k >> 1) & 1) == 1 { y = y1; }
+            var z = z0;
+            if ((k >> 2) & 1) == 1 { z = z1; }
+            let hx = vp.m00 * x + vp.m01 * y + vp.m02 * z + vp.m03;
+            let hy = vp.m10 * x + vp.m11 * y + vp.m12 * z + vp.m13;
+            let hz = vp.m20 * x + vp.m21 * y + vp.m22 * z + vp.m23;
+            let hw = vp.m30 * x + vp.m31 * y + vp.m32 * z + vp.m33;
+            if hx < 0.0f - hw { left = left + 1; }
+            if hx > hw { right = right + 1; }
+            if hy < 0.0f - hw { below = below + 1; }
+            if hy > hw { above = above + 1; }
+            if hz < 0.0f - hw { behind = behind + 1; }
+            if hz > hw { beyond = beyond + 1; }
+            k = k + 1;
+        }
+        return left < 8 && right < 8 && below < 8 && above < 8 && behind < 8 && beyond < 8;
+    }
+
+    // Draws the land (or the water) seen through `vp`; returns how many chunks it drew.
+    fn draw(&self, vp: &Mat4, water: Bool, px: Float, pz: Float) -> Int {
+        let n = chunk_size() as Float;
+        let pci = Math::floor((px / n) as Double) as Int;
+        let pck = Math::floor((pz / n) as Double) as Int;
+        var drawn = 0;
+        var s = 0;
+        while s < self.chunks.length() {
+            let c = self.chunks.get(s);
+            let ddc = c.ci - pci;
+            let ddk = c.ck - pck;
+            let hidden = self.inner > 0 && ddc * ddc + ddk * ddk <= self.inner * self.inner + self.inner;
+            if c.ready && !hidden && (!water || c.has_water) {
+                var y1 = c.high;
+                if water { y1 = sea_level() + 1.0f; }
+                if self.box_seen(vp, (c.ci as Float) * n, c.low, (c.ck as Float) * n, ((c.ci + 1) as Float) * n, y1 + 1.0f, ((c.ck + 1) as Float) * n) {
+                    if water { c.water.draw(); } else { c.land.draw(); }
+                    drawn = drawn + 1;
+                }
+            }
+            s = s + 1;
+        }
+        return drawn;
+    }
+}

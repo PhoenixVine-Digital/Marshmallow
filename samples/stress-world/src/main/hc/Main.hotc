@@ -1,0 +1,689 @@
+// STRESS WORLD: a throwaway 3D open world made to push Marshmallow's engine hard, not a real game.
+//
+//   ./gradlew run          (from this folder; the HotChocolate compiler next door must be installed: ./gradlew installDist there)
+//
+// What is going on at once:
+//   - an endless block world streamed in round you on background threads (stdlib `voxel`), with water, drawn only where the camera looks
+//   - a day and night cycle: a moving sun and moon, a sky shader with clouds, and an AURORA shader written here (a fragment shader of our own)
+//   - the sun's shadows over everything near you, point lights from lanterns, ambient occlusion, bloom, fog, vignette, grain
+//   - thousands of instanced trees placed round you every frame
+//   - a crowd of rigged, animated puppets wandering, each with its own pose, each carrying a lantern at night
+//   - tens of thousands of 3D particles: fireflies, a fountain of sparks, embers over the crowd
+//
+// Keys (shown on screen too): W A S D move, Shift sprint, Space jump (fly up while flying), F fly on/off, mouse look (Tab frees the mouse),
+// T speed up time, [ ] fewer / more puppets, - = fewer / more trees, 1 fog, 2 ambient occlusion, 3 bloom, 4 shadows, 5 aurora, 6 outlines,
+// 7 particles, Esc quits.  Environment: STRESS_PUPPETS=n, STRESS_TREES=n, ENGINE_VSYNC=0 (frame times without the limiter), ENGINE_AUTOCLOSE=seconds,
+// ENGINE_SNAPSHOT=file.png (a picture after a moment, then quits).
+use engine;
+use particles;
+use model;
+use voxel;
+use terrain;
+use tween;
+
+extern class EnvStress = "java.lang.System" {
+    static fn getenv(name: String) -> String;
+    static fn nanoTime() -> Long;
+}
+
+extern class MathStress = "java.lang.Math" {
+    static fn atan2(y: Double, x: Double) -> Double;
+}
+
+extern class JIntegerStress = "java.lang.Integer" {
+    static fn parseInt(s: String) -> Int;
+}
+
+fn stress_env_int(name: String, fallback: Int) -> Int {
+    let text = EnvStress::getenv(name);
+    if text == null { return fallback; }
+    return JIntegerStress::parseInt(text);
+}
+
+fn sx(v: Float) -> Float { return Math::sin(v as Double) as Float; }
+fn cx(v: Float) -> Float { return Math::cos(v as Double) as Float; }
+
+fn clamp01(v: Float) -> Float {
+    if v < 0.0f { return 0.0f; }
+    if v > 1.0f { return 1.0f; }
+    return v;
+}
+
+// a cheap repeatable number from two whole numbers, 0.0 to 1.0
+fn scatter(a: Int, b: Int, salt: Int) -> Float {
+    var h = a * 374761393 + b * 668265263 + salt * 1274126177;
+    h = (h ^ (h >> 13)) * 1274126177;
+    h = h ^ (h >> 16);
+    return ((h & 65535) as Float) / 65536.0f;
+}
+
+// The aurora: ribbons of green and violet high in the night sky, drawn as a screen-sized quad over the sky and under the world.
+fn aurora_shader() -> Shader {
+    return Shader::compile("#version 330 core\nlayout (location = 0) in vec3 aPos;\nout vec2 vNdc;\nvoid main() \{\n    vNdc = aPos.xy;\n    gl_Position = vec4(aPos.xy, 0.9998, 1.0);\n}\n",
+        "#version 330 core\nin vec2 vNdc;\nuniform vec3 uRight;\nuniform vec3 uUp;\nuniform vec3 uFwd;\nuniform vec2 uTan;\nuniform vec2 uTimeStrength;\nuniform vec3 uMoon;\nuniform float uRibbons = 1.0;\nout vec4 FragColor;\nfloat hash(vec2 p) \{ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\nfloat hash3(vec3 c) \{\n    vec3 p = fract(c * vec3(0.1031, 0.1030, 0.0973));\n    p += dot(p, p.yxz + 33.33);\n    return fract((p.x + p.y) * p.z);\n}\nfloat noise(vec2 p) \{\n    vec2 i = floor(p);\n    vec2 f = fract(p);\n    f = f * f * (3.0 - 2.0 * f);\n    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);\n}\nvoid main() \{\n    vec3 d = normalize(uFwd + uRight * (vNdc.x * uTan.x) + uUp * (vNdc.y * uTan.y));\n    if (d.y < 0.0 || uTimeStrength.y <= 0.001) \{ discard; }\n    float t = uTimeStrength.x;\n    vec3 col = vec3(0.0);\n    for (int layer = 0; layer < 3; layer++) \{\n        float fl = float(layer);\n        vec2 p = d.xz / (d.y + 0.25) * (3.2 + fl * 0.9);\n        float wave = noise(vec2(p.x * 1.3 + t * 0.05 * (1.0 + fl), fl * 7.0)) * 2.0 + sin(p.y * 1.7 + t * 0.15 + fl);\n        float ribbon = exp(-pow((p.y + wave * 0.55 - fl * 0.9) * 0.55, 2.0));\n        float streak = 0.55 + 0.45 * noise(vec2(p.x * 9.0, t * 0.4 + fl));\n        vec3 tint = mix(vec3(0.1, 1.0, 0.45), vec3(0.65, 0.25, 1.0), clamp(fl * 0.5 + d.y * 0.6, 0.0, 1.0));\n        col += tint * ribbon * streak * (0.9 - fl * 0.2);\n    }\n    col *= smoothstep(0.04, 0.35, d.y) * uTimeStrength.y * uRibbons;\n    vec3 q = d * 150.0;\n    vec3 cell = floor(q);\n    float h = hash3(cell);\n    float star = step(0.96, h) * (1.0 - smoothstep(0.0, 0.3, length(fract(q) - 0.5)));\n    star *= 0.6 + 0.4 * sin(uTimeStrength.x * 3.0 + h * 400.0);\n    col += vec3(0.85, 0.9, 1.0) * star * 3.0 * smoothstep(0.0, 0.15, d.y) * uTimeStrength.y;\n    float m = max(dot(d, normalize(uMoon)), 0.0);\n    col += vec3(0.8, 0.88, 1.0) * (smoothstep(0.99935, 0.99965, m) * 1.4 + pow(m, 160.0) * 0.25) * uTimeStrength.y;\n    FragColor = vec4(col, 1.0);\n}\n");
+}
+
+// one wandering puppet
+struct Walker {
+    x: Float,
+    z: Float,
+    heading: Float,
+    turn: Float,
+    pace: Float,
+    phase: Float,
+}
+
+struct Weather {
+    // 0.0 to 1.0 round the day: 0.25 sunrise, 0.5 noon, 0.75 sunset, 0.0 and 1.0 midnight
+    day: Float,
+    sun: Vec3,
+    daylight: Float,
+    night: Float,
+    top: Vec3,
+    horizon: Vec3,
+    ground: Vec3,
+}
+
+fn mix3(a: &Vec3, b: &Vec3, t: Float) -> Vec3 {
+    return Vec3 { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), z: lerp(a.z, b.z, t) };
+}
+
+fn weather_at(day: Float) -> Weather {
+    let angle = (day - 0.25f) * 6.2831853f;
+    let sun = Vec3 { x: cx(angle) * 0.85f, y: sx(angle), z: 0.45f }.normalize();
+    // how bright the day is: full above the horizon, a short warm dusk, then night
+    let daylight = clamp01(sun.y * 2.4f + 0.5f);
+    let night = clamp01(0.25f - sun.y * 2.6f);
+    let dusk = clamp01(1.0f - (sun.y * sun.y) * 18.0f) * (1.0f - night);
+    let day_top = Vec3 { x: 0.20f, y: 0.42f, z: 0.88f };
+    let night_top = Vec3 { x: 0.01f, y: 0.015f, z: 0.06f };
+    let day_horizon = Vec3 { x: 0.74f, y: 0.84f, z: 0.96f };
+    let night_horizon = Vec3 { x: 0.04f, y: 0.05f, z: 0.12f };
+    let dusk_horizon = Vec3 { x: 1.0f, y: 0.52f, z: 0.30f };
+    var top = mix3(&night_top, &day_top, daylight);
+    var horizon = mix3(&night_horizon, &day_horizon, daylight);
+    horizon = mix3(&horizon, &dusk_horizon, dusk * 0.75f);
+    top = mix3(&top, &Vec3 { x: 0.35f, y: 0.25f, z: 0.55f }, dusk * 0.4f);
+    let ground = Vec3 { x: 0.10f * daylight + 0.02f, y: 0.16f * daylight + 0.02f, z: 0.08f * daylight + 0.03f };
+    return Weather { day: day, sun: sun, daylight: daylight, night: night, top: top, horizon: horizon, ground: ground };
+}
+
+// Everything the player walks on and sees, drawn once per pass (the sun's shadow first, then the picture).
+struct Scene {
+    tree: Model,
+    crystal: Model,
+    lantern: Model,
+    windmill: Model,
+    puppet: Model,
+    trees: ModelInstances,
+    // where each tree stands: x, y, z, height, turn (five numbers a tree), worked out once a frame
+    tree_data: Vec<Float>,
+    tree_count: Int,
+    poses: Vec<Pose>,
+    walkers: Vec<Walker>,
+    puppet_count: Int,
+    anim_walk: Int,
+    anim_run: Int,
+}
+
+impl Scene {
+    // Works out where the trees stand round the player: where each stands and how big is worked out from the cell number alone, so they never move.
+    fn plant(&mut self, world: &VoxelWorld, px: Float, pz: Float, wanted: Int, clear_x: Float, clear_z: Float) {
+        self.tree_data.clear();
+        var side = 1;
+        while side * side < wanted * 3 { side = side + 1; }
+        let cell = 2.1f;
+        let c0x = ((px / cell) as Int) - side / 2;
+        let c0z = ((pz / cell) as Int) - side / 2;
+        var made = 0;
+        var i = 0;
+        while i < side && made < wanted {
+            var k = 0;
+            while k < side && made < wanted {
+                let ci = c0x + i;
+                let ck = c0z + k;
+                // about one cell in two has a tree
+                if scatter(ci, ck, 1) < 0.5f {
+                    let tx = ((ci as Float) + scatter(ci, ck, 2)) * cell;
+                    let tz = ((ck as Float) + scatter(ci, ck, 3)) * cell;
+                    // (a column that is not loaded yet is skipped: asking the world about one makes it generate the whole column)
+                    let cdx = tx - clear_x;
+                    let cdz = tz - clear_z;
+                    // (a clearing round the lamp)
+                    if world.is_loaded(tx as Int, tz as Int) && cdx * cdx + cdz * cdz > 8.0f * 8.0f {
+                        let ty = (world.surface_y(tx as Int, tz as Int) as Float) + 1.0f;
+                        // no trees in water
+                        if ty > (voxel_sea_level() as Float) + 1.5f {
+                            self.tree_data.push(tx);
+                            self.tree_data.push(ty);
+                            self.tree_data.push(tz);
+                            self.tree_data.push(2.4f + scatter(ci, ck, 4) * 2.4f);
+                            self.tree_data.push(scatter(ci, ck, 5) * 6.28f);
+                            made = made + 1;
+                        }
+                    }
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+    }
+
+    // Puts the trees seen by the pass being drawn (the camera's, or a light's) into the instance buffer. The buffer is emptied each time it is drawn,
+    // so every pass fills it again; what is seen is worked out against that pass's own view.
+    fn submit_trees(&mut self, eng: &mut Engine) {
+        self.trees.clear();
+        self.tree_count = 0;
+        var i = 0;
+        while i + 4 < self.tree_data.length() {
+            let added = eng.instance_add(&mut self.trees, &self.tree, self.tree_data.get(i), self.tree_data.get(i + 1), self.tree_data.get(i + 2), self.tree_data.get(i + 3), self.tree_data.get(i + 4));
+            if added { self.tree_count = self.tree_count + 1; }
+            i = i + 5;
+        }
+    }
+
+    fn wander(&mut self, world: &VoxelWorld, dt: Float, px: Float, pz: Float, time: Float) {
+        var i = 0;
+        while i < self.puppet_count {
+            var w = self.walkers.get(i);
+            w.turn = w.turn + (scatter(i, ((time * 0.5f) as Int), 9) - 0.5f) * 2.0f * dt;
+            if w.turn > 1.2f { w.turn = 1.2f; }
+            if w.turn < -1.2f { w.turn = -1.2f; }
+            w.heading = w.heading + w.turn * dt;
+            w.x = w.x + sx(w.heading) * w.pace * dt;
+            w.z = w.z + cx(w.heading) * w.pace * dt;
+            // a walker that strays too far from the player is carried round to the other side
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz > 55.0f * 55.0f {
+                w.x = px - dx * 0.9f;
+                w.z = pz - dz * 0.9f;
+            }
+            self.walkers.set(i, w);
+            i = i + 1;
+        }
+    }
+
+    fn pose_all(&mut self, time: Float) {
+        self.poses.clear();
+        var i = 0;
+        while i < self.puppet_count {
+            let w = self.walkers.get(i);
+            var anim = self.anim_walk;
+            if w.pace > 3.2f { anim = self.anim_run; }
+            self.poses.push(self.puppet.pose(anim, time * (0.8f + w.pace * 0.15f) + w.phase));
+            i = i + 1;
+        }
+    }
+
+    // draws the models; `shadow` leaves out what does not throw a shadow
+    fn draw(&mut self, eng: &mut Engine, world: &VoxelWorld, time: Float, px: Float, pz: Float) {
+        self.submit_trees(eng);
+        eng.draw_instances(&self.tree, &self.trees, 0.38f, 0.62f, 0.42f);
+        // windmills on a coarse grid, turning
+        let wc0 = ((px / 26.0f) as Int) - 3;
+        let wk0 = ((pz / 26.0f) as Int) - 3;
+        var wi = 0;
+        while wi < 7 {
+            var wk = 0;
+            while wk < 7 {
+                let a = wc0 + wi;
+                let b = wk0 + wk;
+                if scatter(a, b, 31) < 0.3f {
+                    let mx = ((a as Float) + 0.2f + scatter(a, b, 32) * 0.6f) * 26.0f;
+                    let mz = ((b as Float) + 0.2f + scatter(a, b, 33) * 0.6f) * 26.0f;
+                    if world.is_loaded(mx as Int, mz as Int) && eng.sphere_visible(mx, 8.0f, mz, 10.0f) {
+                        let my = (world.surface_y(mx as Int, mz as Int) as Float) + 1.0f;
+                        eng.draw_model_pose(&self.windmill, &self.windmill.pose(0, time), mx, my, mz, 7.0f, scatter(a, b, 34) * 6.28f, 1.0f, 1.0f, 1.0f);
+                    }
+                }
+                wk = wk + 1;
+            }
+            wi = wi + 1;
+        }
+        var i = 0;
+        while i < self.puppet_count {
+            let w = self.walkers.get(i);
+            var y = 0.0f;
+            if world.is_loaded(w.x as Int, w.z as Int) { y = (world.surface_y(w.x as Int, w.z as Int) as Float) + 1.0f; }
+            if y > 0.0f && eng.sphere_visible(w.x, y + 1.0f, w.z, 2.0f) {
+                eng.draw_model_pose(&self.puppet, &self.poses.get(i), w.x, y, w.z, 1.7f, w.heading, 1.0f, 1.0f, 1.0f);
+                eng.draw_model(&self.lantern, w.x + cx(w.heading) * 0.45f, y + 0.9f, w.z - sx(w.heading) * 0.45f, 0.5f, time, 1.0f, 1.0f, 1.0f);
+            }
+            i = i + 1;
+        }
+    }
+}
+
+fn scene_new(eng: &mut Engine, max_trees: Int, puppets: Int) -> Scene {
+    let puppet = model_load("assets/models/puppet.glb");
+    let anim_walk = puppet.animation("walk");
+    let anim_run = puppet.animation("run");
+    eng.make_instancing();
+    var walkers = Vec<Walker> { data: [], len: 0 };
+    var i = 0;
+    while i < 1000 {
+        walkers.push(Walker { x: (scatter(i, 1, 21) - 0.5f) * 90.0f, z: (scatter(i, 2, 22) - 0.5f) * 90.0f, heading: scatter(i, 3, 23) * 6.28f, turn: 0.0f, pace: 1.6f + scatter(i, 4, 24) * 2.4f, phase: scatter(i, 5, 25) * 2.0f });
+        i = i + 1;
+    }
+    return Scene {
+        tree: model_load("assets/models/tree.obj"),
+        crystal: model_load("assets/models/crystal.obj"),
+        lantern: model_load("assets/models/lantern.glb"),
+        windmill: model_load("assets/models/windmill.gltf"),
+        puppet: puppet,
+        trees: ModelInstances::new(max_trees + 1),
+        tree_data: Vec<Float> { data: [], len: 0 },
+        tree_count: 0,
+        poses: Vec<Pose> { data: [], len: 0 },
+        walkers: walkers,
+        puppet_count: puppets,
+        anim_walk: anim_walk,
+        anim_run: anim_run,
+    };
+}
+
+// The old block world, kept: run it with STRESS_VOXEL=1.
+fn run_voxel() {
+    var eng = Engine::start("Stress World (Marshmallow)", 1600, 900);
+    let seed = 20260;
+    var world = voxel_world_new(seed, 9);
+    world.enable_threads(4);
+    let isle = terrain_island_params(seed, 0, 0);
+    var px = isle.get(0);
+    var pz = isle.get(2);
+    world.preload(px, pz);
+    // a lamp post with a ring of pillars, a few steps from where you start: always there, so the lantern's shadows can be looked at
+    var lamp_x = px + 5.0f;
+    var lamp_z = pz + 3.0f;
+    // (where the ground under it is solid and not water)
+    var lamp_try = 0;
+    while lamp_try < 24 && (world.surface_y(lamp_x as Int, lamp_z as Int) as Float) < (voxel_sea_level() as Float) + 2.0f {
+        let la = (lamp_try as Float) * 0.7f;
+        lamp_x = px + cx(la) * (4.0f + (lamp_try as Float) * 0.5f);
+        lamp_z = pz + sx(la) * (4.0f + (lamp_try as Float) * 0.5f);
+        lamp_try = lamp_try + 1;
+    }
+    let lamp_y = (world.surface_y(lamp_x as Int, lamp_z as Int) as Float) + 1.0f;
+    print("lamp at {lamp_x}, {lamp_y}, {lamp_z}; player at {px}, {pz}, ground {world.surface_y(px as Int, pz as Int)}");
+    var py = (world.surface_y(px as Int, pz as Int) as Float) + 3.0f;
+
+    let ao = lit_ao_shader();
+    let atlas = Texture::load("assets/blocks.png");
+    atlas.set_nearest();
+    let sky = Sky::new();
+    let aurora = aurora_shader();
+    let screen_quad = Mesh::from_floats([-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f], 6);
+    let dot = sprite_dot_texture(32);
+
+    let max_trees = 4000;
+    var puppet_count = stress_env_int("STRESS_PUPPETS", 200);
+    var tree_want = stress_env_int("STRESS_TREES", 2500);
+    var scene = scene_new(&mut eng, max_trees, puppet_count);
+
+    // particles: fireflies drifting over the ground, sparks from a fountain, embers over the crowd
+    var flies = Particles::new(30000);
+    flies.gravity_y = 0.05f;
+    flies.drag = 0.8f;
+    var rain = Particles::new(14000);
+    rain.gravity_y = -26.0f;
+    var raining = false;
+    var sparks = Particles::new(20000);
+    sparks.gravity_y = -9.0f;
+    sparks.drag = 0.3f;
+
+    eng.enable_shadows(3072, 44.0f);
+    eng.enable_point_shadows(768, 12.0f);
+    eng.set_hemisphere(0.36f, 0.42f, 0.62f, 0.30f, 0.24f, 0.16f, 1.0f);
+    eng.set_msaa(4);
+    eng.fx.fog_start = 30.0f;
+    // the sky is not fogged: the haze would hide the stars and the aurora
+    eng.fx.sky_fog = 0.0f;
+    eng.fx.outline_width = 1.2f;
+
+    var pitch = -0.1f;
+    var vy = 0.0f;
+    var flying = false;
+    var captured = true;
+    eng.set_mouse_captured(true);
+    var last_mx = eng.mouse_x;
+    var last_my = eng.mouse_y;
+
+    // it starts at night, when the lamp matters (N changes the hour)
+    var day = 0.0f;
+    var yaw = (MathStress::atan2((lamp_x - px) as Double, (lamp_z - pz) as Double) as Float);
+    var time_rate = 0.004f;
+    var fog_on = true;
+    var ao_on = true;
+    var bloom_on = true;
+    var shadow_on = true;
+    var lamp_shadow_on = stress_env_int("STRESS_LAMPSHADOW", 1) == 1;
+    var aurora_on = true;
+    var outline_on = false;
+    var particles_on = true;
+    var fly_due = 0.0f;
+    var spark_due = 0.0f;
+    var rain_due = 0.0f;
+    var pieces_drawn = 0;
+    var pieces_total = 0;
+    var frames_seen = 0;
+
+    while eng.begin_frame() {
+        let dt = eng.dt;
+        let time = eng.time;
+        frames_seen = frames_seen + 1;
+        if eng.key_down(256) { eng.quit(); }
+
+        // ---- keys ----
+        if eng.key_pressed(70) { flying = !flying; }
+        if eng.key_pressed(78) {
+            // N: night, dawn, noon, dusk
+            if day < 0.1f || day > 0.9f { day = 0.27f; } else if day < 0.4f { day = 0.5f; } else if day < 0.65f { day = 0.74f; } else { day = 0.0f; }
+        }
+        // L: back beside the lamp, looking at it
+        if eng.key_pressed(76) {
+            px = lamp_x - 3.0f;
+            pz = lamp_z - 2.0f;
+            py = lamp_y + 1.0f;
+            vy = 0.0f;
+            yaw = (MathStress::atan2((lamp_x - px) as Double, (lamp_z - pz) as Double) as Float);
+            pitch = -0.15f;
+        }
+        if eng.key_pressed(84) { if time_rate < 0.01f { time_rate = 0.06f; } else { time_rate = 0.004f; } }
+        if eng.key_pressed(258) { captured = !captured; eng.set_mouse_captured(captured); }
+        if eng.key_pressed(49) { fog_on = !fog_on; }
+        if eng.key_pressed(50) { ao_on = !ao_on; }
+        if eng.key_pressed(51) { bloom_on = !bloom_on; }
+        if eng.key_pressed(52) { shadow_on = !shadow_on; }
+        if eng.key_pressed(53) { aurora_on = !aurora_on; }
+        if eng.key_pressed(54) { outline_on = !outline_on; }
+        if eng.key_pressed(55) { particles_on = !particles_on; }
+        if eng.key_pressed(82) { raining = !raining; }
+        if eng.key_pressed(56) { lamp_shadow_on = !lamp_shadow_on; }
+        if eng.key_pressed(91) { puppet_count = puppet_count - 20; }
+        if eng.key_pressed(93) { puppet_count = puppet_count + 20; }
+        if eng.key_pressed(45) { tree_want = tree_want - 400; }
+        if eng.key_pressed(61) { tree_want = tree_want + 400; }
+        if puppet_count < 0 { puppet_count = 0; }
+        if puppet_count > 1000 { puppet_count = 1000; }
+        if tree_want < 0 { tree_want = 0; }
+        if tree_want > max_trees { tree_want = max_trees; }
+        scene.puppet_count = puppet_count;
+
+        // ---- look and move ----
+        let mdx = eng.mouse_x - last_mx;
+        let mdy = eng.mouse_y - last_my;
+        last_mx = eng.mouse_x;
+        last_my = eng.mouse_y;
+        if captured || eng.mouse_down(1) {
+            yaw = yaw - mdx * 0.0026f;
+            pitch = pitch - mdy * 0.0026f;
+        }
+        if eng.key_down(263) { yaw = yaw + 1.6f * dt; }
+        if eng.key_down(262) { yaw = yaw - 1.6f * dt; }
+        if eng.key_down(265) { pitch = pitch + 1.2f * dt; }
+        if eng.key_down(264) { pitch = pitch - 1.2f * dt; }
+        if pitch > 1.45f { pitch = 1.45f; }
+        if pitch < -1.45f { pitch = -1.45f; }
+        // a snapshot run turns slowly by itself, so the picture is of something
+        if eng.snapshot_path != null { if stress_env_int("STRESS_YAW", 1000) != 1000 { yaw = (stress_env_int("STRESS_YAW", 0) as Float) / 100.0f; } pitch = (stress_env_int("STRESS_PITCH", -5) as Float) / 100.0f; }
+        let fx = sx(yaw);
+        let fz = cx(yaw);
+        var mx = 0.0f;
+        var mz = 0.0f;
+        if eng.key_down(87) { mx = mx + fx; mz = mz + fz; }
+        if eng.key_down(83) { mx = mx - fx; mz = mz - fz; }
+        if eng.key_down(68) { mx = mx - fz; mz = mz + fx; }
+        if eng.key_down(65) { mx = mx + fz; mz = mz - fx; }
+        var pace = 7.0f;
+        if eng.key_down(340) { pace = 16.0f; }
+        if flying { pace = pace * 2.5f; }
+        px = px + mx * pace * dt;
+        pz = pz + mz * pace * dt;
+        let ground = (world.surface_y(px as Int, pz as Int) as Float) + 1.0f;
+        if flying {
+            if eng.key_down(32) { py = py + pace * 0.6f * dt; }
+            if eng.key_down(341) { py = py - pace * 0.6f * dt; }
+            vy = 0.0f;
+        } else {
+            vy = vy - 24.0f * dt;
+            if eng.key_pressed(32) && py <= ground + 0.05f { vy = 8.5f; }
+            py = py + vy * dt;
+            if py < ground { py = ground; vy = 0.0f; }
+        }
+        // the world streams in round the player; a little each frame so no frame stalls
+        let streamed = world.update(px, pz, 6, 4);
+        day = day + time_rate * dt;
+        if day > 1.0f { day = day - 1.0f; }
+        if eng.snapshot_path != null { day = (stress_env_int("STRESS_DAY", 30) as Float) / 100.0f; }
+        let wx = weather_at(day);
+        eng.light_dir = Vec3 { x: 0.0f - wx.sun.x, y: 0.0f - wx.sun.y, z: 0.0f - wx.sun.z };
+        // after dark the light is the moon's: from the opposite side, dim and blue
+        if wx.sun.y < 0.0f { eng.light_dir = Vec3 { x: wx.sun.x, y: wx.sun.y * -1.0f, z: wx.sun.z }; }
+        eng.light_color = Vec3 { x: lerp(0.20f, 1.0f, wx.daylight), y: lerp(0.26f, 0.93f, wx.daylight), z: lerp(0.48f, 0.84f, wx.daylight) };
+        eng.ambient = Vec3 { x: lerp(0.12f, 0.34f, wx.daylight), y: lerp(0.14f, 0.33f, wx.daylight), z: lerp(0.26f, 0.42f, wx.daylight) };
+        eng.shadow_strength = 0.0f;
+        if shadow_on { eng.shadow_strength = 0.75f; }
+
+        // ---- simulate ----
+        eng.stats.begin("crowd");
+        scene.wander(&world, dt, px, pz, time);
+        scene.pose_all(time);
+        eng.stats.end("crowd");
+        eng.stats.begin("trees");
+        scene.plant(&world, px, pz, tree_want, lamp_x, lamp_z);
+        eng.stats.end("trees");
+        eng.stats.begin("particles");
+        if particles_on {
+            fly_due = fly_due + dt * 600.0f;
+            while fly_due >= 1.0f {
+                fly_due = fly_due - 1.0f;
+                let a = flies.random() * 6.2831853f;
+                let r = 2.0f + flies.random() * 38.0f;
+                let fxp = px + cx(a) * r;
+                let fzp = pz + sx(a) * r;
+                var fyp = py;
+                if world.is_loaded(fxp as Int, fzp as Int) { fyp = (world.surface_y(fxp as Int, fzp as Int) as Float) + 1.0f + flies.random() * 3.0f; }
+                flies.emit(fxp, fyp, fzp, (flies.random() - 0.5f) * 0.6f, 0.1f, (flies.random() - 0.5f) * 0.6f, 6.0f, 0.07f, 0.04f, 0.75f, 1.0f, 0.35f, 0.0f, 0.95f, 1.0f, 0.5f, 0.9f);
+            }
+            spark_due = spark_due + dt * 300.0f;
+            while spark_due >= 1.0f {
+                spark_due = spark_due - 1.0f;
+                sparks.spray(2, px + fx * 8.0f, ground + 0.3f, pz + fz * 8.0f, 0.0f, 1.0f, 0.0f, 0.3f, 7.0f, 11.0f, 1.0f, 2.0f, 0.2f, 0.04f, 1.0f, 0.8f, 0.4f, 1.0f, 0.8f, 0.3f, 0.7f, 0.0f);
+            }
+        }
+        if raining {
+            rain_due = rain_due + dt * 4500.0f;
+            while rain_due >= 1.0f {
+                rain_due = rain_due - 1.0f;
+                let ra = rain.random() * 6.2831853f;
+                let rr = rain.random() * 22.0f;
+                rain.emit(px + cx(ra) * rr, py + 14.0f + rain.random() * 4.0f, pz + sx(ra) * rr, 0.0f, -22.0f, 0.0f, 0.9f, 0.03f, 0.03f, 0.7f, 0.8f, 1.0f, 0.55f, 0.7f, 0.8f, 1.0f, 0.25f);
+            }
+        }
+        rain.update(dt);
+        flies.update(dt);
+        sparks.update(dt);
+        eng.stats.end("particles");
+
+        // ---- lights: the lanterns nearest the player, warm, at night ----
+        var near_count = 0;
+        // the lamp is light 0 (the one that throws shadows) while you are near it; else the nearest lantern is
+        let lamp_dx = lamp_x - px;
+        let lamp_dz = lamp_z - pz;
+        let lamp_near = lamp_dx * lamp_dx + lamp_dz * lamp_dz < 22.0f * 22.0f;
+        if lamp_near {
+            eng.add_light(lamp_x, lamp_y + 3.2f, lamp_z, 12.0f, 1.0f, 0.72f, 0.38f);
+            near_count = 1;
+        }
+        var nearest = 0 - 1;
+        var nearest_d = 22.0f * 22.0f;
+        var ni = 0;
+        while ni < scene.puppet_count {
+            let w = scene.walkers.get(ni);
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz < nearest_d && world.is_loaded(w.x as Int, w.z as Int) {
+                nearest_d = dx * dx + dz * dz;
+                nearest = ni;
+            }
+            ni = ni + 1;
+        }
+        if nearest >= 0 && !lamp_near {
+            let w = scene.walkers.get(nearest);
+            eng.add_light(w.x, (world.surface_y(w.x as Int, w.z as Int) as Float) + 1.4f, w.z, 7.0f, 1.0f, 0.72f, 0.38f);
+            near_count = 1;
+        }
+        var li = 0;
+        while li < scene.puppet_count && near_count < 7 {
+            let w = scene.walkers.get(li);
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz < 22.0f * 22.0f && (li != nearest || lamp_near) {
+                if world.is_loaded(w.x as Int, w.z as Int) {
+                    let ly = (world.surface_y(w.x as Int, w.z as Int) as Float) + 1.4f;
+                    eng.add_light(w.x, ly, w.z, 7.0f, 1.0f, 0.72f, 0.38f);
+                    near_count = near_count + 1;
+                }
+            }
+            li = li + 1;
+        }
+
+        // ---- post effects ----
+        let cam_forward_sun = fx * cx(pitch) * wx.sun.x + sx(pitch) * wx.sun.y + fz * cx(pitch) * wx.sun.z;
+        eng.fx.fog_density = 0.0f;
+        if fog_on { eng.fx.fog_density = 0.011f + wx.night * 0.01f; }
+        eng.fx.ssao = 0.0f;
+        if ao_on { eng.fx.ssao = 1.5f; eng.fx.ssao_radius = 0.9f; }
+        eng.fx.bloom = 0.0f;
+        if bloom_on { eng.fx.bloom = 0.45f; eng.fx.bloom_threshold = 0.8f; }
+        eng.fx.outline = 0.0f;
+        if outline_on { eng.fx.outline = 0.7f; }
+        // colour grading by the hour: warm and a touch richer at dusk and dawn, cool and muted at night
+        let dusk_amount = clamp01(1.0f - wx.sun.y * wx.sun.y * 14.0f) * (1.0f - wx.night);
+        eng.fx.saturation = 1.0f + dusk_amount * 0.18f - wx.night * 0.25f;
+        eng.fx.contrast = 1.06f;
+        eng.fx.tint_r = 1.0f + dusk_amount * 0.08f - wx.night * 0.08f;
+        eng.fx.tint_g = 1.0f - dusk_amount * 0.02f;
+        eng.fx.tint_b = 1.0f - dusk_amount * 0.08f + wx.night * 0.1f;
+        // looking toward the sun the haze glows warm
+        let toward = clamp01(cam_forward_sun);
+        eng.fx.fog_r = lerp(wx.horizon.x, 1.0f, toward * 0.5f * wx.daylight);
+        eng.fx.fog_g = lerp(wx.horizon.y, 0.82f, toward * 0.4f * wx.daylight);
+        eng.fx.fog_b = lerp(wx.horizon.z, 0.6f, toward * 0.5f * wx.daylight);
+        eng.fx.vignette = 0.45f;
+        eng.fx.grain = 0.03f;
+
+        // ---- the picture: stage 0 is the sun's shadow, stage 1 what you see ----
+        eng.stats.begin("world");
+        let eye_y = py + 0.9f;
+        let cam = Camera3::look(px, eye_y, pz, px + fx * cx(pitch), eye_y + sx(pitch), pz + fz * cx(pitch));
+        var stage = 0;
+        // the stages: 0 the sun's shadow, 1 to 6 the six faces of the nearest lantern's shadow, 7 the picture
+        while stage < 8 {
+            var drawing = true;
+            if stage == 0 {
+                drawing = shadow_on && eng.begin_shadow(px, py, pz);
+            } else if stage <= 6 {
+                drawing = lamp_shadow_on && near_count > 0 && eng.begin_point_shadow(stage - 1, 0);
+            } else {
+                eng.begin_3d(&cam, wx.horizon.x, wx.horizon.y, wx.horizon.z);
+                let forward = cam.forward();
+                let right = forward.cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
+                let up = right.cross(&forward).normalize();
+                let tan_y = sx(cam.fov * 0.5f) / cx(cam.fov * 0.5f);
+                let tan_x = tan_y * (eng.width as Float) / (eng.height as Float);
+                sky.draw(&right, &up, &forward, tan_x, tan_y, &wx.sun, &wx.top, &wx.horizon, &wx.ground, time);
+                if wx.night > 0.05f {
+                    aurora.use_program();
+                    aurora.set_vec3("uRight", &right);
+                    aurora.set_vec3("uUp", &up);
+                    aurora.set_vec3("uFwd", &forward);
+                    aurora.set_vec2("uTan", tan_x, tan_y);
+                    aurora.set_vec2("uTimeStrength", time, wx.night);
+                    aurora.set_vec3("uMoon", &Vec3 { x: 0.0f - wx.sun.x, y: 0.0f - wx.sun.y, z: 0.0f - wx.sun.z });
+                    eng.begin_blend(true);
+                    screen_quad.draw();
+                    eng.end_blend();
+                }
+            }
+            if drawing {
+                eng.use_shader(&ao);
+                atlas.bind();
+                if stage <= 6 {
+                    // (a shadow is cast by everything round the player, seen from the light)
+                    let cast = world.draw_visible(&eng.light_vp);
+                } else {
+                    ao.set_vec3("uTint", &Vec3 { x: 0.95f, y: 0.93f, z: 0.96f });
+                    pieces_drawn = world.draw_visible(&eng.view_projection);
+                }
+                scene.draw(&mut eng, &world, time, px, pz);
+                // the lamp post and the pillars round it
+                eng.draw_box(lamp_x, lamp_y + 1.5f, lamp_z, 0.09f, 1.5f, 0.09f, 0.22f, 0.22f, 0.25f);
+                eng.draw_model(&scene.lantern, lamp_x, lamp_y + 2.9f, lamp_z, 0.8f, time * 0.2f, 1.0f, 1.0f, 1.0f);
+                var pillar = 0;
+                while pillar < 6 {
+                    let pa = (pillar as Float) * 1.0471976f + 0.3f;
+                    let pxx = lamp_x + cx(pa) * 3.2f;
+                    let pzz = lamp_z + sx(pa) * 3.2f;
+                    if world.is_loaded(pxx as Int, pzz as Int) {
+                        let pyy = (world.surface_y(pxx as Int, pzz as Int) as Float) + 1.0f;
+                        eng.draw_box(pxx, pyy + 1.1f, pzz, 0.5f, 1.1f, 0.5f, 0.78f, 0.74f, 0.7f);
+                    }
+                    pillar = pillar + 1;
+                }
+                // a crystal and a windmill where you started, so there is something to walk back to
+                eng.draw_model(&scene.crystal, px + fx * 8.0f, ground, pz + fz * 8.0f, 2.2f, time * 0.5f, 0.65f, 0.55f, 0.95f);
+            }
+            if stage == 0 {
+                if drawing { eng.end_shadow(); }
+            } else if stage <= 6 {
+                if drawing { eng.end_point_shadow(); }
+            } else {
+                eng.begin_blend(false);
+                eng.alpha = 0.62f;
+                eng.set_alpha(&ao, 1.0f);
+                eng.use_shader(&ao);
+                atlas.bind();
+                world.draw_water(&eng.view_projection, eng.eye.x, eng.eye.z);
+                eng.end_blend();
+                if particles_on {
+                    flies.draw_3d(&eng.view, &eng.projection, &dot, true);
+                    sparks.draw_3d(&eng.view, &eng.projection, &dot, true);
+                    rain.draw_3d(&eng.view, &eng.projection, &dot, false);
+                }
+                eng.end_3d();
+            }
+            stage = stage + 1;
+        }
+        pieces_total = world.piece_count();
+        eng.stats.end("world");
+
+        // ---- the 2D layer ----
+        eng.begin_2d();
+        eng.batch.rect(10.0f, 10.0f, 560.0f, 168.0f, 0.97f, 0.95f, 0.90f, 0.86f);
+        eng.batch.line(10.0f, 178.0f, 570.0f, 178.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
+        eng.end_2d();
+        eng.text("STRESS WORLD", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{ft_fmt1(eng.frame_ms())} ms   {eng.fps()} fps   worst {ft_fmt1(eng.stats.max_ms())} ms", 20.0f, 38.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("world {pieces_drawn}/{pieces_total} pieces, {world.triangle_count()} triangles   (loading {streamed} this frame)", 20.0f, 60.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{scene.tree_count} trees   {scene.puppet_count} puppets   {flies.count + sparks.count + rain.count} particles   {near_count} lanterns lit", 20.0f, 82.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("time of day {ft_fmt1(day * 24.0f)} h   fly: {flying}   (T time, F fly)", 20.0f, 104.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("1 fog {fog_on}  2 ao {ao_on}  3 bloom {bloom_on}  4 shadows {shadow_on}  5 aurora {aurora_on}", 20.0f, 126.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("[ ] puppets  - = trees  6 outlines  7 particles  R rain  8 lamp shadow  Tab mouse  N hour  L to the lamp  Esc quits", 20.0f, 148.0f, 0.36f, 0.22f, 0.62f);
+        eng.end_frame();
+    }
+    print("stress world: {eng.stats.report()}");
+    world.shutdown();
+    eng.stop();
+}
+
+pub fn main() {
+    if EnvStress::getenv("STRESS_VOXEL") != null {
+        run_voxel();
+    } else if EnvStress::getenv("STRESS_DRAW") != null {
+        run_draw();
+    } else {
+        run_real();
+    }
+}

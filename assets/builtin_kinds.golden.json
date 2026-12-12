@@ -2703,5 +2703,21 @@
  ],
  "new:emitter": {"prefab": "emitter", "name": "emitter", "x": 3.299999952316284, "y": 1.0, "z": -1.2000000476837158, "rate": 30.0, "burst": 0.0, "burst_every": 0.0, "dir_x": 0.0, "dir_y": 1.0, "dir_z": 0.0, "spread": 0.4, "speed_min": 1.0, "speed_max": 2.5, "life_min": 0.8, "life_max": 1.6, "size0": 0.25, "size1": 0.0, "r0": 0.96, "g0": 0.75, "b0": 0.23, "a0": 1.0, "r1": 0.49, "g1": 0.34, "b1": 0.75, "a1": 0.0, "gravity": -1.5, "drag": 0.3, "radius": 0.1, "additive": 0.0},
  "new:model": {"prefab": "model", "name": "model", "model": "", "x": 3.299999952316284, "y": 0.0, "z": -1.2000000476837158, "height": 1.5, "yaw": 0.0},
- "new:terrain": {"prefab": "terrain", "name": "endless islands", "seed": 1234.0, "radius": 4.0}
+ "new:terrain": {"prefab": "terrain", "name": "endless islands", "seed": 1234.0, "radius": 4.0},
+ "new:sun": {
+  "prefab": "sun",
+  "name": "sun",
+  "x": 3.299999952316284,
+  "y": 12,
+  "z": -1.2000000476837158,
+  "azimuth": 55,
+  "elevation": 53,
+  "strength": 1,
+  "r": 1,
+  "g": 0.97,
+  "b": 0.9,
+  "amb_r": 0.54,
+  "amb_g": 0.51,
+  "amb_b": 0.64
+ }
 }

@@ -567,7 +567,27 @@ fn draw_box(lit: &Shader, cube: &Mesh, vp: &Mat4, cx: Float, cy: Float, cz: Floa
 
 // Draws the scene in the view's rectangle of the window with the orbit camera: a ground grid, every entity as boxes, and a purple frame around the selected one.
 fn render_3d(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, v: &View, entities: &Vec<SceneEntity>, sel: &Vec<Int>, win_w: Int, win_h: Int, handles: &Vec<Float>, hot: Int, tw: &TerrainWorld, tw_on: Bool, palette: &Texture, world_on: Bool, vworld: &VoxelWorld, ao: &Shader, atlas: &Texture, shadow: &mut ShadowMap, shadows_on: Bool, sky: &Sky, sky_on: Bool, seconds: Float, emitters: &mut Vec<Emitter>, dot: &Texture, particles_on: Bool) {
-    let sun = Vec3 { x: -0.5f, y: -0.8f, z: -0.35f };
+    // the light of the scene: a `sun` entity (the first one) sets where the sun stands, its colour and strength and the ambient light; without one, the editor's own
+    var sun = Vec3 { x: -0.5f, y: -0.8f, z: -0.35f };
+    var sun_col = Vec3 { x: 1.0f, y: 0.97f, z: 0.9f };
+    var amb = Vec3 { x: 0.54f, y: 0.51f, z: 0.64f };
+    var amb_ao = Vec3 { x: 0.44f, y: 0.41f, z: 0.54f };
+    var si = 0;
+    while si < entities.length() {
+        let se = entities.get(si);
+        if se.prefab == "sun" {
+            let az = scene_num(&se, "azimuth", 55.0f) * 0.01745329f;
+            let el = scene_num(&se, "elevation", 53.0f) * 0.01745329f;
+            let ce = Math::cos(el as Double) as Float;
+            sun = Vec3 { x: 0.0f - ce * (Math::sin(az as Double) as Float), y: 0.0f - (Math::sin(el as Double) as Float), z: 0.0f - ce * (Math::cos(az as Double) as Float) };
+            let strength = scene_num(&se, "strength", 1.0f);
+            sun_col = Vec3 { x: scene_num(&se, "r", 1.0f) * strength, y: scene_num(&se, "g", 0.97f) * strength, z: scene_num(&se, "b", 0.9f) * strength };
+            amb = Vec3 { x: scene_num(&se, "amb_r", 0.54f), y: scene_num(&se, "amb_g", 0.51f), z: scene_num(&se, "amb_b", 0.64f) };
+            amb_ao = Vec3 { x: amb.x * 0.815f, y: amb.y * 0.815f, z: amb.z * 0.84f };
+            break;
+        }
+        si = si + 1;
+    }
     let eye = cam.eye();
     let proj = Mat4::perspective(FOV_DEG * 3.14159265f / 180.0f, v.w / v.h, 0.1f, 500.0f);
     let view = Mat4::look_at(&eye, &Vec3 { x: cam.tx, y: cam.ty, z: cam.tz }, &Vec3 { x: 0.0f, y: 1.0f, z: 0.0f });
@@ -621,10 +641,10 @@ fn render_3d(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, v: &View, e
     shadow.apply(lit, shadows_on);
     shadow.apply(ao, shadows_on);
     lit.use_program();
-    lit.set_vec3("uLightDir", &Vec3 { x: -0.5f, y: -0.8f, z: -0.35f });
-    lit.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 0.97f, z: 0.9f });
+    lit.set_vec3("uLightDir", &sun);
+    lit.set_vec3("uLightColor", &sun_col);
     lit.set_vec3("uViewPos", &eye);
-    lit.set_vec3("uAmbient", &Vec3 { x: 0.54f, y: 0.51f, z: 0.64f });
+    lit.set_vec3("uAmbient", &amb);
     // the `light` entities of the level (up to eight) shine on what is near them
     var light_n = 0;
     var lj = 0;
@@ -644,10 +664,10 @@ fn render_3d(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, v: &View, e
         ao.use_program();
         ao.set_mat4("uMVP", &vp);
         ao.set_mat4("uModel", &Mat4::identity());
-        ao.set_vec3("uLightDir", &Vec3 { x: -0.5f, y: -0.8f, z: -0.35f });
-        ao.set_vec3("uLightColor", &Vec3 { x: 1.0f, y: 0.97f, z: 0.9f });
+        ao.set_vec3("uLightDir", &sun);
+        ao.set_vec3("uLightColor", &sun_col);
         ao.set_vec3("uViewPos", &eye);
-        ao.set_vec3("uAmbient", &Vec3 { x: 0.44f, y: 0.41f, z: 0.54f });
+        ao.set_vec3("uAmbient", &amb_ao);
         ao.set_vec3("uTint", &Vec3 { x: 0.95f, y: 0.93f, z: 0.96f });
         atlas.bind();
         let drawn = vworld.draw_visible(&vp);
@@ -724,6 +744,41 @@ fn render_3d(lit: &Shader, cube: &Mesh, white: &Texture, cam: &Cam3, v: &View, e
             }
         }
         fi = fi + 1;
+    }
+    // what a selected light reaches (a ring on the ground and one at its height), and which way a selected sun shines (a beam of small blocks towards where it points)
+    var li2 = 0;
+    while li2 < sel.length() {
+        if sel.get(li2) >= 0 && sel.get(li2) < entities.length() {
+            let le2 = entities.get(sel.get(li2));
+            let gold = Vec3 { x: 0.96f, y: 0.75f, z: 0.23f };
+            if le2.prefab == "light" {
+                let lx = scene_num(&le2, "x", 0.0f);
+                let ly = scene_num(&le2, "y", 2.5f);
+                let lz = scene_num(&le2, "z", 0.0f);
+                let reach = scene_num(&le2, "reach", 10.0f);
+                var k = 0;
+                while k < 48 {
+                    let a = (k as Float) * 0.1309f;
+                    let ca = Math::cos(a as Double) as Float;
+                    let sa = Math::sin(a as Double) as Float;
+                    draw_box(lit, cube, &vp, lx + ca * reach, 0.03f, lz + sa * reach, 0.05f, 0.03f, 0.05f, &gold);
+                    draw_box(lit, cube, &vp, lx + ca * reach, ly, lz + sa * reach, 0.05f, 0.05f, 0.05f, &gold);
+                    k = k + 1;
+                }
+            }
+            if le2.prefab == "sun" {
+                let sx0 = scene_num(&le2, "x", 0.0f);
+                let sy0 = scene_num(&le2, "y", 12.0f);
+                let sz0 = scene_num(&le2, "z", 0.0f);
+                var k = 1;
+                while k <= 12 {
+                    let d = (k as Float) * 1.2f;
+                    draw_box(lit, cube, &vp, sx0 + sun.x * d, sy0 + sun.y * d, sz0 + sun.z * d, 0.12f, 0.12f, 0.12f, &gold);
+                    k = k + 1;
+                }
+            }
+        }
+        li2 = li2 + 1;
     }
     draw_gizmo(lit, cube, &vp, handles, cam.dist * 0.1f, hot);
     GL11V::glDisable(3089);

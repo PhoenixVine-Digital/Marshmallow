@@ -811,6 +811,74 @@
       "map": {
         "draw": []
       }
+    },
+    {
+      "name": "sun",
+      "category": "behaviour",
+      "marker": true,
+      "fields": [
+        {
+          "name": "y",
+          "type": "float",
+          "default": 12.0
+        },
+        {
+          "name": "azimuth",
+          "type": "float",
+          "default": 55.0
+        },
+        {
+          "name": "elevation",
+          "type": "float",
+          "default": 53.0
+        },
+        {
+          "name": "strength",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "r",
+          "type": "float",
+          "default": 1.0
+        },
+        {
+          "name": "g",
+          "type": "float",
+          "default": 0.97
+        },
+        {
+          "name": "b",
+          "type": "float",
+          "default": 0.9
+        },
+        {
+          "name": "amb_r",
+          "type": "float",
+          "default": 0.54
+        },
+        {
+          "name": "amb_g",
+          "type": "float",
+          "default": 0.51
+        },
+        {
+          "name": "amb_b",
+          "type": "float",
+          "default": 0.64
+        }
+      ],
+      "parts": [
+        {
+          "cx": "x",
+          "cy": "y?12",
+          "cz": "z",
+          "hx": 0.3,
+          "hy": 0.3,
+          "hz": 0.3,
+          "colour": 2
+        }
+      ]
     }
   ]
 }

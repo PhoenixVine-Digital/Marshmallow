@@ -1,0 +1,263 @@
+// stress-draw: a benchmark for the engine's draw path, not a game. Run with `STRESS_DRAW=1 ENGINE_VSYNC=0 ./gradlew run`.
+// Each phase draws the same kind of load for a while and prints the CPU time spent submitting it and the whole frame time, so the numbers show
+// what one draw call, one shader switch or one particle costs. It quits by itself and prints a table.
+use engine;
+use graphics;
+use particles;
+use math;
+
+// phase kinds: 0 = engine draw_box (the easy path), 1 = use_shader + own uniforms + Mesh.draw per object, 2 = instanced, one draw call,
+// 3 = particles update + draw
+struct DrawPhase {
+    name: String,
+    kind: Int,
+    n: Int,
+}
+
+fn phase(name: String, kind: Int, n: Int) -> DrawPhase {
+    return DrawPhase { name: name, kind: kind, n: n };
+}
+
+fn ms_of(nanos: Long) -> Float {
+    return (nanos as Float) / 1000000.0f;
+}
+
+// the wave grid: n x n vertices of 8 floats, moving with time t
+fn grid_verts(n: Int, t: Float) -> [Float] {
+    var v = [0.0f; n * n * 8];
+    var y = 0;
+    while y < n {
+        var x = 0;
+        while x < n {
+            let o = (y * n + x) * 8;
+            v[o] = (x as Float) * 0.5f - 32.0f;
+            v[o + 1] = Math::sin(((x as Float) * 0.2f + t * 2.0f) as Double) as Float * 0.8f;
+            v[o + 2] = (y as Float) * 0.5f + 5.0f;
+            v[o + 4] = 1.0f;
+            v[o + 6] = (x as Float) / 127.0f;
+            v[o + 7] = (y as Float) / 127.0f;
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return v;
+}
+
+fn grid_indices(n: Int) -> [Int] {
+    var idx = [0; (n - 1) * (n - 1) * 6];
+    var k = 0;
+    var y = 0;
+    while y < n - 1 {
+        var x = 0;
+        while x < n - 1 {
+            let a = y * n + x;
+            idx[k] = a; idx[k + 1] = a + n; idx[k + 2] = a + 1;
+            idx[k + 3] = a + 1; idx[k + 4] = a + n; idx[k + 5] = a + n + 1;
+            k = k + 6;
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return idx;
+}
+
+pub fn run_draw() {
+    var eng = Engine::start("Stress Draw (Marshmallow)", 1280, 720);
+    let cube = Mesh::unit_cube_lit();
+    let inst = Mesh::unit_cube_lit();
+    let buf = InstanceBuffer::new(60000);
+    inst.attach_instances(&buf, 4);
+    let dot = sprite_dot_texture(32);
+    var parts = Particles::new(200000);
+    parts.gravity_y = -2.0f;
+    // a 128 x 128 grid of lit vertices (pos, normal, uv) that the dynamic-mesh phases rewrite every frame
+    let gn = 128;
+    var gverts = grid_verts(gn, 0.0f);
+    let puppet = model_load("assets/models/puppet.glb");
+    let walk = puppet.animation("walk");
+    var gmesh = Mesh::from_indexed_lit(grid_verts(gn, 0.0f), grid_indices(gn));
+
+    var phases = Vec<DrawPhase> { data: [], len: 0 };
+    phases.push(phase("draw_box x500", 0, 500));
+    phases.push(phase("draw_box x2000", 0, 2000));
+    phases.push(phase("draw_box x8000", 0, 8000));
+    phases.push(phase("use_shader+mesh x500", 1, 500));
+    phases.push(phase("use_shader+mesh x2000", 1, 2000));
+    phases.push(phase("use_shader+mesh x8000", 1, 8000));
+    phases.push(phase("use_shader+mesh 7 lights x2000", 4, 2000));
+    phases.push(phase("instanced x2000", 2, 2000));
+    phases.push(phase("instanced x50000", 2, 50000));
+    phases.push(phase("mesh fill only 128x128 (control)", 7, 128));
+    phases.push(phase("mesh update_indexed_lit 128x128", 5, 128));
+    phases.push(phase("mesh create+delete 128x128", 6, 128));
+    phases.push(phase("mesh update_vertices(&) 128x128", 8, 128));
+    phases.push(phase("fill-bound scene, 0 lights", 9, 0));
+    phases.push(phase("fill-bound scene, 1 light", 9, 1));
+    phases.push(phase("fill-bound scene, 4 lights", 9, 4));
+    phases.push(phase("fill-bound scene, 8 lights", 9, 8));
+    phases.push(phase("skinned: pose only x50", 10, 50));
+    phases.push(phase("skinned: pose only x200", 10, 200));
+    phases.push(phase("skinned: pose+draw x50", 11, 50));
+    phases.push(phase("skinned: pose+draw x200", 11, 200));
+    phases.push(phase("skinned: pose+draw x800", 11, 800));
+    phases.push(phase("fill-bound, 8 short-reach lights", 12, 8));
+    phases.push(phase("particles 10000", 3, 10000));
+    phases.push(phase("particles 50000", 3, 50000));
+    phases.push(phase("particles 150000", 3, 150000));
+
+    let warm = 15;
+    let measure = 45;
+    var pi = 0;
+    var frame = 0;
+    var t_submit = 0L;
+    var t_update = 0L;
+    var t_frame = 0L;
+    var last = EnvStress::nanoTime();
+    var report = "";
+    eng.set_hemisphere(0.4f, 0.45f, 0.6f, 0.2f, 0.2f, 0.2f, 1.0f);
+
+    while eng.begin_frame() {
+        let now = EnvStress::nanoTime();
+        let dt_nanos = now - last;
+        last = now;
+        if pi >= phases.length() { eng.quit(); }
+        if pi < phases.length() {
+            let ph = phases.get(pi);
+            let cam = Camera3::look(0.0f, 30.0f, -60.0f, 0.0f, 10.0f, 30.0f);
+            if ph.kind == 12 {
+                // eight small lights (reach 6) spread over the slabs: most pixels are out of reach of every one of them
+                var li = 0;
+                while li < ph.n { eng.add_light(-28.0f + (li as Float) * 8.0f, 8.0f, 33.0f, 6.0f, 1.5f, 1.2f, 0.9f); li = li + 1; }
+            }
+            if ph.kind == 9 {
+                // lights go in before begin_3d, which uploads them
+                var li = 0;
+                while li < ph.n { eng.add_light(-20.0f + (li as Float) * 6.0f, 8.0f, 15.0f, 40.0f, 1.5f, 1.2f, 0.9f); li = li + 1; }
+            }
+            eng.begin_3d(&cam, 0.5f, 0.6f, 0.8f);
+            let t0 = EnvStress::nanoTime();
+            var tu = 0L;
+            if ph.kind == 0 {
+                var i = 0;
+                while i < ph.n {
+                    let fi = i as Float;
+                    eng.draw_box((fi % 100.0f) * 0.9f - 45.0f, ((i / 100) as Float) * 0.7f, ((i / 1000) as Float) * 3.0f + 20.0f, 0.3f, 0.3f, 0.3f, (fi % 7.0f) / 7.0f, 0.5f, 0.8f);
+                    i = i + 1;
+                }
+            }
+            if ph.kind == 4 {
+                var li = 0;
+                while li < 7 { eng.add_light(-30.0f + (li as Float) * 10.0f, 5.0f, 10.0f, 25.0f, 2.0f, 1.5f, 1.0f); li = li + 1; }
+            }
+            if ph.kind == 1 || ph.kind == 4 {
+                // a shader switch per object, as a scene with many different materials would do
+                var i = 0;
+                while i < ph.n {
+                    let fi = i as Float;
+                    var model = Mat4::translation((fi % 100.0f) * 0.9f - 45.0f, ((i / 100) as Float) * 0.7f, ((i / 1000) as Float) * 3.0f + 20.0f);
+                    model.m00 = 0.6f; model.m11 = 0.6f; model.m22 = 0.6f;
+                    eng.use_shader(&eng.lit);
+                    eng.lit.set_mat4("uMVP", &eng.view_projection.multiply(&model));
+                    eng.lit.set_mat4("uModel", &model);
+                    eng.lit.set_vec3("uTint", &Vec3 { x: (fi % 7.0f) / 7.0f, y: 0.5f, z: 0.8f });
+                    cube.draw();
+                    i = i + 1;
+                }
+            }
+            if ph.kind == 2 {
+                buf.clear();
+                var i = 0;
+                while i < ph.n {
+                    let fi = i as Float;
+                    buf.add_scaled_rotated_y((fi % 200.0f) * 0.45f - 45.0f, ((i / 200) as Float) * 0.35f, ((i / 2000) as Float) * 3.0f + 20.0f, fi, 0.6f);
+                    i = i + 1;
+                }
+                eng.use_shader(&eng.lit);
+                let n = buf.upload();
+                inst.draw_instanced(n);
+            }
+            if ph.kind >= 5 && ph.kind <= 8 {
+                let wt = eng.time;
+                let u0 = EnvStress::nanoTime();
+                if ph.kind == 5 {
+                    // what the old API needs: two fresh arrays handed over every frame
+                    gmesh.update_indexed_lit(grid_verts(gn, wt), grid_indices(gn));
+                }
+                if ph.kind == 6 {
+                    gmesh.delete();
+                    gmesh = Mesh::from_indexed_lit(grid_verts(gn, wt), grid_indices(gn));
+                }
+                if ph.kind == 7 || ph.kind == 8 {
+                    // rewrite the caller's own array in place
+                    var wy = 0;
+                    while wy < gn {
+                        var wx = 0;
+                        while wx < gn {
+                            gverts[(wy * gn + wx) * 8 + 1] = Math::sin(((wx as Float) * 0.2f + wt * 2.0f) as Double) as Float * 0.8f;
+                            wx = wx + 1;
+                        }
+                        wy = wy + 1;
+                    }
+                    if ph.kind == 8 { gmesh.update_vertices(&gverts); }
+                }
+                tu = EnvStress::nanoTime() - u0;
+                eng.use_shader(&eng.lit);
+                eng.lit.set_mat4("uMVP", &eng.view_projection);
+                eng.lit.set_mat4("uModel", &Mat4::identity());
+                gmesh.draw();
+            }
+            if ph.kind == 9 || ph.kind == 12 {
+                // screen-sized slabs drawn far to near, so every pixel is shaded many times: the cost of the lighting loop shows up as frame time
+                var slab = 0;
+                while slab < 24 {
+                    eng.draw_box(0.0f, 10.0f, 80.0f - (slab as Float) * 2.0f, 60.0f, 40.0f, 0.5f, 0.6f, 0.7f, 0.5f);
+                    slab = slab + 1;
+                }
+            }
+            if ph.kind == 10 || ph.kind == 11 {
+                // a crowd: each one in its own place in the walk cycle
+                var ci = 0;
+                while ci < ph.n {
+                    let pose = puppet.pose(walk, eng.time * 0.9f + (ci as Float) * 0.37f);
+                    if ph.kind == 11 {
+                        eng.draw_model_pose(&puppet, &pose, ((ci % 40) as Float) * 1.6f - 32.0f, 0.0f, ((ci / 40) as Float) * 2.0f + 15.0f, 1.7f, (ci as Float) * 0.5f, 0.8f, 0.6f, 0.4f);
+                    }
+                    ci = ci + 1;
+                }
+            }
+            if ph.kind == 3 {
+                let u0 = EnvStress::nanoTime();
+                var k = 0;
+                while parts.count < ph.n && k < 20000 {
+                    parts.emit(parts.random() * 80.0f - 40.0f, 20.0f + parts.random() * 20.0f, 20.0f + parts.random() * 40.0f, 0.0f, 0.0f, 0.0f, 4.0f, 0.15f, 0.05f, 1.0f, 0.8f, 0.4f, 1.0f, 0.4f, 0.4f, 1.0f, 0.0f);
+                    k = k + 1;
+                }
+                parts.update(eng.dt);
+                tu = EnvStress::nanoTime() - u0;
+                parts.draw_3d(&eng.view, &eng.projection, &dot, true);
+            }
+            let t1 = EnvStress::nanoTime();
+            eng.end_3d();
+            if frame >= warm {
+                t_submit = t_submit + (t1 - t0 - tu);
+                t_update = t_update + tu;
+                t_frame = t_frame + dt_nanos;
+            }
+            frame = frame + 1;
+            if frame >= warm + measure {
+                let m = measure as Float;
+                let line = "{ph.name}: submit {ft_fmt1(ms_of(t_submit) / m)} ms   cpu sim {ft_fmt1(ms_of(t_update) / m)} ms   frame {ft_fmt1(ms_of(t_frame) / m)} ms";
+                print(line);
+                report = report + line + "\n";
+                pi = pi + 1;
+                frame = 0;
+                t_submit = 0L;
+                t_update = 0L;
+                t_frame = 0L;
+                parts.clear();
+            }
+        }
+        eng.end_frame();
+    }
+    eng.stop();
+}

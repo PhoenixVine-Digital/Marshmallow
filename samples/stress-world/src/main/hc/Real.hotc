@@ -1,0 +1,821 @@
+// REAL MODE of the stress world: the same sky, weather, lantern and crowd, but over smooth ground with real-looking light.
+//   - a height-field world (RealWorld.hotc): coast, lakes, hills, ridged snowy mountains, streaming round you
+//   - our own shaders (assets/shaders/*): ground that is grass, dirt, rock, sand and snow by height and slope, with bumps and wetness; water with depth, foam,
+//     waves and a sun glint; instanced pines, broadleaf trees, boulders and thousands of blades of grass that sway in the wind
+//   - the sun's soft shadows and the lantern's all-round shadows are read by those shaders from the engine's shadow maps
+//   - the sky, aurora, bloom, ambient occlusion, colour grading, fog, rain, fireflies
+use engine;
+use particles;
+use model;
+use fs;
+use tween;
+
+// reads a shader from assets/shaders; fragment shaders get the shared lighting code (lib.glsl) put in front
+fn real_shader(vertex_file: String, fragment_file: String) -> Shader {
+    let lib = fs_read_file("assets/shaders/lib.glsl").unwrap();
+    let vs = fs_read_file("assets/shaders/{vertex_file}").unwrap();
+    let fsrc = fs_read_file("assets/shaders/{fragment_file}").unwrap();
+    return Shader::compile("#version 330 core\n" + vs, "#version 330 core\n" + lib + "\n" + fsrc);
+}
+
+// the black hole in the sky (assets/shaders/blackhole.fs)
+fn blackhole_shader() -> Shader {
+    let vs = fs_read_file("assets/shaders/sky_quad.vs").unwrap();
+    let fsrc = fs_read_file("assets/shaders/blackhole.fs").unwrap();
+    return Shader::compile("#version 330 core\n" + vs, "#version 330 core\n" + fsrc);
+}
+
+fn real_depth_shader() -> Shader {
+    let vs = fs_read_file("assets/shaders/depth.vs").unwrap();
+    let fsrc = fs_read_file("assets/shaders/depth.fs").unwrap();
+    return Shader::compile("#version 330 core\n" + vs, "#version 330 core\n" + fsrc);
+}
+
+// Everything that is planted on the ground and drawn many times over: where each one stands is worked out from the cell number alone, so it never moves.
+struct Props {
+    pine: Mesh,
+    broad: Mesh,
+    rock: Mesh,
+    grass: Mesh,
+    pine_buf: InstanceBuffer,
+    broad_buf: InstanceBuffer,
+    rock_buf: InstanceBuffer,
+    grass_buf: InstanceBuffer,
+    flower: Mesh,
+    bush: Mesh,
+    flower_buf: InstanceBuffer,
+    bush_buf: InstanceBuffer,
+    flower_at: Vec<Float>,
+    bush_at: Vec<Float>,
+    lit: Shader,
+    depth: Shader,
+    // x, y, z, size, turn: five numbers for each
+    pine_at: Vec<Float>,
+    broad_at: Vec<Float>,
+    rock_at: Vec<Float>,
+    grass_at: Vec<Float>,
+    tree_cx: Float,
+    tree_cz: Float,
+    grass_cx: Float,
+    grass_cz: Float,
+    planted: Bool,
+    drawn: Int,
+}
+
+fn props_new() -> Props {
+    let pine = mesh_pine();
+    let broad = mesh_broadleaf();
+    let rock = mesh_rock();
+    let grass = mesh_grass();
+    let pb = InstanceBuffer::new(6000);
+    let bb = InstanceBuffer::new(6000);
+    let rb = InstanceBuffer::new(3000);
+    let gb = InstanceBuffer::new(12000);
+    let flower = mesh_flower();
+    let bush = mesh_bush();
+    let fb = InstanceBuffer::new(6000);
+    let sb = InstanceBuffer::new(3000);
+    flower.attach_instances(&fb, 4);
+    bush.attach_instances(&sb, 4);
+    pine.attach_instances(&pb, 4);
+    broad.attach_instances(&bb, 4);
+    rock.attach_instances(&rb, 4);
+    grass.attach_instances(&gb, 4);
+    return Props {
+        pine: pine, broad: broad, rock: rock, grass: grass,
+        pine_buf: pb, broad_buf: bb, rock_buf: rb, grass_buf: gb,
+        flower: flower, bush: bush, flower_buf: fb, bush_buf: sb,
+        flower_at: Vec<Float> { data: [], len: 0 }, bush_at: Vec<Float> { data: [], len: 0 },
+        lit: real_shader("prop.vs", "prop.fs"), depth: real_depth_shader(),
+        pine_at: Vec<Float> { data: [], len: 0 }, broad_at: Vec<Float> { data: [], len: 0 },
+        rock_at: Vec<Float> { data: [], len: 0 }, grass_at: Vec<Float> { data: [], len: 0 },
+        tree_cx: 0.0f, tree_cz: 0.0f, grass_cx: 0.0f, grass_cz: 0.0f, planted: false, drawn: 0,
+    };
+}
+
+fn put5(list: &mut Vec<Float>, x: Float, y: Float, z: Float, size: Float, turn: Float) {
+    list.push(x); list.push(y); list.push(z); list.push(size); list.push(turn);
+}
+
+fn floor_i(v: Float) -> Int {
+    return Math::floor(v as Double) as Int;
+}
+
+// Puts the ones the current view can see (the camera's, or a light's) into the instance buffer and sends it up; the buffer is emptied by that, so every
+// pass fills it again. `shadow_range` above zero keeps only those within that distance of the player.
+fn fill_buf(eng: &Engine, list: &Vec<Float>, buf: &InstanceBuffer, cull_pad: Float, shadow_range: Float, px: Float, pz: Float) -> Int {
+    buf.clear();
+    var i = 0;
+    while i + 4 < list.length() {
+        let s = list.get(i + 3);
+        let x = list.get(i);
+        let z = list.get(i + 2);
+        var keep = true;
+        if shadow_range > 0.0f {
+            let dx = x - px;
+            let dz = z - pz;
+            keep = dx * dx + dz * dz < shadow_range * shadow_range;
+        }
+        if keep && eng.sphere_visible(x, list.get(i + 1) + s * 0.4f, z, s * cull_pad) {
+            buf.add_scaled_rotated_y(x, list.get(i + 1), z, list.get(i + 4), s);
+        }
+        i = i + 5;
+    }
+    return buf.upload();
+}
+
+impl Props {
+    // Works out the trees and boulders within 100 units: where there is forest (a slow noise), on ground that is above the water, not too steep, and not
+    // above the tree line; pines climb higher than broadleaf trees.
+    fn plant_trees(&mut self, px: Float, pz: Float, clear_x: Float, clear_z: Float) {
+        self.pine_at.clear();
+        self.broad_at.clear();
+        self.rock_at.clear();
+        self.bush_at.clear();
+        let cell = 3.0f;
+        let reach = 100.0f;
+        let c0x = floor_i((px - reach) / cell);
+        let c0z = floor_i((pz - reach) / cell);
+        let cells = floor_i(reach * 2.0f / cell);
+        var i = 0;
+        while i < cells {
+            var k = 0;
+            while k < cells {
+                let ci = c0x + i;
+                let ck = c0z + k;
+                let x = ((ci as Float) + scatter(ci, ck, 2)) * cell;
+                let z = ((ck as Float) + scatter(ci, ck, 3)) * cell;
+                let forest = clamp01((fbm_n(x * 0.011f + 9.0f, z * 0.011f + 3.0f, 7, 3) - 0.40f) / 0.18f);
+                let want = 0.04f + forest * 0.8f;
+                let ddx = x - clear_x;
+                let ddz = z - clear_z;
+                if scatter(ci, ck, 1) < want && ddx * ddx + ddz * ddz > 7.0f * 7.0f && (x - px) * (x - px) + (z - pz) * (z - pz) > 3.0f * 3.0f {
+                    let y = height_at(x, z);
+                    if y > 1.6f && y < 70.0f && slope_at(x, z) < 0.62f {
+                        let roll = scatter(ci, ck, 4);
+                        var pine_chance = 0.25f;
+                        if y > 14.0f { pine_chance = 0.7f; }
+                        if y > 28.0f { pine_chance = 1.0f; }
+                        // trees thin out toward the tree line
+                        if y < 52.0f || scatter(ci, ck, 6) < (70.0f - y) / 18.0f {
+                            if roll < pine_chance {
+                                put5(&mut self.pine_at, x, y - 0.15f, z, 6.5f + scatter(ci, ck, 5) * 8.0f, scatter(ci, ck, 7) * 6.28f);
+                            } else {
+                                put5(&mut self.broad_at, x, y - 0.15f, z, 5.5f + scatter(ci, ck, 5) * 4.0f, scatter(ci, ck, 7) * 6.28f);
+                            }
+                        }
+                    }
+                } else if scatter(ci, ck, 8) < 0.035f {
+                    let y = height_at(x, z);
+                    if y > 0.2f {
+                        let size = 0.6f + scatter(ci, ck, 9) * scatter(ci, ck, 10) * 4.5f;
+                        put5(&mut self.rock_at, x, y - size * 0.18f, z, size, scatter(ci, ck, 11) * 6.28f);
+                    }
+                } else if scatter(ci, ck, 12) < 0.07f {
+                    let y = height_at(x, z);
+                    if y > 1.2f && y < 40.0f && slope_at(x, z) < 0.5f {
+                        put5(&mut self.bush_at, x, y - 0.05f, z, 0.8f + scatter(ci, ck, 13) * 1.3f, scatter(ci, ck, 14) * 6.28f);
+                    }
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        // the stone circle round the lamp: big boulders, which throw the lantern's shadows
+        var ring = 0;
+        while ring < 7 {
+            let ra = (ring as Float) * 0.8975979f + 0.3f;
+            let rx = clear_x + cx_cos(ra) * 3.6f;
+            let rz = clear_z + cx_sin(ra) * 3.6f;
+            let rsize = 2.3f + scatter(ring, 3, 15) * 1.1f;
+            put5(&mut self.rock_at, rx, height_at(rx, rz) - rsize * 0.2f, rz, rsize, scatter(ring, 4, 16) * 6.28f);
+            ring = ring + 1;
+        }
+        self.tree_cx = px;
+        self.tree_cz = pz;
+    }
+
+    // The grass: tufts close round the player only, thinning out and shrinking with distance and on steep or high ground.
+    fn plant_grass(&mut self, px: Float, pz: Float, clear_x: Float, clear_z: Float) {
+        self.grass_at.clear();
+        self.flower_at.clear();
+        let cell = 0.85f;
+        let reach = 30.0f;
+        let c0x = floor_i((px - reach) / cell);
+        let c0z = floor_i((pz - reach) / cell);
+        let cells = floor_i(reach * 2.0f / cell);
+        var i = 0;
+        while i < cells {
+            var k = 0;
+            while k < cells {
+                let ci = c0x + i;
+                let ck = c0z + k;
+                if scatter(ci, ck, 21) < 0.8f {
+                    let x = ((ci as Float) + scatter(ci, ck, 22)) * cell;
+                    let z = ((ck as Float) + scatter(ci, ck, 23)) * cell;
+                    let dx = x - px;
+                    let dz = z - pz;
+                    let d2 = dx * dx + dz * dz;
+                    let ddx = x - clear_x;
+                    let ddz = z - clear_z;
+                    if d2 < reach * reach && scatter(ci, ck, 24) < 1.0f - d2 / (reach * reach) * 0.6f {
+                        let y = height_at(x, z);
+                        let meadow = clamp01((fbm_n(x * 0.05f + 5.0f, z * 0.05f - 8.0f, 12, 3) - 0.28f) / 0.2f);
+                        if y > 1.0f && y < 38.0f && meadow > scatter(ci, ck, 25) * 0.7f && ddx * ddx + ddz * ddz > 1.5f * 1.5f {
+                            let rise = height_at(x + 1.2f, z) - y;
+                            if rise < 0.9f && rise > -0.9f {
+                                put5(&mut self.grass_at, x, y - 0.03f, z, 0.7f + scatter(ci, ck, 26) * 0.7f, scatter(ci, ck, 27) * 6.28f);
+                                if scatter(ci, ck, 28) < 0.3f {
+                                    put5(&mut self.flower_at, x + 0.2f, y - 0.03f, z + 0.15f, 1.3f + scatter(ci, ck, 29) * 0.9f, scatter(ci, ck, 30) * 6.28f);
+                                }
+                            }
+                        }
+                    }
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        self.grass_cx = px;
+        self.grass_cz = pz;
+    }
+
+    // draws every kind; `shadow` is true while a shadow map (the sun's, or the lantern's) is being drawn
+    fn draw(&mut self, eng: &Engine, time: Float, px: Float, pz: Float, shadow: Bool, grass_on: Bool) {
+        if shadow {
+            self.depth.use_program();
+            self.depth.set_mat4("uViewProj", &eng.light_vp);
+            self.depth.set_vec3("uLightPos", &Vec3 { x: eng.ps_x, y: eng.ps_y, z: eng.ps_z });
+            self.depth.set_float("uTime", time);
+        } else {
+            eng.use_shader(&self.lit);
+            self.lit.set_mat4("uViewProj", &eng.view_projection);
+            self.lit.set_float("uTime", time);
+        }
+        var shadow_range = 0.0f;
+        if shadow { shadow_range = 60.0f; }
+        var kind = 0;
+        while kind < 6 {
+            if kind < 3 || kind == 5 || (grass_on && !shadow) {
+                // a pine's reach is mostly sideways, a broadleaf's too; rocks are round
+                var pad = 0.45f;
+                if kind == 2 { pad = 0.8f; }
+                if kind == 3 { pad = 1.2f; }
+                if kind == 4 { pad = 1.0f; }
+                if kind == 5 { pad = 0.9f; }
+                var n = 0;
+                if kind == 0 { n = fill_buf(eng, &self.pine_at, &self.pine_buf, pad, shadow_range, px, pz); }
+                if kind == 1 { n = fill_buf(eng, &self.broad_at, &self.broad_buf, pad, shadow_range, px, pz); }
+                if kind == 2 { n = fill_buf(eng, &self.rock_at, &self.rock_buf, pad, shadow_range, px, pz); }
+                if kind == 3 { n = fill_buf(eng, &self.grass_at, &self.grass_buf, pad, shadow_range, px, pz); }
+                if kind == 4 { n = fill_buf(eng, &self.flower_at, &self.flower_buf, pad, shadow_range, px, pz); }
+                if kind == 5 { n = fill_buf(eng, &self.bush_at, &self.bush_buf, pad, shadow_range, px, pz); }
+                if n > 0 {
+                    var wind = 1.0f;
+                    if kind == 2 { wind = 0.0f; }
+                    if kind == 3 { wind = 2.4f; }
+                    if kind == 4 { wind = 1.8f; }
+                    if kind == 5 { wind = 0.5f; }
+                    if shadow {
+                        self.depth.set_float("uWind", wind);
+                    } else {
+                        self.lit.set_float("uWind", wind);
+                        var pine_flag = 0.0f;
+                        if kind == 0 { pine_flag = 1.0f; }
+                        self.lit.set_float("uPine", pine_flag);
+                    }
+                    if kind == 0 { self.pine.draw_instanced(n); }
+                    if kind == 1 { self.broad.draw_instanced(n); }
+                    if kind == 2 { self.rock.draw_instanced(n); }
+                    if kind == 3 { self.grass.draw_instanced(n); }
+                    if kind == 4 { self.flower.draw_instanced(n); }
+                    if kind == 5 { self.bush.draw_instanced(n); }
+                    if !shadow { self.drawn = self.drawn + n; }
+                }
+            }
+            kind = kind + 1;
+        }
+    }
+}
+
+// a place near (cx, cz) that is flat, a little above the sea and has the sea in sight, for the lamp and the start
+fn find_spot(cx: Float, cz: Float) -> Vec3 {
+    var best = Vec3 { x: cx, y: height_at(cx, cz), z: cz };
+    var i = 0;
+    while i < 400 {
+        let a = (i as Float) * 2.399963f;
+        let r = 6.0f + (i as Float) * 4.0f;
+        let x = cx + cx_cos(a) * r;
+        let z = cz + cx_sin(a) * r;
+        let y = height_at(x, z);
+        if y > 2.5f && y < 8.0f && slope_at(x, z) < 0.18f {
+            var sea_near = false;
+            var d = 0;
+            while d < 4 {
+                let da = (d as Float) * 1.5708f;
+                if height_at(x + cx_cos(da) * 40.0f, z + cx_sin(da) * 40.0f) < -1.0f { sea_near = true; }
+                d = d + 1;
+            }
+            if sea_near { return Vec3 { x: x, y: y, z: z }; }
+            if best.y < 2.5f { best = Vec3 { x: x, y: y, z: z }; }
+        }
+        i = i + 1;
+    }
+    return best;
+}
+
+fn if_ribbons(mode: Int) -> Float {
+    if mode == 0 { return 1.0f; }
+    return 0.0f;
+}
+
+fn cx_cos(v: Float) -> Float { return Math::cos(v as Double) as Float; }
+fn cx_sin(v: Float) -> Float { return Math::sin(v as Double) as Float; }
+
+pub fn run_real() {
+    var eng = Engine::start("Stress World: real mode (Marshmallow)", 1600, 900);
+    // the ground in two parts: finely cut close up, coarsely cut out to the far mountains
+    var world = real_world_new(7, 1, 0, 0.0f);
+    var far_world = real_world_new(22, 4, 7, 0.7f);
+    print("building the first ground...");
+    // the first stretch is built before the first frame, so you do not start in the void
+    let spot = find_spot(0.0f, 0.0f);
+    var px = spot.x;
+    var pz = spot.z;
+    var more = true;
+    while more {
+        let built = world.update(px, pz, 8) + far_world.update(px, pz, 24);
+        if built == 0 { more = false; }
+    }
+    let lamp = find_spot(px + 9.0f, pz + 4.0f);
+    var lamp_x = lamp.x;
+    var lamp_z = lamp.z;
+    if lamp_x == px && lamp_z == pz { lamp_x = px + 6.0f; }
+    let lamp_y = height_at(lamp_x, lamp_z);
+    print("lamp at {lamp_x}, {lamp_y}, {lamp_z}; player at {px}, {pz}");
+    var py = height_at(px, pz);
+    // (STRESS_NEAR=1 in a snapshot run starts beside the lamp, looking at it)
+    if stress_env_int("STRESS_NEAR", 0) == 1 { px = lamp_x - 7.5f; pz = lamp_z - 4.0f; py = height_at(px, pz); }
+
+    let terrain_shader = real_shader("terrain.vs", "terrain.fs");
+    let water_shader = real_shader("water.vs", "water.fs");
+    var props = props_new();
+    props.plant_trees(px, pz, lamp_x, lamp_z);
+    props.plant_grass(px, pz, lamp_x, lamp_z);
+    props.planted = true;
+
+    let sky = Sky::new();
+    let aurora = aurora_shader();
+    let hole = blackhole_shader();
+    let screen_quad = Mesh::from_floats([-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f], 6);
+    let dot = sprite_dot_texture(32);
+
+    // the crowd
+    let puppet = model_load("assets/models/puppet.glb");
+    let lantern = model_load("assets/models/lantern.glb");
+    let windmill = model_load("assets/models/windmill.gltf");
+    let anim_walk = puppet.animation("walk");
+    let anim_run = puppet.animation("run");
+    var walkers = Vec<Walker> { data: [], len: 0 };
+    var wi = 0;
+    while wi < 200 {
+        walkers.push(Walker { x: px + (scatter(wi, 1, 21) - 0.5f) * 70.0f, z: pz + (scatter(wi, 2, 22) - 0.5f) * 70.0f, heading: scatter(wi, 3, 23) * 6.28f, turn: 0.0f, pace: 1.4f + scatter(wi, 4, 24) * 2.0f, phase: scatter(wi, 5, 25) * 2.0f });
+        wi = wi + 1;
+    }
+    var puppet_count = stress_env_int("STRESS_PUPPETS", 40);
+    var poses = Vec<Pose> { data: [], len: 0 };
+
+    var flies = Particles::new(20000);
+    flies.gravity_y = 0.05f;
+    flies.drag = 0.8f;
+    var rain = Particles::new(14000);
+    rain.gravity_y = -26.0f;
+    var raining = false;
+
+    eng.enable_shadows(2048, 50.0f);
+    eng.enable_point_shadows(768, 14.0f);
+    eng.set_hemisphere(0.36f, 0.42f, 0.62f, 0.30f, 0.24f, 0.16f, 1.0f);
+    eng.set_msaa(2);
+    eng.fx.fog_start = 40.0f;
+    eng.fx.sky_fog = 0.0f;
+    eng.fx.outline_width = 1.2f;
+
+    var pitch = -0.1f;
+    var vy = 0.0f;
+    var flying = false;
+    var captured = true;
+    eng.set_mouse_captured(true);
+    var last_mx = eng.mouse_x;
+    var last_my = eng.mouse_y;
+
+    var day = 0.0f;
+    var yaw = (MathStress::atan2((lamp_x - px) as Double, (lamp_z - pz) as Double) as Float);
+    let yaw0 = yaw;
+    // what hangs in the sky (key 5 changes it): 0 the aurora, 1 the black hole, 2 neither
+    var sky_show = 1;
+    var time_rate = 0.004f;
+    var fog_on = true;
+    var ao_on = true;
+    var bloom_on = true;
+    var shadow_on = true;
+    var lamp_shadow_on = stress_env_int("STRESS_LAMPSHADOW", 1) == 1;
+    var outline_on = false;
+    var particles_on = true;
+    var grass_on = true;
+    var fly_due = 0.0f;
+    var rain_due = 0.0f;
+    var land_drawn = 0;
+    var frames_seen = 0;
+    var replant = 0;
+
+    while eng.begin_frame() {
+        let dt = eng.dt;
+        let time = eng.time;
+        frames_seen = frames_seen + 1;
+        if eng.key_down(256) { eng.quit(); }
+
+        // ---- keys ----
+        if eng.key_pressed(70) { flying = !flying; }
+        if eng.key_pressed(78) {
+            if day < 0.1f || day > 0.9f { day = 0.27f; } else if day < 0.4f { day = 0.5f; } else if day < 0.65f { day = 0.74f; } else { day = 0.0f; }
+        }
+        if eng.key_pressed(76) {
+            px = lamp_x - 7.5f;
+            pz = lamp_z - 4.0f;
+            py = height_at(px, pz);
+            vy = 0.0f;
+            yaw = (MathStress::atan2((lamp_x - px) as Double, (lamp_z - pz) as Double) as Float);
+            pitch = -0.12f;
+        }
+        if eng.key_pressed(84) { if time_rate < 0.01f { time_rate = 0.06f; } else { time_rate = 0.004f; } }
+        if eng.key_pressed(258) { captured = !captured; eng.set_mouse_captured(captured); }
+        if eng.key_pressed(49) { fog_on = !fog_on; }
+        if eng.key_pressed(50) { ao_on = !ao_on; }
+        if eng.key_pressed(51) { bloom_on = !bloom_on; }
+        if eng.key_pressed(52) { shadow_on = !shadow_on; }
+        if eng.key_pressed(53) { sky_show = (sky_show + 1) % 3; }
+        if eng.key_pressed(54) { outline_on = !outline_on; }
+        if eng.key_pressed(55) { particles_on = !particles_on; }
+        if eng.key_pressed(57) { grass_on = !grass_on; }
+        if eng.key_pressed(82) { raining = !raining; }
+        if eng.key_pressed(56) { lamp_shadow_on = !lamp_shadow_on; }
+        if eng.key_pressed(91) { puppet_count = puppet_count - 10; }
+        if eng.key_pressed(93) { puppet_count = puppet_count + 10; }
+        if puppet_count < 0 { puppet_count = 0; }
+        if puppet_count > 200 { puppet_count = 200; }
+
+        // ---- look and move ----
+        let mdx = eng.mouse_x - last_mx;
+        let mdy = eng.mouse_y - last_my;
+        last_mx = eng.mouse_x;
+        last_my = eng.mouse_y;
+        if captured || eng.mouse_down(1) {
+            yaw = yaw - mdx * 0.0026f;
+            pitch = pitch - mdy * 0.0026f;
+        }
+        if eng.key_down(263) { yaw = yaw + 1.6f * dt; }
+        if eng.key_down(262) { yaw = yaw - 1.6f * dt; }
+        if eng.key_down(265) { pitch = pitch + 1.2f * dt; }
+        if eng.key_down(264) { pitch = pitch - 1.2f * dt; }
+        if pitch > 1.45f { pitch = 1.45f; }
+        if pitch < -1.45f { pitch = -1.45f; }
+        if eng.snapshot_path != null {
+            if stress_env_int("STRESS_YAW", 1000) != 1000 { yaw = (stress_env_int("STRESS_YAW", 0) as Float) / 100.0f; } else { yaw = yaw0; }
+            pitch = (stress_env_int("STRESS_PITCH", -5) as Float) / 100.0f;
+        }
+        let fx = sx(yaw);
+        let fz = cx(yaw);
+        var mx = 0.0f;
+        var mz = 0.0f;
+        if eng.key_down(87) { mx = mx + fx; mz = mz + fz; }
+        if eng.key_down(83) { mx = mx - fx; mz = mz - fz; }
+        if eng.key_down(68) { mx = mx - fz; mz = mz + fx; }
+        if eng.key_down(65) { mx = mx + fz; mz = mz - fx; }
+        var pace = 6.0f;
+        if eng.key_down(340) { pace = 14.0f; }
+        if flying { pace = pace * 3.0f; }
+        let ground = height_at(px, pz);
+        // wading is slow
+        if ground < -0.3f && !flying { pace = pace * 0.55f; }
+        px = px + mx * pace * dt;
+        pz = pz + mz * pace * dt;
+        let new_ground = height_at(px, pz);
+        if flying {
+            if eng.key_down(32) { py = py + pace * 0.6f * dt; }
+            if eng.key_down(341) { py = py - pace * 0.6f * dt; }
+            vy = 0.0f;
+            if py < new_ground + 1.0f { py = new_ground + 1.0f; }
+        } else {
+            vy = vy - 22.0f * dt;
+            if eng.key_pressed(32) && py <= new_ground + 0.05f { vy = 7.5f; }
+            py = py + vy * dt;
+            if py < new_ground { py = new_ground; vy = 0.0f; }
+            // (a steep climb is stepped, not walked up: the ground catches you at most this fast)
+        }
+        // a snapshot can float above the world to look at it: STRESS_LIFT metres
+        var eye_lift = 0.0f;
+        if eng.snapshot_path != null { eye_lift = (stress_env_int("STRESS_LIFT", 0) as Float); }
+        let streamed = world.update(px, pz, 1) + far_world.update(px, pz, 2);
+        day = day + time_rate * dt;
+        if day > 1.0f { day = day - 1.0f; }
+        if eng.snapshot_path != null { day = (stress_env_int("STRESS_DAY", 30) as Float) / 100.0f; }
+        let wx = weather_at(day);
+        eng.light_dir = Vec3 { x: 0.0f - wx.sun.x, y: 0.0f - wx.sun.y, z: 0.0f - wx.sun.z };
+        // after dark the light is the moon's, or, with the black hole up, the black hole's: it shines from where it hangs
+        let hole_lit = sky_show == 1;
+        if wx.sun.y < 0.0f { if hole_lit { eng.light_dir = Vec3 { x: wx.sun.x, y: wx.sun.y, z: wx.sun.z }; } else { eng.light_dir = Vec3 { x: wx.sun.x, y: wx.sun.y * -1.0f, z: wx.sun.z }; } }
+        var moon_r = 0.16f; var moon_g = 0.22f; var moon_b = 0.42f;
+        if hole_lit { moon_r = 0.36f; moon_g = 0.15f; moon_b = 0.66f; }
+        // the sun is white-gold and strong by day, redder low down; after dark the light is the moon's
+        let low_sun = clamp01(1.0f - wx.sun.y * 2.2f) * wx.daylight;
+        eng.light_color = Vec3 { x: lerp(moon_r, 1.25f, wx.daylight), y: lerp(moon_g, 1.1f - low_sun * 0.28f, wx.daylight), z: lerp(moon_b, 0.95f - low_sun * 0.5f, wx.daylight) };
+        eng.ambient_sky = Vec3 { x: lerp(moon_r * 0.5f + 0.05f, 0.34f, wx.daylight) + wx.horizon.x * 0.06f, y: lerp(moon_g * 0.5f + 0.06f, 0.42f, wx.daylight) + wx.horizon.y * 0.05f, z: lerp(moon_b * 0.4f + 0.1f, 0.62f, wx.daylight) + wx.horizon.z * 0.05f };
+        eng.ambient_ground = Vec3 { x: lerp(0.06f, 0.24f, wx.daylight), y: lerp(0.07f, 0.2f, wx.daylight), z: lerp(0.10f, 0.12f, wx.daylight) };
+        eng.shadow_strength = 0.0f;
+        if shadow_on { eng.shadow_strength = 0.85f; }
+        // (the engine's own shadow strength for the sun is read by the shaders as uShadow)
+
+        // ---- simulate ----
+        // the planted things are worked out again when you have walked a while
+        let tdx = px - props.tree_cx;
+        let tdz = pz - props.tree_cz;
+        if tdx * tdx + tdz * tdz > 35.0f * 35.0f { props.plant_trees(px, pz, lamp_x, lamp_z); }
+        let gdx = px - props.grass_cx;
+        let gdz = pz - props.grass_cz;
+        if gdx * gdx + gdz * gdz > 8.0f * 8.0f { props.plant_grass(px, pz, lamp_x, lamp_z); replant = replant + 1; }
+        eng.stats.begin("crowd");
+        var wk = 0;
+        while wk < puppet_count {
+            var w = walkers.get(wk);
+            w.turn = w.turn + (scatter(wk, ((time * 0.5f) as Int), 9) - 0.5f) * 2.0f * dt;
+            if w.turn > 1.2f { w.turn = 1.2f; }
+            if w.turn < -1.2f { w.turn = -1.2f; }
+            w.heading = w.heading + w.turn * dt;
+            let nx = w.x + sx(w.heading) * w.pace * dt;
+            let nz = w.z + cx(w.heading) * w.pace * dt;
+            // they do not wade out to sea or climb cliffs: they turn away
+            if height_at(nx, nz) < 0.2f || slope_at(nx, nz) > 0.7f {
+                w.heading = w.heading + 2.4f;
+            } else {
+                w.x = nx;
+                w.z = nz;
+            }
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz > 60.0f * 60.0f {
+                w.x = px - dx * 0.9f;
+                w.z = pz - dz * 0.9f;
+            }
+            walkers.set(wk, w);
+            wk = wk + 1;
+        }
+        poses.clear();
+        wk = 0;
+        while wk < puppet_count {
+            let w = walkers.get(wk);
+            var anim = anim_walk;
+            if w.pace > 3.0f { anim = anim_run; }
+            poses.push(puppet.pose(anim, time * (0.8f + w.pace * 0.15f) + w.phase));
+            wk = wk + 1;
+        }
+        eng.stats.end("crowd");
+        if particles_on {
+            fly_due = fly_due + dt * 400.0f;
+            while fly_due >= 1.0f {
+                fly_due = fly_due - 1.0f;
+                let a = flies.random() * 6.2831853f;
+                let r = 2.0f + flies.random() * 34.0f;
+                let fxp = px + cx(a) * r;
+                let fzp = pz + sx(a) * r;
+                let fyp = height_at(fxp, fzp);
+                if fyp > 0.5f {
+                    // fireflies glow green-gold at night; by day the same things are pollen and dust, drifting pale gold in the light
+                    let dayf = wx.daylight;
+                    flies.emit(fxp, fyp + 0.5f + flies.random() * 2.5f, fzp, (flies.random() - 0.5f) * 0.6f, 0.1f, (flies.random() - 0.5f) * 0.6f, 6.0f, lerp(0.07f, 0.035f, dayf), lerp(0.04f, 0.02f, dayf), lerp(0.75f, 1.0f, dayf), lerp(1.0f, 0.95f, dayf), lerp(0.35f, 0.7f, dayf), 0.0f, lerp(0.95f, 1.0f, dayf), lerp(1.0f, 0.95f, dayf), lerp(0.5f, 0.75f, dayf), lerp(0.9f, 0.45f, dayf));
+                }
+            }
+        }
+        if raining {
+            rain_due = rain_due + dt * 4500.0f;
+            while rain_due >= 1.0f {
+                rain_due = rain_due - 1.0f;
+                let ra = rain.random() * 6.2831853f;
+                let rr = rain.random() * 22.0f;
+                rain.emit(px + cx(ra) * rr, py + 14.0f + rain.random() * 4.0f, pz + sx(ra) * rr, 0.0f, -22.0f, 0.0f, 0.9f, 0.03f, 0.03f, 0.7f, 0.8f, 1.0f, 0.55f, 0.7f, 0.8f, 1.0f, 0.25f);
+            }
+        }
+        rain.update(dt);
+        flies.update(dt);
+
+        // ---- lights: the lamp (light 0, which throws shadows) while you are near it; else the nearest lantern ----
+        var near_count = 0;
+        let lamp_dx = lamp_x - px;
+        let lamp_dz = lamp_z - pz;
+        let lamp_near = lamp_dx * lamp_dx + lamp_dz * lamp_dz < 40.0f * 40.0f;
+        if lamp_near {
+            eng.add_light(lamp_x, lamp_y + 3.3f, lamp_z, 16.0f, 2.8f, 1.9f, 0.95f);
+            near_count = 1;
+        }
+        var nearest = 0 - 1;
+        var nearest_d = 24.0f * 24.0f;
+        var ni = 0;
+        while ni < puppet_count {
+            let w = walkers.get(ni);
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz < nearest_d {
+                nearest_d = dx * dx + dz * dz;
+                nearest = ni;
+            }
+            ni = ni + 1;
+        }
+        if nearest >= 0 && !lamp_near {
+            let w = walkers.get(nearest);
+            eng.add_light(w.x, height_at(w.x, w.z) + 1.4f, w.z, 8.0f, 1.9f, 1.3f, 0.65f);
+            near_count = 1;
+        }
+        var li = 0;
+        while li < puppet_count && near_count < 7 {
+            let w = walkers.get(li);
+            let dx = w.x - px;
+            let dz = w.z - pz;
+            if dx * dx + dz * dz < 24.0f * 24.0f && (li != nearest || lamp_near) {
+                eng.add_light(w.x, height_at(w.x, w.z) + 1.4f, w.z, 8.0f, 1.9f, 1.3f, 0.65f);
+                near_count = near_count + 1;
+            }
+            li = li + 1;
+        }
+
+        // ---- post effects ----
+        let cam_forward_sun = fx * cx(pitch) * wx.sun.x + sx(pitch) * wx.sun.y + fz * cx(pitch) * wx.sun.z;
+        eng.fx.fog_density = 0.0f;
+        if fog_on { eng.fx.fog_density = 0.0034f + wx.night * 0.004f; }
+        eng.fx.ssao = 0.0f;
+        if ao_on { eng.fx.ssao = 1.3f; eng.fx.ssao_radius = 1.0f; }
+        eng.fx.bloom = 0.0f;
+        if bloom_on { eng.fx.bloom = 0.5f; eng.fx.bloom_threshold = 0.85f; }
+        eng.fx.outline = 0.0f;
+        if outline_on { eng.fx.outline = 0.7f; }
+        let dusk_amount = clamp01(1.0f - wx.sun.y * wx.sun.y * 14.0f) * (1.0f - wx.night);
+        eng.fx.saturation = 1.04f + dusk_amount * 0.18f - wx.night * 0.25f;
+        eng.fx.contrast = 1.08f;
+        eng.fx.tint_r = 1.0f + dusk_amount * 0.08f - wx.night * 0.08f;
+        eng.fx.tint_g = 1.0f - dusk_amount * 0.02f;
+        eng.fx.tint_b = 1.0f - dusk_amount * 0.08f + wx.night * 0.1f;
+        let toward = clamp01(cam_forward_sun);
+        eng.fx.fog_r = lerp(wx.horizon.x, 1.0f, toward * 0.5f * wx.daylight);
+        eng.fx.fog_g = lerp(wx.horizon.y, 0.82f, toward * 0.4f * wx.daylight);
+        eng.fx.fog_b = lerp(wx.horizon.z, 0.6f, toward * 0.5f * wx.daylight);
+        eng.fx.vignette = 0.4f;
+        eng.fx.grain = 0.025f;
+
+        // ---- the picture ----
+        eng.stats.begin("world");
+        props.drawn = 0;
+        let eye_y = py + 1.7f + eye_lift;
+        var cam = Camera3::look(px, eye_y, pz, px + fx * cx(pitch), eye_y + sx(pitch), pz + fz * cx(pitch));
+        cam.far = 1100.0f;
+        var stage = 0;
+        while stage < 8 {
+            var drawing = true;
+            if stage == 0 {
+                // the sun's shadow is drawn every third frame: it is fixed to the world, and it hardly changes in that time
+                drawing = shadow_on && (frames_seen % 3 == 0 || frames_seen < 4) && eng.begin_shadow(px, py, pz);
+            } else if stage <= 6 {
+                // two of the lantern's six faces are redrawn each frame, so each is a few frames old at most
+                let face_turn = ((stage - 1) - (frames_seen * 2) % 6 + 6) % 6;
+                drawing = lamp_shadow_on && near_count > 0 && (face_turn < 2 || frames_seen < 8) && eng.begin_point_shadow(stage - 1, 0);
+            } else {
+                eng.begin_3d(&cam, wx.horizon.x, wx.horizon.y, wx.horizon.z);
+                let forward = cam.forward();
+                let right = forward.cross(&Vec3 { x: 0.0f, y: 1.0f, z: 0.0f }).normalize();
+                let up = right.cross(&forward).normalize();
+                let tan_y = sx(cam.fov * 0.5f) / cx(cam.fov * 0.5f);
+                let tan_x = tan_y * (eng.width as Float) / (eng.height as Float);
+                sky.draw(&right, &up, &forward, tan_x, tan_y, &wx.sun, &wx.top, &wx.horizon, &wx.ground, time);
+                if wx.night > 0.05f && sky_show != 1 {
+                    aurora.use_program();
+                    aurora.set_vec3("uRight", &right);
+                    aurora.set_vec3("uUp", &up);
+                    aurora.set_vec3("uFwd", &forward);
+                    aurora.set_vec2("uTan", tan_x, tan_y);
+                    aurora.set_vec2("uTimeStrength", time, wx.night);
+                    aurora.set_float("uRibbons", if_ribbons(sky_show));
+                    aurora.set_vec3("uMoon", &Vec3 { x: 0.0f - wx.sun.x, y: 0.0f - wx.sun.y, z: 0.0f - wx.sun.z });
+                    eng.begin_blend(true);
+                    screen_quad.draw();
+                    eng.end_blend();
+                }
+                if sky_show == 1 {
+                    // the black hole is a heavenly body like the moon: it crosses the sky opposite the sun
+                    let hole_dir = Vec3 { x: 0.0f - wx.sun.x, y: 0.0f - wx.sun.y, z: 0.0f - wx.sun.z };
+                    hole.use_program();
+                    hole.set_vec3("uRight", &right);
+                    hole.set_vec3("uUp", &up);
+                    hole.set_vec3("uFwd", &forward);
+                    hole.set_vec2("uTan", tan_x, tan_y);
+                    hole.set_vec3("uBH", &hole_dir);
+                    hole.set_float("uTime", time);
+                    hole.set_float("uSize", 0.05f);
+                    hole.set_float("uNight", clamp01(wx.night * 1.6f));
+                    // as the hole crosses the sky we see its disk from a different side: it turns and opens a little, and is closest to edge-on when it is low
+                    let hole_az = (MathStress::atan2(hole_dir.x as Double, hole_dir.z as Double) as Float);
+                    let hole_el = (MathStress::atan2(hole_dir.y as Double, Math::sqrt((hole_dir.x * hole_dir.x + hole_dir.z * hole_dir.z) as Double)) as Float);
+                    hole.set_float("uRoll", hole_az * 0.6f + hole_el * 0.5f + sx(time * 0.04f) * 0.15f);
+                    hole.set_float("uIncl", 0.035f + 0.075f * clamp01(hole_el * 1.2f) + 0.02f * sx(hole_az * 2.0f));
+                    eng.begin_blend(false);
+                    screen_quad.draw();
+                    eng.end_blend();
+                }
+            }
+            if drawing {
+                if stage <= 6 {
+                    // the land, as seen from the light, into the depth map
+                    eng.use_shader(&terrain_shader);
+                    let n = world.draw(&eng.light_vp, false, px, pz);
+                    props.draw(&eng, time, px, pz, true, false);
+                } else {
+                    eng.use_shader(&terrain_shader);
+                    terrain_shader.set_float("uTime", time);
+                    terrain_shader.set_float("uSea", sea_level());
+                    terrain_shader.set_float("uSnow", 52.0f);
+                    land_drawn = world.draw(&eng.view_projection, false, px, pz) + far_world.draw(&eng.view_projection, false, px, pz);
+                    props.draw(&eng, time, px, pz, false, grass_on);
+                }
+                // the lamp post (the stone circle round it is planted with the rocks)
+                eng.draw_box(lamp_x, lamp_y + 1.6f, lamp_z, 0.09f, 1.6f, 0.09f, 0.22f, 0.22f, 0.25f);
+                eng.draw_model(&lantern, lamp_x, lamp_y + 3.0f, lamp_z, 0.8f, time * 0.2f, 1.0f, 1.0f, 1.0f);
+                // the crowd, with their lanterns
+                var pi = 0;
+                while pi < puppet_count {
+                    let w = walkers.get(pi);
+                    let wy = height_at(w.x, w.z);
+                    if eng.sphere_visible(w.x, wy + 1.0f, w.z, 2.0f) {
+                        // each puppet has its own clothes and height
+                        let hue = (pi % 6) as Float;
+                        var tr = 1.0f; var tg = 1.0f; var tb = 1.0f;
+                        if hue < 0.5f { tr = 1.25f; tg = 0.75f; tb = 0.7f; }
+                        else if hue < 1.5f { tr = 0.75f; tg = 1.2f; tb = 0.8f; }
+                        else if hue < 2.5f { tr = 0.8f; tg = 0.9f; tb = 1.3f; }
+                        else if hue < 3.5f { tr = 1.3f; tg = 1.1f; tb = 0.7f; }
+                        else if hue < 4.5f { tr = 1.1f; tg = 0.8f; tb = 1.25f; }
+                        eng.draw_model_pose(&puppet, &poses.get(pi), w.x, wy, w.z, 1.55f + scatter(pi, 1, 41) * 0.4f, w.heading, tr, tg, tb);
+                        eng.draw_model(&lantern, w.x + cx(w.heading) * 0.45f, wy + 0.9f, w.z - sx(w.heading) * 0.45f, 0.5f, time, 1.0f, 1.0f, 1.0f);
+                    }
+                    pi = pi + 1;
+                }
+                // a few windmills on the flatter ground
+                var mi = 0;
+                while mi < 6 {
+                    let mxw = (floor_i(px / 90.0f) as Float) * 90.0f + (scatter(mi, 1, 31) - 0.5f) * 220.0f;
+                    let mzw = (floor_i(pz / 90.0f) as Float) * 90.0f + (scatter(mi, 2, 32) - 0.5f) * 220.0f;
+                    let myw = height_at(mxw, mzw);
+                    if myw > 1.5f && myw < 20.0f && slope_at(mxw, mzw) < 0.3f && eng.sphere_visible(mxw, myw + 8.0f, mzw, 12.0f) {
+                        eng.draw_model_pose(&windmill, &windmill.pose(0, time), mxw, myw, mzw, 9.0f, scatter(mi, 3, 33) * 6.28f, 1.0f, 1.0f, 1.0f);
+                    }
+                    mi = mi + 1;
+                }
+            }
+            if stage == 0 {
+                if drawing { eng.end_shadow(); }
+            } else if stage <= 6 {
+                if drawing { eng.end_point_shadow(); }
+            } else {
+                // the water, over the land, drawn last so it can be seen through
+                eng.begin_blend(false);
+                eng.use_shader(&water_shader);
+                water_shader.set_float("uTime", time);
+                water_shader.set_vec3("uSkyTop", &wx.top);
+                water_shader.set_vec3("uSkyHorizon", &wx.horizon);
+                let w_drawn = world.draw(&eng.view_projection, true, px, pz) + far_world.draw(&eng.view_projection, true, px, pz);
+                eng.end_blend();
+                if particles_on {
+                    flies.draw_3d(&eng.view, &eng.projection, &dot, true);
+                    rain.draw_3d(&eng.view, &eng.projection, &dot, false);
+                }
+                eng.end_3d();
+            }
+            stage = stage + 1;
+        }
+        eng.stats.end("world");
+
+        // ---- the 2D layer ----
+        eng.begin_2d();
+        eng.batch.rect(10.0f, 10.0f, 600.0f, 168.0f, 0.97f, 0.95f, 0.90f, 0.86f);
+        eng.batch.line(10.0f, 178.0f, 610.0f, 178.0f, 2.0f, 0.15f, 0.11f, 0.2f, 1.0f);
+        eng.end_2d();
+        eng.text("STRESS WORLD: real mode", 20.0f, 16.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{ft_fmt1(eng.frame_ms())} ms   {eng.fps()} fps   worst {ft_fmt1(eng.stats.max_ms())} ms", 20.0f, 38.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("ground {land_drawn} chunks, {world.triangles + far_world.triangles} triangles loaded   (building {streamed} this frame)", 20.0f, 60.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("{props.drawn} planted things drawn   {puppet_count} puppets   {flies.count + rain.count} particles   {near_count} lanterns lit", 20.0f, 82.0f, 0.15f, 0.11f, 0.2f);
+        eng.text("time of day {ft_fmt1(day * 24.0f)} h   fly: {flying}   (T time, F fly)", 20.0f, 104.0f, 0.15f, 0.11f, 0.2f);
+        var sky_name = "aurora";
+        if sky_show == 1 { sky_name = "black hole"; }
+        if sky_show == 2 { sky_name = "neither"; }
+        eng.text("1 fog {fog_on}  2 ao {ao_on}  3 bloom {bloom_on}  4 sun shadows {shadow_on}  5 sky: {sky_name}  8 lamp shadow {lamp_shadow_on}", 20.0f, 126.0f, 0.36f, 0.22f, 0.62f);
+        eng.text("[ ] puppets  6 outlines  7 particles  9 grass  R rain  Tab mouse  N hour  L to the lamp  Esc quits", 20.0f, 148.0f, 0.36f, 0.22f, 0.62f);
+        eng.end_frame();
+    }
+    print("stress world (real): {eng.stats.report()}");
+    eng.stop();
+}
